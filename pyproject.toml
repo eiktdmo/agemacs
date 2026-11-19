@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agemacs"
+version = "1.0.0"
+description = "AgyEditor (agemacs) - Scientific LaTeX, Markdown & Quantum Chemistry Companion Editor"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [
+    { name = "AgyEditor Developers" }
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Text Editors",
+]
+dependencies = [
+    "PyQt6>=6.4",
+]
+
+[project.scripts]
+agemacs = "editor:main"
+
+[tool.setuptools]
+py-modules = [
+    "editor",
+    "mainwindow",
+    "codeeditor",
+    "chem_tools",
+    "highlighter",
+    "terminal_pane",
+    "collab_client",
+    "collab_server",
+    "doctor",
+    "keybindings",
+]
+[tool.setuptools.data-files]
+"share/agemacs" = ["words_en.txt.gz", "words_es.txt.gz", "words_pt.txt.gz"]

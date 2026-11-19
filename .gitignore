@@ -1,0 +1,37 @@
+# Python / Build
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+*.whl
+
+# Runtime & User Preferences
+.agemacs_error.log
+.agemacs_history/
+.agemacs_snapshots/
+.agemacs_user_dict.txt
+settings.json
+
+# LaTeX / Local Scratch & Test Files
+*.aux
+*.log
+*.nav
+*.out
+*.pdf
+*.snm
+*.synctex.gz
+*.toc
+*.bbl
+*.blg
+chile.*
+test.tex
+hola.txt
+colums.txt
+user.md
+registro_*.md
+agemacs.zip
+agemacs.zip.txt
+Agemacs_OneClick_Bundle.zip

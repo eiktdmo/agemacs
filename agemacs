@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+
+if [ -x "$DIR/.venv/bin/python" ]; then
+    exec "$DIR/.venv/bin/python" "$DIR/editor.py" "$@"
+fi
+if python3 -c "import PyQt6" 2>/dev/null; then
+    exec python3 "$DIR/editor.py" "$@"
+fi
+if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c "import PyQt6" 2>/dev/null; then
+    exec /usr/bin/python3 "$DIR/editor.py" "$@"
+fi
+exec python3 "$DIR/editor.py" "$@"

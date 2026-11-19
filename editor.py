@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""AgyEditor: Lightweight PyQt6 text editor with Dual Keybinding Mode and Rectangle editing."""
+
+import argparse
+import datetime
+import faulthandler
+import os
+import sys
+import traceback
+from pathlib import Path
+
+_ROOT_DIR = Path(__file__).resolve().parent
+if str(_ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(_ROOT_DIR))
+
+# Ensure PyQt6 is importable; if running in an environment without PyQt6, re-exec with local .venv or system python3
+try:
+    import PyQt6  # noqa: F401
+except ImportError:
+    if not os.environ.get("_AGEMACS_REEXEC"):
+        os.environ["_AGEMACS_REEXEC"] = "1"
+        for cand in (
+            _ROOT_DIR / ".venv" / "bin" / "python",
+            _ROOT_DIR / ".venv" / "Scripts" / "python.exe",
+            Path("/usr/bin/python3"),
+        ):
+            if cand.is_file():
+                os.execv(str(cand), [str(cand), str(Path(__file__).resolve())] + sys.argv[1:])
+    sys.stderr.write("Error: PyQt6 is not installed. Run: python3 doctor.py --fix (or ./install.sh)\n")
+    raise SystemExit(1)
+
+from PyQt6.QtWidgets import QApplication
+
+from mainwindow import MainWindow
+
+_ERROR_LOG = _ROOT_DIR / ".agemacs_error.log"
+
+
+def _install_crash_logger() -> None:
+    try:
+        fh = open(_ERROR_LOG, "a", encoding="utf-8")
+        faulthandler.enable(file=fh, all_threads=True)
+    except OSError:
+        pass
+
+    def _hook(exc_type, exc_value, exc_tb):
+        try:
+            with open(_ERROR_LOG, "a", encoding="utf-8") as f:
+                f.write(f"\n--- {datetime.datetime.now().isoformat()} ---\n")
+                traceback.print_exception(exc_type, exc_value, exc_tb, file=f)
+        except OSError:
+            pass
+        sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = _hook
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="AgyEditor - Lightweight PyQt6 Text Editor")
+    parser.add_argument("files", nargs="*", help="Optional file path(s) to open")
+    parser.add_argument("--line", type=int, default=None, help="1-based line number to jump to")
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    _install_crash_logger()
+    args = parse_args(sys.argv[1:])
+    app = QApplication(sys.argv)
+    first_file = args.files[0] if args.files else None
+    window = MainWindow(file_path=first_file, line=args.line)
+    for extra in args.files[1:]:
+        window.open_file(extra)
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

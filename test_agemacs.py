@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Quick offscreen safeguard tests for AgyEditor."""
+
+import os
+import sys
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtWidgets import QApplication
+
+from mainwindow import MainWindow
+
+
+def run_tests() -> None:
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    ed = win.editor
+
+    # 1. Mode cycling
+    ed.set_mode("emacs")
+    assert ed.mode == "emacs"
+    ed.toggle_mode()
+    assert ed.mode == "vim"
+    ed.toggle_mode()
+    assert ed.mode == "standard"
+    ed.toggle_mode()
+    assert ed.mode == "emacs"
+
+    # 2. Rectangle kill & yank
+    ed.setPlainText("C  1.0  2.0\nH  3.0  4.0\n")
+    ed._mark_pos = 3
+    c = ed.textCursor()
+    c.setPosition(ed.document().findBlockByNumber(1).position() + 6)
+    ed.setTextCursor(c)
+    ed._copy_rectangle()
+    c.setPosition(0)
+    ed.setTextCursor(c)
+    ed._yank_rectangle()
+    assert ed.toPlainText().startswith("1.0C")
+
+    # 3. Auto-pair
+    ed.setPlainText("")
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_BraceLeft, Qt.KeyboardModifier.NoModifier, "{"))
+    assert ed.toPlainText() == "{}"
+
+    # 4. TeX outline & ref check
+    ed.setPlainText("\\section{Intro}\n\\label{eq:1}\n\\ref{eq:1}\n")
+    win.toggle_tex_outline(True)
+    assert win.outline_list.count() == 2
+    win.tex_check_refs_cites()
+
+    # 5. Chem XYZ formatting & remote cursor highlight
+    ed.setPlainText("2\nwater\nO 0 0 0\nH 1 0 0\n")
+    win.format_xyz_columns()
+    assert "0.000000" in ed.toPlainText()
+    ed.set_remote_cursor("alice", 3, 1)
+    assert len(ed._remote_cursor_selections()) == 1
+
+    # 6. Split panes (C-x 2, C-x 0, C-x 3, C-x 1)
+    win.split_pane(Qt.Orientation.Vertical)
+    assert len(win.panes) == 2
+    win.close_current_pane()
+    assert len(win.panes) == 1
+    win.split_pane(Qt.Orientation.Horizontal)
+    assert len(win.panes) == 2
+    win.close_other_panes()
+    assert len(win.panes) == 1
+
+    # 7. Pane title & per-pane tabs
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmpd:
+        f1 = Path(tmpd) / "alpha.md"
+        f2 = Path(tmpd) / "beta.tex"
+        f1.write_text("# Alpha\n", encoding="utf-8")
+        f2.write_text("\\section{Beta}\n", encoding="utf-8")
+
+        win.new_file()
+        win.open_file(str(f1))
+        pane = win._active_pane()
+        assert pane.title_label.text().startswith("alpha.md")
+        assert pane.tab_bar.count() == 1
+
+        win.open_file(str(f2))
+        assert pane.tab_bar.count() == 2
+        assert pane.title_label.text().startswith("beta.tex")
+
+        # Re-opening f1 switches to existing tab instead of duplicating
+        win.open_file(str(f1))
+        assert pane.tab_bar.count() == 2
+        assert pane.title_label.text().startswith("alpha.md")
+
+        # Tab cycling & closing
+        win.next_tab()
+        assert pane.title_label.text().startswith("beta.tex")
+        win.close_tab(pane.tab_bar.currentIndex())
+        assert pane.tab_bar.count() == 1
+        assert pane.title_label.text().startswith("alpha.md")
+
+    # 8. Vim Visual Block (Ctrl+V): selection highlight, block delete, and multi-line insert (I)
+    ed = win.editor
+    ed.set_mode("vim")
+    ed.setPlainText("abcde\n12345\nvwxyz\n")
+    c = ed.textCursor()
+    c.setPosition(1)  # col 1 on line 0 ('b')
+    ed.setTextCursor(c)
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, ""))
+    assert ed._vim_state == "VISUAL_BLOCK"
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, Qt.KeyboardModifier.NoModifier, "j"))
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_L, Qt.KeyboardModifier.NoModifier, "l"))
+    assert ed._rect_selection_bounds == (0, 1, 1, 3)
+    assert len(ed._rect_selections()) == 2
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_D, Qt.KeyboardModifier.NoModifier, "d"))
+    assert ed._vim_state == "NORMAL"
+    assert ed.toPlainText() == "ade\n145\nvwxyz\n"
+    assert ed._vim_register == "bc\n23"
+
+    # Multi-line insert with I ... Esc
+    c = ed.textCursor()
+    c.setPosition(0)
+    ed.setTextCursor(c)
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, ""))
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, Qt.KeyboardModifier.NoModifier, "j"))
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, Qt.KeyboardModifier.NoModifier, "j"))
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_I, Qt.KeyboardModifier.ShiftModifier, "I"))
+    assert ed._vim_state == "INSERT"
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_NumberSign, Qt.KeyboardModifier.NoModifier, "#"))
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier, ""))
+    assert ed._vim_state == "NORMAL"
+    assert ed.toPlainText() == "#ade\n#145\n#vwxyz\n"
+
+    # 9. PDF preview updates when switching to a document with a compiled PDF,
+    #    and C-x 0 (close_current_pane) closes the PDF pane
+    win._current_pdf_path = Path("/tmp/stale.pdf")
+    win.pdf_preview.show()
+    win.close_current_pane()
+    assert win.pdf_preview.isHidden() is True
+
+    # 10. Menu actions remain enabled for mouse access in Emacs & Vim modes
+    for m in ("emacs", "vim", "standard"):
+        win.editor.set_mode(m)
+        assert win.act_new.isEnabled()
+        assert win.act_open.isEnabled()
+        assert win.act_save.isEnabled()
+        assert win.act_find.isEnabled()
+
+    # 11. Ctrl+Enter converts .md even when PDF pane is open
+    with tempfile.TemporaryDirectory() as tmpd:
+        md_file = Path(tmpd) / "notes.md"
+        md_file.write_text("# Classroom Notes\n", encoding="utf-8")
+        win.open_file(str(md_file))
+        win.pdf_preview.show()
+        ev_enter = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+        assert win.eventFilter(win.editor, ev_enter) is True
+        assert win.md_preview.isHidden() is False
+        assert win.pdf_preview.isHidden() is True
+        win.toggle_markdown_preview(False)
+
+    # 12. Ctrl+Tab cycles tabs in active pane; Ctrl+Shift+Tab switches panes
+    pane = win._active_pane()
+    for e in pane.editors():
+        e.document().setModified(False)
+    while pane.tab_bar.count() > 1:
+        win.close_tab(0)
+    win.close_tab(0)  # reset single tab to clean Untitled
+    with tempfile.TemporaryDirectory() as tmpd:
+        t1 = Path(tmpd) / "one.txt"
+        t2 = Path(tmpd) / "two.txt"
+        t1.write_text("one", encoding="utf-8")
+        t2.write_text("two", encoding="utf-8")
+        win.open_file(str(t1))
+        win.open_file(str(t2))
+        assert pane.tab_bar.count() == 2
+        assert pane.title_label.text().startswith("two.txt")
+        ev_ctab = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier, "")
+        assert win.eventFilter(win.editor, ev_ctab) is True
+        assert pane.title_label.text().startswith("one.txt")
+
+        win.split_pane(Qt.Orientation.Horizontal)
+        assert len(win.panes) == 2
+        # Cycling tabs in pane 0 while in double-pane mode must keep both panes open
+        win.editor = pane.current_editor()
+        pane.current_editor().setFocus()
+        assert win.eventFilter(win.editor, ev_ctab) is True
+        assert len(win.panes) == 2
+        assert len(win._all_editor_panes()) == 2
+        ev_cstab = QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Backtab,
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+            "",
+        )
+        assert win.eventFilter(win.editor, ev_cstab) is True
+        assert len(win.panes) == 2
+        win.close_other_panes()
+
+    # 13. Companion IPC & multi-file CLI parser
+    from chem_tools import find_agymolden_command
+    from editor import parse_args
+    assert win._companion_server.isListening()
+    assert find_agymolden_command() is not None
+    parsed = parse_args(["job.inp", "job.out", "--line", "5"])
+    assert parsed.files == ["job.inp", "job.out"] and parsed.line == 5
+
+    # 14. Compiling/previewing consolidates side-by-side panes to tabs & gives visual pane half window;
+    #     splitting source pane horizontally (top/bottom) maintains full visual pane
+    with tempfile.TemporaryDirectory() as tmpd:
+        s1 = Path(tmpd) / "main.md"
+        s2 = Path(tmpd) / "aux.txt"
+        s1.write_text("# Main Doc\n", encoding="utf-8")
+        s2.write_text("Aux notes\n", encoding="utf-8")
+        pane0 = win._active_pane()
+        for e in pane0.editors():
+            e.document().setModified(False)
+        while pane0.tab_bar.count() > 1:
+            win.close_tab(0)
+        win.close_tab(0)
+        win.open_file(str(s1))
+        win.split_pane(Qt.Orientation.Horizontal)
+        assert len(win.panes) == 2
+        win.open_file(str(s2))
+        # Focus pane0 and trigger preview compilation (Ctrl+Enter)
+        win.editor = pane0.current_editor()
+        win.toggle_markdown_preview(True)
+        assert len(win.panes) == 1
+        assert pane0.tab_bar.count() == 2
+        assert not win.md_preview.isHidden()
+        sizes = win.splitter.sizes()
+        ed_sz = sizes[win.splitter.indexOf(win.editor_splitter)]
+        md_sz = sizes[win.splitter.indexOf(win.md_preview)]
+        assert ed_sz > 0 and abs(ed_sz - md_sz) <= 2
+
+        # Divide source pane horizontally (top/bottom) while keeping full visual pane
+        win.split_pane(Qt.Orientation.Vertical)
+        assert len(win.panes) == 2
+        assert not win.md_preview.isHidden()
+        sizes_after = win.splitter.sizes()
+        ed_after = sizes_after[win.splitter.indexOf(win.editor_splitter)]
+        md_after = sizes_after[win.splitter.indexOf(win.md_preview)]
+        assert md_after > 0 and abs(ed_after - md_after) <= 2
+        win.close_current_pane()
+        assert len(win.panes) == 1
+        win.toggle_markdown_preview(False)
+
+        # Also test with LaTeX PDF preview + opening terminal console on source pane + C-x 0 closing PDF
+        from PyQt6.QtGui import QPixmap
+        win.pdf_preview.show()
+        win._current_pdf_path = Path(tmpd) / "main.pdf"
+        win._pdf_pixmaps = [QPixmap(100, 100)]
+        win._set_preview_half_window(win.pdf_preview)
+        win.open_terminal_pane()
+        assert not win.pdf_preview.isHidden()
+        assert len(win._pdf_pixmaps) == 1
+        assert win.editor_splitter.orientation() == Qt.Orientation.Vertical
+        p_sizes = win.splitter.sizes()
+        assert p_sizes[win.splitter.indexOf(win.pdf_preview)] > 0
+        assert abs(p_sizes[win.splitter.indexOf(win.editor_splitter)] - p_sizes[win.splitter.indexOf(win.pdf_preview)]) <= 2
+        # First C-x 0 closes terminal pane; second C-x 0 closes PDF pane
+        win.close_current_pane()
+        assert not win.pdf_preview.isHidden()
+        win.close_current_pane()
+        assert win.pdf_preview.isHidden()
+
+    # 15. Lightweight live spellchecker & click-to-fix replacement
+    from highlighter import SPELL_CHECKER, find_misspelled_spans
+    assert SPELL_CHECKER.is_misspelled("teh") is True
+    assert "the" in SPELL_CHECKER.suggest("teh")
+    assert "The" in SPELL_CHECKER.suggest("Teh")
+    assert SPELL_CHECKER.is_misspelled("Hamiltonian") is False
+    # LaTeX commands and math spans are skipped
+    spans = find_misspelled_spans("\\section{Teh} $x_1$ normal text")
+    assert len(spans) == 1 and spans[0][2] == "Teh"
+    ed = win.editor
+    ed.setPlainText("Teh quantum state")
+    c = ed.textCursor()
+    c.setPosition(1)
+    hit = ed._misspelled_at_cursor(c)
+    assert hit == (0, 3, "Teh")
+    ed._replace_span(hit[0], hit[1], "The")
+    assert ed.toPlainText() == "The quantum state"
+
+    # Spanish & Portuguese dictionaries
+    assert SPELL_CHECKER.is_misspelled("química") is False
+    assert SPELL_CHECKER.is_misspelled("español") is False
+    assert SPELL_CHECKER.is_misspelled("coração") is False
+    assert SPELL_CHECKER.is_misspelled("informação") is False
+    assert "canción" in SPELL_CHECKER.suggest("cancion")
+    assert "não" in SPELL_CHECKER.suggest("nao")
+    win.set_spellcheck_language("es")
+    assert SPELL_CHECKER.is_misspelled("química") is False
+    win.set_spellcheck_language("pt")
+    assert SPELL_CHECKER.is_misspelled("coração") is False
+    win.set_spellcheck_language("all")
+
+    # Hover spellcheck toggle & timeout popup
+    assert ed._spell_hover_enabled is True
+    win.toggle_spell_hover(False)
+    assert ed._spell_hover_enabled is False
+    win.toggle_spell_hover(True)
+    assert ed._spell_hover_enabled is True
+
+    # 16. Computational chemistry toolkit (linter, geometry extractor, thermochem summary, unit converter, outline)
+    from chem_tools import (
+        convert_energy_units,
+        extract_final_geometry_xyz,
+        find_chem_outline_items,
+        lint_chem_input,
+        parse_chem_output,
+    )
+    assert len(lint_chem_input("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\n", ext=".inp")) >= 1  # missing closing *
+    assert lint_chem_input("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\n*\n", ext=".inp") == []
+    assert len(lint_chem_input("#p B3LYP/6-31G Opt\n\nTitle\n\n0 1\nH 0 0 0", ext=".gjf")) >= 1  # missing trailing blank line
+    assert lint_chem_input("#p B3LYP/6-31G Opt\n\nTitle\n\n0 1\nH 0 0 0\n\n", ext=".gjf") == []
+
+    orca_out = (
+        "CARTESIAN COORDINATES (ANGSTROEM)\n"
+        "---------------------------------\n"
+        "  O   0.000000   0.000000   0.000000\n"
+        "  H   0.000000   0.757000   0.586000\n"
+        "---------------------------------\n"
+        "FINAL SINGLE POINT ENERGY     -76.38451234\n"
+        "Zero point energy                ...      0.021345 Eh\n"
+        "Total Enthalpy                   ...    -76.359000 Eh\n"
+        "Final Gibbs free energy          ...    -76.380123 Eh\n"
+        "VIBRATIONAL FREQUENCIES\n"
+        "   6:  -42.50 cm**-1 ***imaginary mode***\n"
+        "   7: 1620.10 cm**-1\n"
+        "ORCA TERMINATED NORMALLY\n"
+    )
+    xyz = extract_final_geometry_xyz(orca_out)
+    assert xyz is not None and xyz.startswith("2\n") and "0.757000" in xyz
+    parsed_out = parse_chem_output(orca_out)
+    assert parsed_out["last_energy"] == "-76.38451234"
+    assert parsed_out["normal_termination"] is True
+    assert len(parsed_out["imaginary"]) == 1
+    assert "\\begin{tabular}" in parsed_out["latex_table"]
+    assert "| Property | Value |" in parsed_out["markdown_table"]
+
+    conv = convert_energy_units(1.0, "Eh")
+    assert abs(conv["kcal/mol"] - 627.509474) < 1e-4
+    assert abs(conv["eV"] - 27.211386) < 1e-4
+
+    ed.setPlainText(orca_out)
+    win._refresh_outline()
+    assert win.outline_list.count() == len(find_chem_outline_items(orca_out)) and win.outline_list.count() >= 3
+
+    # 17. Chemistry format highlighters (.gjf, .pdb, .cif, .mol2, .molden, .bib), formula & TeX engine/assist
+    from chem_tools import compute_molecular_formula
+    for ext in (".gjf", ".pdb", ".cif", ".mol2", ".molden", ".bib"):
+        ed.highlighter.set_extension(ext)
+        assert len(ed.highlighter.rules) >= 2
+    assert compute_molecular_formula("3\nwater\nO 0 0 0\nH 1 0 0\nH 0 1 0\n") == (3, "H2O")
+    assert compute_molecular_formula("6\nbenzene\nC 0 0 0\nC 1 0 0\nH 0 1 0\nH 1 1 0\nH 2 0 0\nH 0 2 0\n") == (6, "C2H4")
+
+    win.set_tex_engine("xelatex")
+    assert win._tex_engine == "xelatex"
+    win.set_tex_engine("pdflatex")
+
+    # TeX \begin{env} auto-close works in Standard mode too
+    ed._is_tex = True
+    ed.set_mode("standard")
+    ed.setPlainText("\\begin{equation}")
+    c = ed.textCursor()
+    c.movePosition(c.MoveOperation.End)
+    ed.setTextCursor(c)
+    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "\r"))
+    assert "\\end{equation}" in ed.toPlainText()
+
+    # 18. Relative energy & Boltzmann table, XYZ trajectory splitter, ghost-atom toggle, SLURM linter, folding & warnings
+    from chem_tools import build_relative_energy_table, split_xyz_frames, toggle_ghost_atoms_text
+    rel = build_relative_energy_table([
+        ("conf_a", "FINAL SINGLE POINT ENERGY -100.0000\n"),
+        ("conf_b", "FINAL SINGLE POINT ENERGY -99.9985\n"),
+    ])
+    assert len(rel["rows"]) == 2
+    assert rel["rows"][0][2] == "0.00"
+    assert abs(float(rel["rows"][0][4].rstrip("%")) + float(rel["rows"][1][4].rstrip("%")) - 100.0) < 0.2
+    assert "\\begin{tabular}" in rel["latex_table"]
+
+    traj = "2\nframe 1\nO 0 0 0\nH 1 0 0\n2\nframe 2\nO 0 0 0\nH 1.1 0 0\n"
+    frames = split_xyz_frames(traj)
+    assert len(frames) == 2 and "frame 2" in frames[-1]
+
+    g_on = toggle_ghost_atoms_text("C 0.0 0.0 0.0\nH 1.0 0.0 0.0\n")
+    assert "C-Bq" in g_on and "H-Bq" in g_on
+    assert "C-Bq" not in toggle_ghost_atoms_text(g_on)
+
+    with tempfile.TemporaryDirectory() as tmpd:
+        inp_p = Path(tmpd) / "job.inp"
+        inp_p.write_text("! B3LYP def2-SVP\n%pal nprocs 8 end\n* xyz 0 1\nH 0 0 0\n*\n", encoding="utf-8")
+        slurm_txt = "#!/bin/bash\n#SBATCH --cpus-per-task=4\n#SBATCH --mem=8G\norca job.inp > job.out\n"
+        issues = lint_chem_input(slurm_txt, ext=".slurm", base_dir=Path(tmpd))
+        assert any("CPU mismatch" in msg for _, msg in issues)
+
+    for ext in (".sh", ".slurm", ".poscar", ".incar", ".pwin"):
+        ed.highlighter.set_extension(ext)
+        assert len(ed.highlighter.rules) >= 2
+
+    ed.highlighter.set_extension(".tex")
+    ed.setPlainText("\\begin{equation}\n  E = mc^2\n\\end{equation}\nNext line\n")
+    c = ed.textCursor()
+    c.setPosition(0)
+    ed.setTextCursor(c)
+    assert ed.toggle_fold_current_block() is True
+    assert ed.document().findBlockByNumber(1).isVisible() is False
+    assert ed.toggle_fold_current_block() is True
+    assert ed.document().findBlockByNumber(1).isVisible() is True
+
+    win._on_tex_compile_done(Path("/tmp/fake.tex"), 0, "Overfull \\hbox (5.2pt too wide) in paragraph at lines 10--12\n")
+    assert not win.tex_log_list.isHidden() and win.tex_log_list.count() == 1
+    win.toggle_tex_log_panel(False)
+    assert win.tex_log_list.isHidden() and not win.act_tex_log.isChecked()
+    win.toggle_tex_log_panel(True)
+    assert not win.tex_log_list.isHidden() and win.act_tex_log.isChecked()
+    win.toggle_tex_log_panel(False)
+
+    # 19. Keybindings Map, Emacs/Vim conflict detection & alternative suggestions
+    from keybindings import KeybindingsDialog, check_keybinding_conflict, suggest_alternative
+    _, reason_s = check_keybinding_conflict("Ctrl+S", mode="emacs")
+    assert reason_s is not None and "Emacs" in reason_s
+    _, reason_v = check_keybinding_conflict("Ctrl+V", mode="vim")
+    assert reason_v is not None and "Vim" in reason_v
+    alt = suggest_alternative("Ctrl+S", {"Ctrl+S"}, mode="all")
+    assert check_keybinding_conflict(alt, mode="all")[1] is None
+    dlg = KeybindingsDialog(win)
+    assert dlg.table.rowCount() >= 20
+    # Ensure no two registered actions share the same default shortcut
+    defaults = [e["default"] for e in win._keybinding_registry if e["default"]]
+    assert len(defaults) == len(set(defaults))
+    orig_kb = dict(win._custom_keybindings)
+    win._custom_keybindings["file.save"] = alt
+    win._apply_all_keybindings()
+    assert win.act_save.shortcut().toString() == alt
+    win._custom_keybindings = orig_kb
+    win._apply_all_keybindings()
+
+    # 20. Double-click on visual preview / PDF jumps to source document in the other pane (or opens tab)
+    with tempfile.TemporaryDirectory() as tmpd:
+        md_p = Path(tmpd) / "guide.md"
+        md_p.write_text("# Title\n\nTarget paragraph here\n", encoding="utf-8")
+        win.open_file(str(md_p))
+        win.toggle_visual_mode(True)
+        assert win.editor_splitter.isHidden() is True
+        win._ensure_source_pane_for_visual_jump(md_p, line_num=3)
+        assert win.editor_splitter.isHidden() is False
+        assert win.current_file.resolve() == md_p.resolve()
+        assert win.editor.textCursor().blockNumber() + 1 == 3
+        win.toggle_markdown_preview(False)
+
+        tex_p = Path(tmpd) / "paper.tex"
+        pdf_p = Path(tmpd) / "paper.pdf"
+        tex_p.write_text("\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}\n", encoding="utf-8")
+        pdf_p.write_bytes(b"%PDF-1.4\n")
+        win._current_pdf_path = pdf_p
+        win.pdf_preview.show()
+        win._on_pdf_double_clicked(1, 0.5, 0.5)
+        assert win.current_file.resolve() == tex_p.resolve()
+        win.pdf_preview.hide()
+
+        # 21. Saving with Vim :w preserves cursor position (file_watcher self-save does not reset cursor)
+        win.editor.set_mode("vim")
+        win.open_file(str(md_p))
+        c = win.editor.textCursor()
+        c.setPosition(len(win.editor.toPlainText()) - 2)
+        win.editor.setTextCursor(c)
+        saved_pos = win.editor.textCursor().position()
+        assert saved_pos > 5
+        win.editor._execute_vim_command("w")
+        win._on_external_file_changed(str(md_p))
+        assert win.editor.textCursor().position() == saved_pos
+
+        # 22. Context menu intuitive ordering (Spellcheck -> Standard Edit -> Contextual Tools)
+        win.editor.setPlainText("Teh equation $E=mc^2$")
+        win.editor._is_tex = True
+        c = win.editor.textCursor()
+        c.setPosition(0)
+        c.setPosition(3, c.MoveMode.KeepAnchor)
+        win.editor.setTextCursor(c)
+        from PyQt6.QtCore import QPoint
+        ctx_menu = win.editor.build_context_menu(QPoint(2, 2))
+        labels = [a.text().replace("&", "") for a in ctx_menu.actions() if not a.isSeparator()]
+        assert labels[0].startswith("✓  The")
+        assert "Preview Selection (LaTeX)" in labels
+        assert "Jump to PDF Page (SyncTeX)" in labels
+        sel_all_idx = next(i for i, l in enumerate(labels) if "Select All" in l)
+        assert labels.index("Preview Selection (LaTeX)") > sel_all_idx
+
+        # 23. Opening terminal (F12) on right pane in 2-pane split preserves pane widths
+        win.close_other_panes()
+        win.split_pane(Qt.Orientation.Horizontal)
+        assert len(win.panes) == 2
+        win.editor_splitter.setSizes([450, 450])
+        before_widths = win.editor_splitter.sizes()
+        win.editor = win.panes[1]
+        win.open_terminal_pane()
+        after_widths = win.editor_splitter.sizes()
+        assert after_widths == before_widths
+        win.close_other_panes()
+
+    print("ALL SAFEGUARD TESTS PASSED")
+
+
+if __name__ == "__main__":
+    run_tests()

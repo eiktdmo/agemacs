@@ -1,0 +1,849 @@
+"""Computational chemistry & AgyMolden integration tools for AgyEditor."""
+
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from PyQt6.QtGui import QAction
+from PyQt6.QtNetwork import QLocalSocket
+from PyQt6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPushButton,
+    QTextEdit,
+    QVBoxLayout,
+)
+
+_ELEMENTS = {
+    1: "H", 2: "He", 3: "Li", 4: "Be", 5: "B", 6: "C", 7: "N", 8: "O", 9: "F", 10: "Ne",
+    11: "Na", 12: "Mg", 13: "Al", 14: "Si", 15: "P", 16: "S", 17: "Cl", 18: "Ar",
+    19: "K", 20: "Ca", 21: "Sc", 22: "Ti", 23: "V", 24: "Cr", 25: "Mn", 26: "Fe",
+    27: "Co", 28: "Ni", 29: "Cu", 30: "Zn", 31: "Ga", 32: "Ge", 33: "As", 34: "Se",
+    35: "Br", 36: "Kr", 37: "Rb", 38: "Sr", 39: "Y", 40: "Zr", 41: "Nb", 42: "Mo",
+    43: "Tc", 44: "Ru", 45: "Rh", 46: "Pd", 47: "Ag", 48: "Cd", 49: "In", 50: "Sn",
+    51: "Sb", 52: "Te", 53: "I", 54: "Xe", 55: "Cs", 56: "Ba", 57: "La", 58: "Ce",
+    59: "Pr", 60: "Nd", 61: "Pm", 62: "Sm", 63: "Eu", 64: "Gd", 65: "Tb", 66: "Dy",
+    67: "Ho", 68: "Er", 69: "Tm", 70: "Yb", 71: "Lu", 72: "Hf", 73: "Ta", 74: "W",
+    75: "Re", 76: "Os", 77: "Ir", 78: "Pt", 79: "Au", 80: "Hg", 81: "Tl", 82: "Pb",
+    83: "Bi", 84: "Po", 85: "At", 86: "Rn",
+}
+_ELEMENT_SYMBOLS = {sym.lower() for sym in _ELEMENTS.values()}
+
+# Conversion factors relative to 1 Hartree (Eh)
+_EH_FACTORS = {
+    "Eh": 1.0,
+    "kcal/mol": 627.5094740631,
+    "kJ/mol": 2625.4996394799,
+    "eV": 27.211386245988,
+    "cm-1": 219474.63136320,
+}
+
+
+def convert_energy_units(value: float, unit: str) -> dict[str, float]:
+    """Convert an energy value between Eh, kcal/mol, kJ/mol, eV, and cm-1."""
+    if unit not in _EH_FACTORS:
+        raise ValueError(f"Unsupported unit: {unit}")
+    eh = value / _EH_FACTORS[unit]
+    return {u: eh * factor for u, factor in _EH_FACTORS.items()}
+
+
+def lint_chem_input(text: str, ext: str = "", base_dir: Path | None = None) -> list[tuple[int, str]]:
+    """Return list of (1-based line, message) diagnostics for ORCA or Gaussian input files."""
+    issues: list[tuple[int, str]] = []
+    lines = text.splitlines()
+    ext = ext.lower()
+    is_hpc = ext in (".sh", ".slurm", ".pbs") or "#SBATCH" in text or "#PBS" in text
+    is_orca = (not is_hpc) and (ext == ".inp" or any(ln.lstrip().startswith("!") for ln in lines[:20]) or "* xyz" in text.lower())
+    is_gaus = (not is_hpc) and (ext in (".gjf", ".com") or (not is_orca and any(ln.lstrip().startswith("#") for ln in lines[:20])))
+
+    if is_orca:
+        if not any(ln.lstrip().startswith("!") for ln in lines):
+            issues.append((1, "ORCA input is missing a keyword line starting with '!'"))
+        in_xyz = False
+        xyz_start_line = 0
+        for idx, raw in enumerate(lines, start=1):
+            st = raw.strip()
+            if not st or st.startswith("#"):
+                continue
+            low = st.lower()
+            if not in_xyz and re.match(r"^\*\s*xyzfile\b", low):
+                parts = st.split()
+                if len(parts) < 5:
+                    issues.append((idx, "ORCA '* xyzfile' expects: * xyzfile <charge> <mult> <file.xyz>"))
+                else:
+                    try:
+                        int(parts[2])
+                        mult = int(parts[3])
+                        if mult < 1:
+                            issues.append((idx, f"Multiplicity must be >= 1 (got {mult})"))
+                    except ValueError:
+                        issues.append((idx, "Charge and multiplicity must be integers"))
+                    if base_dir is not None and not (base_dir / parts[4]).exists():
+                        issues.append((idx, f"Referenced xyzfile '{parts[4]}' not found in {base_dir.name}/"))
+            elif not in_xyz and re.match(r"^\*\s*xyz\b", low):
+                in_xyz = True
+                xyz_start_line = idx
+                parts = st.split()
+                if len(parts) < 4:
+                    issues.append((idx, "ORCA '* xyz' expects: * xyz <charge> <mult>"))
+                else:
+                    try:
+                        int(parts[2])
+                        mult = int(parts[3])
+                        if mult < 1:
+                            issues.append((idx, f"Multiplicity must be >= 1 (got {mult})"))
+                    except ValueError:
+                        issues.append((idx, "Charge and multiplicity must be integers"))
+            elif in_xyz:
+                if st == "*":
+                    in_xyz = False
+                else:
+                    parts = st.split()
+                    if len(parts) < 4:
+                        issues.append((idx, "Coordinate line must have: <Element> <X> <Y> <Z>"))
+                    else:
+                        sym = re.sub(r"[^A-Za-z]", "", parts[0]).lower()
+                        if sym not in _ELEMENT_SYMBOLS:
+                            issues.append((idx, f"Unknown element symbol '{parts[0]}'"))
+                        for coord in parts[1:4]:
+                            try:
+                                float(coord)
+                            except ValueError:
+                                issues.append((idx, f"Invalid coordinate '{coord}'"))
+                                break
+        if in_xyz:
+            issues.append((xyz_start_line, "Unclosed '* xyz' block (missing closing '*')"))
+
+    elif is_gaus:
+        if not text.endswith("\n\n") and not (lines and lines[-1].strip() == ""):
+            issues.append((max(1, len(lines)), "Gaussian input must end with a trailing blank line"))
+        route_idx = next((i for i, l in enumerate(lines, start=1) if l.lstrip().startswith("#")), None)
+        if route_idx is None:
+            issues.append((1, "Gaussian input is missing a route section starting with '#'"))
+        else:
+            # Find charge/mult line after two blank-separated sections (route -> title -> charge/mult)
+            blanks = [i for i, l in enumerate(lines, start=1) if i > route_idx and l.strip() == ""]
+            if len(blanks) >= 2:
+                cm_line = blanks[1] + 1
+                if cm_line <= len(lines):
+                    cm_parts = lines[cm_line - 1].split()
+                    if len(cm_parts) != 2:
+                        issues.append((cm_line, "Expected '<charge> <multiplicity>' line"))
+                    else:
+                        try:
+                            int(cm_parts[0])
+                            mult = int(cm_parts[1])
+                            if mult < 1:
+                                issues.append((cm_line, f"Multiplicity must be >= 1 (got {mult})"))
+                        except ValueError:
+                            issues.append((cm_line, "Charge and multiplicity must be integers"))
+                    for idx in range(cm_line + 1, len(lines) + 1):
+                        st = lines[idx - 1].strip()
+                        if not st:
+                            break
+                        parts = st.split()
+                        if len(parts) < 4:
+                            issues.append((idx, "Coordinate line must have: <Element> <X> <Y> <Z>"))
+                        else:
+                            sym = re.sub(r"[^A-Za-z]", "", parts[0]).lower()
+                            if sym not in _ELEMENT_SYMBOLS:
+                                issues.append((idx, f"Unknown element symbol '{parts[0]}'"))
+                            for coord in parts[1:4]:
+                                try:
+                                    float(coord)
+                                except ValueError:
+                                    issues.append((idx, f"Invalid coordinate '{coord}'"))
+                                    break
+    elif ext in (".sh", ".slurm", ".pbs") or "#SBATCH" in text or "#PBS" in text:
+        cpus = None
+        if "#SBATCH" in text:
+            m_cpu = re.search(r"#SBATCH\s+--cpus-per-task=(\d+)", text)
+            if m_cpu:
+                cpus = int(m_cpu.group(1))
+            if "--mem" not in text:
+                issues.append((1, "SLURM script is missing '#SBATCH --mem=...'"))
+        for idx, raw in enumerate(lines, start=1):
+            m_inp = re.search(r"(?:orca|g16|g09)\s+([^\s>]+)", raw)
+            if m_inp and base_dir is not None:
+                inp_p = base_dir / m_inp.group(1)
+                if not inp_p.exists():
+                    issues.append((idx, f"Referenced job input '{m_inp.group(1)}' not found"))
+                elif cpus is not None:
+                    inp_txt = inp_p.read_text(encoding="utf-8", errors="ignore")
+                    m_np = re.search(r"(?:nprocs\s+|%nprocshared=)(\d+)", inp_txt, re.IGNORECASE)
+                    if m_np and int(m_np.group(1)) != cpus:
+                        issues.append((idx, f"CPU mismatch: script requests {cpus} CPUs, '{inp_p.name}' requests {m_np.group(1)}"))
+    return issues
+
+
+def extract_final_geometry_xyz(text: str) -> str | None:
+    """Extract the last Cartesian geometry from an ORCA or Gaussian output into XYZ format."""
+    lines = text.splitlines()
+
+    # 1. Try ORCA: CARTESIAN COORDINATES (ANGSTROEM)
+    orca_idx = [i for i, ln in enumerate(lines) if "CARTESIAN COORDINATES (ANGSTROEM)" in ln]
+    if orca_idx:
+        start = orca_idx[-1] + 2
+        atoms: list[tuple[str, float, float, float]] = []
+        for ln in lines[start:]:
+            st = ln.strip()
+            if not st or st.startswith("---"):
+                break
+            parts = st.split()
+            if len(parts) >= 4:
+                try:
+                    atoms.append((parts[0], float(parts[1]), float(parts[2]), float(parts[3])))
+                except ValueError:
+                    break
+        if atoms:
+            body = "\n".join(f"{el:<3s} {x:12.6f} {y:12.6f} {z:12.6f}" for el, x, y, z in atoms)
+            return f"{len(atoms)}\nExtracted final ORCA geometry\n{body}\n"
+
+    # 2. Try Gaussian: Standard orientation / Input orientation
+    gaus_idx = [
+        i for i, ln in enumerate(lines)
+        if "Standard orientation:" in ln or "Input orientation:" in ln
+    ]
+    if gaus_idx:
+        start = gaus_idx[-1] + 5
+        atoms = []
+        for ln in lines[start:]:
+            st = ln.strip()
+            if not st or st.startswith("---"):
+                break
+            parts = st.split()
+            if len(parts) >= 6:
+                try:
+                    znum = int(parts[1])
+                    el = _ELEMENTS.get(znum, f"X{znum}")
+                    atoms.append((el, float(parts[3]), float(parts[4]), float(parts[5])))
+                except ValueError:
+                    break
+        if atoms:
+            body = "\n".join(f"{el:<3s} {x:12.6f} {y:12.6f} {z:12.6f}" for el, x, y, z in atoms)
+            return f"{len(atoms)}\nExtracted final Gaussian geometry\n{body}\n"
+
+    return None
+
+
+def parse_chem_output(text: str) -> dict:
+    """Parse SCF energies, thermochemistry, frequencies, and status from ORCA/Gaussian output."""
+    energies = re.findall(r"(?:FINAL SINGLE POINT ENERGY|SCF Done:[^\n]*?=)\s*([-\d.]+)", text)
+    zpe_m = re.findall(r"(?:Zero point energy|Zero-point correction)\s*(?:\.\.\.|=)\s*([-\d.]+)", text)
+    h_m = re.findall(r"(?:Total Enthalpy|Sum of electronic and thermal Enthalpies=)\s*(?:\.\.\.|=)?\s*([-\d.]+)", text)
+    g_m = re.findall(r"(?:Final Gibbs free energy|Sum of electronic and thermal Free Energies=)\s*(?:\.\.\.|=)?\s*([-\d.]+)", text)
+
+    gaus_freqs = [
+        float(f)
+        for grp in re.findall(r"Frequencies\s+--\s+([-\d.\s]+)", text)
+        for f in grp.split()
+        if re.match(r"^-?\d+(\.\d+)?$", f)
+    ]
+    orca_freqs = [
+        float(f)
+        for f in re.findall(r"^\s*\d+:\s+([-\d.]+)\s+cm\*\*-1", text, re.MULTILINE)
+    ]
+    freqs = gaus_freqs or [f for f in orca_freqs if abs(f) > 1e-3]
+    imag = [f for f in freqs if f < 0]
+
+    orca_ok = "THE OPTIMIZATION HAS CONVERGED" in text or "ORCA TERMINATED NORMALLY" in text
+    gaus_ok = "Normal termination" in text
+    last_e = energies[-1] if energies else None
+    zpe = zpe_m[-1] if zpe_m else None
+    h_val = h_m[-1] if h_m else None
+    g_val = g_m[-1] if g_m else None
+
+    rows = [
+        ("SCF Steps", str(len(energies))),
+        ("Final E_elec (Eh)", last_e or "N/A"),
+        ("ZPE (Eh)", zpe or "N/A"),
+        ("Enthalpy H (Eh)", h_val or "N/A"),
+        ("Gibbs Free Energy G (Eh)", g_val or "N/A"),
+        ("Frequencies (Imaginary)", f"{len(freqs)} ({len(imag)})" if freqs else "N/A"),
+        ("Termination", "Normal" if (orca_ok or gaus_ok) else "In progress / Error"),
+    ]
+    latex_tbl = (
+        "\\begin{table}[h]\n\\centering\n\\begin{tabular}{lr}\n\\hline\n"
+        "Property & Value \\\\\n\\hline\n"
+        + "\n".join(f"{k.replace('_', '\\_')} & {v} \\\\" for k, v in rows)
+        + "\n\\hline\n\\end{tabular}\n\\end{table}\n"
+    )
+    md_tbl = (
+        "| Property | Value |\n| :--- | ---: |\n"
+        + "\n".join(f"| {k} | {v} |" for k, v in rows)
+        + "\n"
+    )
+    return {
+        "energies": energies,
+        "last_energy": last_e,
+        "zpe": zpe,
+        "enthalpy": h_val,
+        "gibbs": g_val,
+        "freqs": freqs,
+        "imaginary": imag,
+        "normal_termination": orca_ok or gaus_ok,
+        "rows": rows,
+        "latex_table": latex_tbl,
+        "markdown_table": md_tbl,
+    }
+
+
+def compute_molecular_formula(text: str, ext: str = "") -> tuple[int, str] | None:
+    """Compute (atom_count, Hill-order molecular formula) from XYZ, PDB, ORCA, or Gaussian text."""
+    counts: dict[str, int] = {}
+    ext = ext.lower()
+    lines = text.splitlines()
+    if ext in (".pdb", ".ent") or any(ln.startswith(("ATOM  ", "HETATM")) for ln in lines[:40]):
+        for ln in lines:
+            if ln.startswith(("ATOM  ", "HETATM")):
+                elem = ln[76:78].strip() if len(ln) >= 78 else ""
+                if not elem:
+                    parts = ln.split()
+                    elem = re.sub(r"[^A-Za-z]", "", parts[2])[:2] if len(parts) > 2 else ""
+                sym = elem.capitalize()
+                if sym.lower() in _ELEMENT_SYMBOLS:
+                    counts[sym] = counts.get(sym, 0) + 1
+    else:
+        for ln in lines:
+            parts = ln.split()
+            if len(parts) >= 4:
+                sym = re.sub(r"[^A-Za-z]", "", parts[0]).capitalize()
+                if sym.lower() in _ELEMENT_SYMBOLS:
+                    try:
+                        float(parts[1]); float(parts[2]); float(parts[3])
+                        counts[sym] = counts.get(sym, 0) + 1
+                    except ValueError:
+                        pass
+    if not counts:
+        return None
+    total = sum(counts.values())
+    order: list[str] = []
+    if "C" in counts:
+        order.append("C")
+        if "H" in counts:
+            order.append("H")
+    for el in sorted(k for k in counts if k not in order):
+        order.append(el)
+    formula = "".join(f"{el}{counts[el] if counts[el] > 1 else ''}" for el in order)
+    return total, formula
+
+
+def build_relative_energy_table(entries: list[tuple[str, str]], temp_k: float = 298.15) -> dict:
+    """Compute relative energies (kcal/mol, kJ/mol) and Boltzmann weights for (name, output_text) pairs."""
+    parsed = []
+    for name, txt in entries:
+        info = parse_chem_output(txt)
+        e_str = info["gibbs"] or info["last_energy"]
+        if e_str is None:
+            continue
+        parsed.append((name, float(e_str), info["gibbs"] is not None))
+    if not parsed:
+        return {"rows": [], "latex_table": "", "markdown_table": ""}
+    e_min = min(e for _, e, _ in parsed)
+    rt_kcal = 0.00198720425864083 * temp_k
+    weights = [math.exp(-((e - e_min) * _EH_FACTORS["kcal/mol"]) / rt_kcal) for _, e, _ in parsed]
+    w_sum = sum(weights) or 1.0
+    rows = []
+    for (name, e, is_g), w in zip(parsed, weights):
+        de_kcal = (e - e_min) * _EH_FACTORS["kcal/mol"]
+        de_kj = (e - e_min) * _EH_FACTORS["kJ/mol"]
+        pop = 100.0 * w / w_sum
+        rows.append((name, f"{e:.6f}", f"{de_kcal:.2f}", f"{de_kj:.2f}", f"{pop:.1f}%", "G" if is_g else "E_elec"))
+    latex_tbl = (
+        "\\begin{table}[h]\n\\centering\n\\begin{tabular}{lrrrrl}\n\\hline\n"
+        "Species & E (Eh) & $\\Delta E$ (kcal/mol) & $\\Delta E$ (kJ/mol) & Pop. & Type \\\\\n\\hline\n"
+        + "\n".join(f"{n.replace('_', '\\_')} & {e} & {dk} & {dj} & {p} & {t} \\\\" for n, e, dk, dj, p, t in rows)
+        + "\n\\hline\n\\end{tabular}\n\\end{table}\n"
+    )
+    md_tbl = (
+        "| Species | E (Eh) | dE (kcal/mol) | dE (kJ/mol) | Pop. | Type |\n| :--- | ---: | ---: | ---: | ---: | :---: |\n"
+        + "\n".join(f"| {n} | {e} | {dk} | {dj} | {p} | {t} |" for n, e, dk, dj, p, t in rows)
+        + "\n"
+    )
+    return {"rows": rows, "latex_table": latex_tbl, "markdown_table": md_tbl}
+
+
+def split_xyz_frames(text: str) -> list[str]:
+    """Split a multi-frame XYZ trajectory into a list of single-frame XYZ strings."""
+    lines = text.splitlines()
+    frames: list[str] = []
+    i = 0
+    while i < len(lines):
+        st = lines[i].strip()
+        if not st:
+            i += 1
+            continue
+        if st.isdigit():
+            n = int(st)
+            end = i + 2 + n
+            if end <= len(lines):
+                frames.append("\n".join(lines[i:end]) + "\n")
+                i = end
+                continue
+        break
+    return frames
+
+
+def toggle_ghost_atoms_text(text: str) -> str:
+    """Toggle '-Bq' ghost-atom marker on selected coordinate lines."""
+    out: list[str] = []
+    for ln in text.splitlines():
+        parts = ln.split()
+        if len(parts) >= 4:
+            sym = parts[0]
+            if sym.endswith("-Bq"):
+                parts[0] = sym[:-3]
+                out.append("  ".join(parts))
+                continue
+            elif re.sub(r"[^A-Za-z]", "", sym).lower() in _ELEMENT_SYMBOLS:
+                parts[0] = sym + "-Bq"
+                out.append("  ".join(parts))
+                continue
+        out.append(ln)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
+def find_chem_outline_items(text: str) -> list[tuple[int, str]]:
+    """Return (1-based line, label) navigation items for ORCA/Gaussian input and output files."""
+    items: list[tuple[int, str]] = []
+    for idx, line in enumerate(text.splitlines(), start=1):
+        st = line.strip()
+        if not st:
+            continue
+        if "FINAL SINGLE POINT ENERGY" in st or "SCF Done:" in st:
+            items.append((idx, f"E: {st[:48]} (L{idx})"))
+        elif "THE OPTIMIZATION HAS CONVERGED" in st or "Normal termination" in st or "ORCA TERMINATED NORMALLY" in st:
+            items.append((idx, f"OK: {st[:44]} (L{idx})"))
+        elif "Error termination" in st or "ABORTING THE RUN" in st:
+            items.append((idx, f"ERR: {st[:44]} (L{idx})"))
+        elif "VIBRATIONAL FREQUENCIES" in st or "Harmonic frequencies" in st:
+            items.append((idx, f"FREQ: {st[:42]} (L{idx})"))
+        elif "***imaginary mode***" in st or (st.startswith("Frequencies --") and any(float(x) < 0 for x in st.split()[2:] if re.match(r"^-?\d+(\.\d+)?$", x))):
+            items.append((idx, f"IMAG: {st[:42]} (L{idx})"))
+        elif re.match(r"^(![^\n]+|%\w+|\*\s*xyz(?:file)?\b)", st):
+            items.append((idx, f"INP: {st[:44]} (L{idx})"))
+    return items
+
+
+def find_agymolden_command() -> list[str] | None:
+    """Locate an executable command to launch AgyMolden across any classroom/user machine."""
+    exe = shutil.which("agymolden")
+    if exe:
+        return [exe]
+    here = Path(__file__).resolve().parent
+    home = Path.home()
+    candidates = [
+        Path(os.environ["AGYMOLDEN_DIR"]) if os.environ.get("AGYMOLDEN_DIR") else None,
+        here.parent / "newagy",
+        here.parent / "agymolden",
+        here.parent.parent / "newagy",
+        here.parent.parent / "agymolden",
+        home / "Insync" / "Desktop" / "newagy",
+        home / "Desktop" / "newagy",
+        home / "Desktop" / "agymolden",
+        home / "newagy",
+        home / "agymolden",
+        Path("/opt/agymolden"),
+        Path("/home/andres/Insync/Desktop/newagy"),
+    ]
+    for d in candidates:
+        if d is None or not d.is_dir():
+            continue
+        run_py = d / "run.py"
+        if run_py.is_file():
+            for venv_sub in (Path(".venv/bin/python"), Path(".venv/Scripts/python.exe")):
+                vpy = d / venv_sub
+                if vpy.is_file():
+                    return [str(vpy), str(run_py)]
+            return [sys.executable, str(run_py)]
+    return None
+
+
+ORCA_OPT_FREQ = """! B3LYP def2-SVP D3BJ Opt Freq
+%pal nprocs 4 end
+* xyz 0 1
+C   0.000000   0.000000   0.000000
+*
+"""
+
+ORCA_SP = """! wB97X-D3 def2-TZVP TightSCF
+%pal nprocs 4 end
+* xyzfile 0 1 geom.xyz
+"""
+
+GAUSSIAN_OPT = """%nprocshared=4
+%mem=4GB
+#p B3LYP/6-31G(d,p) Opt Freq EmpiricalDispersion=GD3BJ
+
+Title
+
+0 1
+C   0.000000   0.000000   0.000000
+
+"""
+
+ORCA_TDDFT = """! CAM-B3LYP def2-TZVP CPCM(water)
+%pal nprocs 4 end
+%tddft
+  nroots 10
+  tda false
+end
+* xyz 0 1
+C   0.000000   0.000000   0.000000
+*
+"""
+
+ORCA_TS = """! B3LYP def2-SVP D3BJ OptTS Freq
+%pal nprocs 4 end
+%geom
+  Calc_Hess true
+  NumHess false
+end
+* xyz 0 1
+C   0.000000   0.000000   0.000000
+*
+"""
+
+XTB_OPT = """# Run with: xtb geom.xyz --opt --gfn 2 --alpb water
+$chrg 0
+$uhf 0
+"""
+
+LATEX_MHCHEM = r"""\begin{equation}
+  \ce{A + B ->[$\Delta G^\ddagger$] C}
+\end{equation}
+"""
+
+SLURM_ORCA_JOB = """#!/bin/bash
+#SBATCH --job-name=orca_job
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=8G
+#SBATCH --time=24:00:00
+#SBATCH --output=%x_%j.log
+
+module load orca
+$(which orca) input.inp > input.out
+"""
+
+SLURM_GAUSSIAN_JOB = """#!/bin/bash
+#SBATCH --job-name=g16_job
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=8G
+#SBATCH --time=24:00:00
+#SBATCH --output=%x_%j.log
+
+module load gaussian
+g16 < input.gjf > input.log
+"""
+
+
+class ChemToolsMixin:
+    """Mixin providing Chem menu, AgyMolden launcher, templates, and XYZ formatting."""
+
+    def _setup_chem_menu(self, menu_bar) -> None:
+        chem_menu = menu_bar.addMenu("&Chem")
+
+        act_molden = QAction("Open in &AgyMolden", self)
+        act_molden.triggered.connect(self.open_in_agymolden)
+        chem_menu.addAction(act_molden)
+
+        act_send_molden = QAction("&Send Selection to AgyMolden", self)
+        act_send_molden.triggered.connect(self.send_selection_to_agymolden)
+        chem_menu.addAction(act_send_molden)
+
+        act_summary = QAction("Output &Summary && LaTeX Table...", self)
+        act_summary.triggered.connect(self.chem_output_summary)
+        chem_menu.addAction(act_summary)
+
+        act_extract = QAction("&Extract Final Geometry (.xyz)", self)
+        act_extract.triggered.connect(self.chem_extract_geometry)
+        chem_menu.addAction(act_extract)
+
+        act_lint = QAction("&Check Input File (ORCA / Gaussian)", self)
+        act_lint.triggered.connect(self.chem_lint_input)
+        chem_menu.addAction(act_lint)
+
+        act_units = QAction("Energy &Unit Converter...", self)
+        act_units.triggered.connect(self.chem_convert_units)
+        chem_menu.addAction(act_units)
+
+        act_fmt_xyz = QAction("&Format XYZ Columns", self)
+        act_fmt_xyz.triggered.connect(self.format_xyz_columns)
+        chem_menu.addAction(act_fmt_xyz)
+
+        act_formula = QAction("Molecular &Formula && Atom Count", self)
+        act_formula.triggered.connect(self.chem_molecular_formula)
+        chem_menu.addAction(act_formula)
+
+        act_rel_e = QAction("&Relative Energies && Boltzmann Table...", self)
+        act_rel_e.triggered.connect(self.chem_relative_energies)
+        chem_menu.addAction(act_rel_e)
+
+        act_traj = QAction("Extract &Last Frame from XYZ Trajectory", self)
+        act_traj.triggered.connect(self.chem_extract_last_xyz_frame)
+        chem_menu.addAction(act_traj)
+
+        act_ghost = QAction("Toggle &Ghost Atoms (-Bq) on Selection", self)
+        act_ghost.triggered.connect(self.chem_toggle_ghost_atoms)
+        chem_menu.addAction(act_ghost)
+
+        chem_menu.addSeparator()
+        tmpl_menu = chem_menu.addMenu("Insert &Input Template")
+        for label, tmpl in (
+            ("ORCA Opt + Freq", ORCA_OPT_FREQ),
+            ("ORCA Single Point (xyzfile)", ORCA_SP),
+            ("ORCA TD-DFT (CPCM)", ORCA_TDDFT),
+            ("ORCA Transition State (OptTS + Freq)", ORCA_TS),
+            ("Gaussian Opt + Freq", GAUSSIAN_OPT),
+            ("xTB Opt + Freq", XTB_OPT),
+            ("SLURM ORCA Job Script", SLURM_ORCA_JOB),
+            ("SLURM Gaussian Job Script", SLURM_GAUSSIAN_JOB),
+            ("LaTeX Reaction (mhchem)", LATEX_MHCHEM),
+        ):
+            act_t = QAction(label, self)
+            act_t.triggered.connect(lambda _c=False, t=tmpl: self.editor.textCursor().insertText(t))
+            tmpl_menu.addAction(act_t)
+
+    def _launch_or_send_agymolden(self, file_path: Path) -> bool:
+        """Send file_path to a running AgyMolden via IPC, or launch AgyMolden as a fallback."""
+        sock = QLocalSocket(self)
+        sock.connectToServer("agymolden_companion_ipc")
+        if sock.waitForConnected(400):
+            payload = json.dumps({"action": "open", "file": str(file_path)}).encode("utf-8")
+            sock.write(payload)
+            sock.flush()
+            sock.waitForBytesWritten(400)
+            sock.disconnectFromServer()
+            return True
+
+        cmd = find_agymolden_command()
+        if cmd:
+            cwd = str(Path(cmd[-1]).parent) if cmd[-1].endswith("run.py") else None
+            subprocess.Popen(cmd + [str(file_path)], cwd=cwd)
+            return True
+
+        self.statusBar().showMessage("AgyMolden not found (set AGYMOLDEN_DIR or add agymolden to PATH)", 3000)
+        return False
+
+    def open_in_agymolden(self) -> None:
+        if not self.current_file:
+            self.statusBar().showMessage("Save or open a structure/output file first", 2500)
+            return
+        if self._launch_or_send_agymolden(self.current_file):
+            self.statusBar().showMessage(f"Opened {self.current_file.name} in AgyMolden", 2500)
+
+    def send_selection_to_agymolden(self) -> None:
+        raw = self.editor.textCursor().selectedText().replace("\u2029", "\n").strip()
+        if not raw:
+            self.open_in_agymolden()
+            return
+        lines = raw.splitlines()
+        if not lines[0].strip().isdigit():
+            raw = f"{len(lines)}\nSelected from AgyEditor\n{raw}\n"
+        tmp = Path(tempfile.gettempdir()) / "agemacs_selection.xyz"
+        tmp.write_text(raw, encoding="utf-8")
+        if self._launch_or_send_agymolden(tmp):
+            self.statusBar().showMessage("Sent selection to AgyMolden", 2500)
+
+    def chem_output_summary(self) -> None:
+        info = parse_chem_output(self.editor.toPlainText())
+        short = [
+            f"SCF: {len(info['energies'])}" + (f" ({info['last_energy']} Eh)" if info["last_energy"] else ""),
+            f"Normal term: {'Yes' if info['normal_termination'] else 'No'}",
+        ]
+        if info["freqs"]:
+            short.append(f"Freqs: {len(info['freqs'])} ({len(info['imaginary'])} imag)")
+        self.statusBar().showMessage(" | ".join(short), 6000)
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Computational Chemistry Output Summary")
+        dlg.resize(520, 340)
+        lay = QVBoxLayout(dlg)
+        txt = QTextEdit()
+        txt.setReadOnly(True)
+        txt.setPlainText("\n".join(f"{k:<26s}: {v}" for k, v in info["rows"]))
+        lay.addWidget(txt)
+
+        row = QHBoxLayout()
+        btn_tex = QPushButton("Copy as LaTeX Table")
+        btn_md = QPushButton("Copy as Markdown Table")
+        btn_close = QPushButton("Close")
+        btn_tex.clicked.connect(lambda: (QApplication.clipboard().setText(info["latex_table"]), self.statusBar().showMessage("Copied LaTeX table", 2000)))
+        btn_md.clicked.connect(lambda: (QApplication.clipboard().setText(info["markdown_table"]), self.statusBar().showMessage("Copied Markdown table", 2000)))
+        btn_close.clicked.connect(dlg.accept)
+        row.addWidget(btn_tex)
+        row.addWidget(btn_md)
+        row.addStretch(1)
+        row.addWidget(btn_close)
+        lay.addLayout(row)
+        dlg.exec()
+
+    def chem_extract_geometry(self) -> None:
+        xyz = extract_final_geometry_xyz(self.editor.toPlainText())
+        if not xyz:
+            self.statusBar().showMessage("No ORCA or Gaussian Cartesian geometry found in buffer", 3000)
+            return
+        self.new_tab()
+        self.editor.setPlainText(xyz)
+        if hasattr(self.editor, "highlighter"):
+            self.editor.highlighter.set_extension(".xyz")
+        self.statusBar().showMessage("Extracted final geometry into new .xyz tab", 3000)
+
+    def chem_lint_input(self) -> None:
+        ext = self.current_file.suffix if self.current_file else ""
+        base_dir = self.current_file.parent if self.current_file else None
+        issues = lint_chem_input(self.editor.toPlainText(), ext=ext, base_dir=base_dir)
+        if not issues:
+            QMessageBox.information(self, "Input Check", "No ORCA / Gaussian input issues found!")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Input Check ({len(issues)} issue(s))")
+        dlg.resize(540, 260)
+        lay = QVBoxLayout(dlg)
+        lst = QListWidget()
+        for ln, msg in issues:
+            it = QListWidgetItem(f"Line {ln}: {msg}")
+            it.setData(256, ln)
+            lst.addItem(it)
+        lst.itemDoubleClicked.connect(lambda it: (self.editor.goto_line(it.data(256)), dlg.accept()))
+        lay.addWidget(lst)
+        btn = QPushButton("Jump to Selected Line")
+        btn.clicked.connect(lambda: (self.editor.goto_line(lst.currentItem().data(256)) if lst.currentItem() else None, dlg.accept()))
+        lay.addWidget(btn)
+        dlg.exec()
+
+    def chem_convert_units(self) -> None:
+        sel = self.editor.textCursor().selectedText().strip()
+        init_val = sel if re.match(r"^-?\d+(\.\d+)?([eE][+-]?\d+)?$", sel) else "1.0"
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Energy Unit Converter")
+        dlg.resize(380, 240)
+        lay = QVBoxLayout(dlg)
+        top = QHBoxLayout()
+        inp = QLineEdit(init_val)
+        combo = QComboBox()
+        combo.addItems(list(_EH_FACTORS.keys()))
+        top.addWidget(QLabel("Value:"))
+        top.addWidget(inp, 1)
+        top.addWidget(combo)
+        lay.addLayout(top)
+        out = QTextEdit()
+        out.setReadOnly(True)
+        lay.addWidget(out)
+
+        def _recalc() -> None:
+            try:
+                val = float(inp.text().strip())
+                res = convert_energy_units(val, combo.currentText())
+                out.setPlainText("\n".join(f"{u:<10s}: {v:.8f}" for u, v in res.items()))
+            except ValueError:
+                out.setPlainText("Enter a valid numeric value.")
+
+        inp.textChanged.connect(lambda _t: _recalc())
+        combo.currentTextChanged.connect(lambda _t: _recalc())
+        _recalc()
+        dlg.exec()
+
+    def format_xyz_columns(self) -> None:
+        lines = self.editor.toPlainText().splitlines()
+        out: list[str] = []
+        for idx, line in enumerate(lines):
+            parts = line.split()
+            if idx >= 2 and len(parts) >= 4:
+                try:
+                    x, y, z = float(parts[1]), float(parts[2]), float(parts[3])
+                    rest = ("  " + " ".join(parts[4:])) if len(parts) > 4 else ""
+                    out.append(f"{parts[0]:<3s} {x:12.6f} {y:12.6f} {z:12.6f}{rest}")
+                    continue
+                except ValueError:
+                    pass
+            out.append(line)
+        self.editor.setPlainText("\n".join(out) + ("\n" if lines else ""))
+        self.statusBar().showMessage("Formatted XYZ columns", 2000)
+
+    def chem_molecular_formula(self) -> None:
+        ext = self.current_file.suffix if self.current_file else ""
+        res = compute_molecular_formula(self.editor.toPlainText(), ext=ext)
+        if not res:
+            self.statusBar().showMessage("No atomic coordinates found in current buffer", 2500)
+            return
+        total, formula = res
+        self.statusBar().showMessage(f"Formula: {formula}  ({total} atoms)", 6000)
+
+    def chem_relative_energies(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select ORCA / Gaussian Output Files",
+            str(self.current_file.parent if self.current_file else Path.cwd()),
+            "Chem Outputs (*.out *.log);;All Files (*)",
+        )
+        if not paths:
+            return
+        entries = []
+        for p in paths:
+            try:
+                entries.append((Path(p).stem, Path(p).read_text(encoding="utf-8", errors="ignore")))
+            except OSError:
+                pass
+        res = build_relative_energy_table(entries)
+        if not res["rows"]:
+            self.statusBar().showMessage("No energies found in selected output files", 3000)
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Relative Energies & Boltzmann Weights (298.15 K)")
+        dlg.resize(620, 340)
+        lay = QVBoxLayout(dlg)
+        txt = QTextEdit()
+        txt.setReadOnly(True)
+        txt.setPlainText(res["markdown_table"])
+        lay.addWidget(txt)
+        row = QHBoxLayout()
+        btn_tex = QPushButton("Copy as LaTeX Table")
+        btn_md = QPushButton("Copy as Markdown Table")
+        btn_close = QPushButton("Close")
+        btn_tex.clicked.connect(lambda: (QApplication.clipboard().setText(res["latex_table"]), self.statusBar().showMessage("Copied LaTeX table", 2000)))
+        btn_md.clicked.connect(lambda: (QApplication.clipboard().setText(res["markdown_table"]), self.statusBar().showMessage("Copied Markdown table", 2000)))
+        btn_close.clicked.connect(dlg.accept)
+        row.addWidget(btn_tex)
+        row.addWidget(btn_md)
+        row.addStretch(1)
+        row.addWidget(btn_close)
+        lay.addLayout(row)
+        dlg.exec()
+
+    def chem_extract_last_xyz_frame(self) -> None:
+        frames = split_xyz_frames(self.editor.toPlainText())
+        if len(frames) < 2:
+            self.statusBar().showMessage("Buffer does not contain a multi-frame XYZ trajectory", 2500)
+            return
+        self.new_tab()
+        self.editor.setPlainText(frames[-1])
+        if hasattr(self.editor, "highlighter"):
+            self.editor.highlighter.set_extension(".xyz")
+        self.statusBar().showMessage(f"Extracted frame {len(frames)} of {len(frames)} into new tab", 3000)
+
+    def chem_toggle_ghost_atoms(self) -> None:
+        c = self.editor.textCursor()
+        if not c.hasSelection():
+            self.statusBar().showMessage("Select coordinate lines first", 2500)
+            return
+        raw = c.selectedText().replace("\u2029", "\n")
+        c.insertText(toggle_ghost_atoms_text(raw))
+        self.statusBar().showMessage("Toggled ghost-atom (-Bq) markers", 2000)
