@@ -611,6 +611,145 @@ def run_tests() -> None:
             else:
                 sys.modules["fitz"] = orig_fitz
 
+        # 28. Usability & layout: main toolbar, pinned PDF toolbar, EditorPane buttons, Wrap Selection submenu, modeline visibility
+        from editor_widgets import EditorPane, FindBar, Minibuffer
+        assert isinstance(win.find_bar, FindBar)
+        assert isinstance(win.minibuffer, Minibuffer)
+        assert hasattr(win, "main_toolbar") and win.main_toolbar.isHidden() is False
+        win.toggle_toolbar(False)
+        assert win.main_toolbar.isHidden() is True
+        win.toggle_toolbar(True)
+        assert win.main_toolbar.isHidden() is False
+
+        # Zen mode hides and restores toolbar
+        win.toggle_zen_mode(True)
+        assert win.main_toolbar.isHidden() is True
+        win.toggle_zen_mode(False)
+        assert win.main_toolbar.isHidden() is False
+
+        # Pinned PDF toolbar stays at top and updates zoom_label
+        win.pdf_preview.zoom(1.18)
+        assert win.pdf_preview.zoom_label.text() == "118%"
+        win.pdf_preview.zoom(0.0)
+        assert win.pdf_preview.zoom_label.text() == "100%"
+        assert win.pdf_preview._toolbar_widget.pos().y() == 0
+
+        # EditorPane split/close buttons work
+        win.close_other_panes()
+        pane = win._active_pane()
+        assert isinstance(pane, EditorPane)
+        pane.btn_split_h.click()
+        assert len(win.panes) == 2
+        win._active_pane().btn_close_pane.click()
+        assert len(win.panes) == 1
+
+        # emacs_modeline hidden in standard mode, visible in emacs/vim
+        win.editor.set_mode("standard")
+        assert win.emacs_modeline.isHidden() is True
+        win.editor.set_mode("emacs")
+        assert win.emacs_modeline.isHidden() is False
+
+        # TeX Wrap Selection submenu exists
+        tex_actions = [a for a in win.menuBar().actions() if "TeX" in a.text()]
+        assert tex_actions and any("Wrap Selection" in a.text() for a in tex_actions[0].menu().actions())
+
+        # 29. KeyModesMixin, Edit menu basics, Tools/Help menus, toolbar context, PDF page_label
+        from keymodes import KeyModesMixin
+        assert isinstance(win.editor, KeyModesMixin)
+
+        top_menus = [a.text().replace("&", "") for a in win.menuBar().actions()]
+        assert "Tools" in top_menus and "Help" in top_menus
+        assert "Mode" not in top_menus and "Collab" not in top_menus
+
+        edit_menu = next(a.menu() for a in win.menuBar().actions() if "Edit" in a.text())
+        edit_labels = [a.text().replace("&", "") for a in edit_menu.actions() if not a.isSeparator()]
+        for req in ("Undo", "Redo", "Cut", "Copy", "Paste", "Select All"):
+            assert req in edit_labels
+
+        win.current_file = Path(tmpd) / "script.py"
+        win._update_title()
+        assert win._tb_actions["Compile"].text() == "Run"
+        assert win._tb_actions["PDF"].isEnabled() is False
+        assert win._tb_actions["Equation"].isEnabled() is False
+
+        win.current_file = Path(tmpd) / "readme.md"
+        win._update_title()
+        assert win._tb_actions["Compile"].text() == "Preview"
+
+        win.current_file = Path(tmpd) / "paper.tex"
+        win._update_title()
+        assert win._tb_actions["Compile"].text() == "Compile"
+        assert win._tb_actions["PDF"].isEnabled() is True
+        assert win._tb_actions["Equation"].isEnabled() is True
+
+        assert win.pdf_preview.page_label.text() == "Page 1 / 10"
+
+        # 30. Remember font size & PDF zoom, Vim C-w divided-section priority, and :q panel-close
+        # 30a. Font size & PDF zoom persistence (using temp prefs file)
+        prefs_file = Path(tmpd) / "settings.json"
+        orig_prefs_path = win._prefs_path
+        win._prefs_path = lambda: prefs_file
+        try:
+            orig_sz = win.editor.font().pointSize()
+            win.adjust_font_size(4)
+            target_sz = win.editor.font().pointSize()
+            win._pdf_zoom = 1.5
+            from PyQt6.QtGui import QCloseEvent
+            ev_close = QCloseEvent()
+            win.closeEvent(ev_close)
+            assert ev_close.isAccepted()
+            win.adjust_font_size(-4)
+            win._pdf_zoom = 1.0
+            win.load_preferences()
+            assert win.editor.font().pointSize() == target_sz
+            assert abs(win._pdf_zoom - 1.5) < 0.01
+            assert win.pdf_preview.zoom_label.text() == "150%"
+            # Restore original font size
+            win.adjust_font_size(orig_sz - win.editor.font().pointSize())
+        finally:
+            win._prefs_path = orig_prefs_path
+
+        # 30b. Vim C-w movement into divided section: Diagram 1 (1 | 2/3 -> l goes to 2)
+        win.close_other_panes()
+        ed1 = win.editor
+        win.split_pane(Qt.Orientation.Horizontal)
+        ed2 = win.editor
+        win.split_pane(Qt.Orientation.Vertical)
+        ed3 = win.editor
+        assert len(win.panes) == 3
+        win.editor = ed1
+        ed1.setFocus()
+        win.focus_pane_direction("l")
+        assert win.editor is ed2
+
+        # Diagram 2 (1 / 2|3 -> j goes to 2)
+        win.close_other_panes()
+        ed1 = win.editor
+        win.split_pane(Qt.Orientation.Vertical)
+        ed2 = win.editor
+        win.split_pane(Qt.Orientation.Horizontal)
+        ed3 = win.editor
+        assert len(win.panes) == 3
+        win.editor = ed1
+        ed1.setFocus()
+        win.focus_pane_direction("j")
+        assert win.editor is ed2
+
+        # 30c. Vim :q closes active pane first, and only closes window when 1 pane left
+        win.editor.set_mode("vim")
+        closed_win = []
+        orig_close = win.close
+        win.close = lambda: closed_win.append(1) or True
+        try:
+            win.editor._execute_vim_command("q")
+            assert len(win.panes) == 2 and closed_win == []
+            win.editor._execute_vim_command("q")
+            assert len(win.panes) == 1 and closed_win == []
+            win.editor._execute_vim_command("q")
+            assert closed_win == [1]
+        finally:
+            win.close = orig_close
+
     print("ALL SAFEGUARD TESTS PASSED")
 
 

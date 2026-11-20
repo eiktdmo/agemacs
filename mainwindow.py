@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 from PyQt6.QtCore import QEvent, QFileSystemWatcher, QThread, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QFileSystemModel, QFont, QKeySequence, QPixmap, QShortcut, QTextDocument
@@ -33,6 +32,7 @@ from PyQt6.QtWidgets import (
     QTabBar,
     QTabWidget,
     QTextEdit,
+    QToolBar,
     QTreeView,
     QVBoxLayout,
     QWidget,
@@ -42,340 +42,12 @@ from chem_tools import ChemToolsMixin
 from codeeditor import CodeEditor, THEMES
 from collab_client import CollabClient
 from command_palette import CommandPaletteDialog, extract_document_symbols
+from editor_widgets import EditorPane, FindBar, Minibuffer
 from highlighter import AgyHighlighter
 from pdf_pane import PdfViewerPane, _PdfPageLabel
 from preview_pane import LivePreviewMixin
 from terminal_pane import TerminalPane
 from tex_tools import TexToolsMixin
-
-
-class _MinibufferLineEdit(QLineEdit):
-    """QLineEdit that intercepts Tab before Qt focus navigation."""
-
-    def __init__(self, on_tab, parent=None):
-        super().__init__(parent)
-        self._on_tab = on_tab
-
-    def event(self, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Tab:
-            self._on_tab()
-            return True
-        return super().event(event)
-
-
-class Minibuffer(QWidget):
-    """Emacs-style bottom minibuffer for inline file open / save-as with Tab completion."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._callback = None
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 3, 6, 3)
-        outer.setSpacing(2)
-
-        self.completions_label = QLabel("")
-        self.completions_label.setWordWrap(True)
-        self.completions_label.setTextFormat(Qt.TextFormat.RichText)
-
-        self.completions_scroll = QScrollArea()
-        self.completions_scroll.setWidgetResizable(True)
-        self.completions_scroll.setMaximumHeight(120)
-        self.completions_scroll.setWidget(self.completions_label)
-        self.completions_scroll.hide()
-
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        self.prompt_label = QLabel("")
-        self.input = _MinibufferLineEdit(self._tab_complete)
-        self.input.returnPressed.connect(self._submit)
-
-        QShortcut(QKeySequence("Escape"), self, self.cancel)
-        QShortcut(QKeySequence("Ctrl+G"), self, self.cancel)
-
-        row.addWidget(self.prompt_label)
-        row.addWidget(self.input)
-        outer.addWidget(self.completions_scroll)
-        outer.addLayout(row)
-        self.hide()
-
-    def ask(self, prompt: str, initial: str, callback) -> None:
-        self.prompt_label.setText(prompt)
-        self.input.setText(initial)
-        self.completions_scroll.hide()
-        self._callback = callback
-        self.show()
-        self.input.setFocus()
-        self.input.end(False)
-
-    def _submit(self) -> None:
-        text = self.input.text().strip()
-        cb = self._callback
-        self.completions_scroll.hide()
-        self.hide()
-        if cb and text:
-            cb(text)
-
-    def cancel(self) -> None:
-        self._callback = None
-        self.completions_scroll.hide()
-        self.hide()
-        if self.parent():
-            self.parent().setFocus()
-
-    def _tab_complete(self) -> None:
-        raw = os.path.expanduser(self.input.text())
-        p = Path(raw)
-        directory = p if raw.endswith(os.sep) else p.parent
-        prefix = "" if raw.endswith(os.sep) else p.name
-        if not directory.is_dir():
-            return
-        matches = sorted(
-            str(item) + (os.sep if item.is_dir() else "")
-            for item in directory.iterdir()
-            if item.name.startswith(prefix)
-        )
-        if len(matches) == 1:
-            self.input.setText(matches[0])
-            self.completions_scroll.hide()
-        elif len(matches) > 1:
-            common = os.path.commonprefix(matches)
-            if len(common) > len(raw):
-                self.input.setText(common)
-                self.completions_scroll.hide()
-            else:
-                styled = []
-                for m in matches:
-                    is_dir = m.endswith(os.sep)
-                    name = Path(m.rstrip(os.sep)).name + (os.sep if is_dir else "")
-                    ext = Path(m).suffix.lower()
-                    if is_dir:
-                        styled.append(f'<span style="color:#61afef;font-weight:bold;">{name}</span>')
-                    elif ext == ".py":
-                        styled.append(f'<span style="color:#98c379;">{name}</span>')
-                    elif ext in (".tex", ".sty", ".md"):
-                        styled.append(f'<span style="color:#c678dd;">{name}</span>')
-                    elif ext in (".inp", ".xyz", ".zmat", ".out", ".log", ".json"):
-                        styled.append(f'<span style="color:#e5c07b;">{name}</span>')
-                    else:
-                        styled.append(name)
-                self.completions_label.setText("<b>Completions:</b> " + "&nbsp;&nbsp;".join(styled))
-                self.completions_scroll.show()
-
-
-class FindBar(QWidget):
-    """Lightweight inline find & replace bar."""
-
-    def __init__(self, editor: CodeEditor, parent=None):
-        super().__init__(parent)
-        self.editor = editor
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 4, 6, 4)
-        outer.setSpacing(4)
-
-        row1 = QHBoxLayout()
-        self.input = QLineEdit()
-        self.input.setPlaceholderText("Find... (Ctrl+S next, Ctrl+R prev, Esc close)")
-        self.input.returnPressed.connect(self.find_next)
-
-        QShortcut(QKeySequence("Ctrl+S"), self, self.find_next)
-        QShortcut(QKeySequence("Ctrl+R"), self, self.find_prev)
-        QShortcut(QKeySequence("Escape"), self, self._close_and_focus_editor)
-
-        btn_next = QPushButton("Next")
-        btn_next.clicked.connect(self.find_next)
-
-        btn_prev = QPushButton("Prev")
-        btn_prev.clicked.connect(self.find_prev)
-
-        btn_close = QPushButton("✕")
-        btn_close.setFixedWidth(28)
-        btn_close.clicked.connect(self.hide)
-
-        row1.addWidget(QLabel("Find:"))
-        row1.addWidget(self.input)
-        row1.addWidget(btn_next)
-        row1.addWidget(btn_prev)
-        row1.addWidget(btn_close)
-
-        self.replace_row = QWidget()
-        row2 = QHBoxLayout(self.replace_row)
-        row2.setContentsMargins(0, 0, 0, 0)
-        self.replace_input = QLineEdit()
-        self.replace_input.setPlaceholderText("Replace with...")
-        btn_rep = QPushButton("Replace")
-        btn_rep.clicked.connect(self.replace_one)
-        btn_rep_all = QPushButton("Replace All")
-        btn_rep_all.clicked.connect(self.replace_all)
-        row2.addWidget(QLabel("Replace:"))
-        row2.addWidget(self.replace_input)
-        row2.addWidget(btn_rep)
-        row2.addWidget(btn_rep_all)
-        self.replace_row.hide()
-
-        outer.addLayout(row1)
-        outer.addWidget(self.replace_row)
-        self.hide()
-
-    def _close_and_focus_editor(self) -> None:
-        self.hide()
-        self.editor.setFocus()
-
-    def open_and_focus(self, replace: bool = False, backward: bool = False) -> None:
-        selected = self.editor.textCursor().selectedText()
-        if selected and "\u2029" not in selected:
-            self.input.setText(selected)
-        self.replace_row.setVisible(replace)
-        self.show()
-        self.input.setFocus()
-        self.input.selectAll()
-        if backward and self.input.text():
-            self.find_prev()
-
-    def replace_one(self) -> None:
-        query = self.input.text()
-        if not query:
-            return
-        c = self.editor.textCursor()
-        if c.hasSelection() and c.selectedText() == query:
-            c.insertText(self.replace_input.text())
-        self.find_next()
-
-    def replace_all(self) -> None:
-        query = self.input.text()
-        if not query:
-            return
-        rep = self.replace_input.text()
-        text = self.editor.toPlainText()
-        count = text.count(query)
-        if count:
-            self.editor.setPlainText(text.replace(query, rep))
-
-    def find_next(self) -> None:
-        query = self.input.text()
-        if not query:
-            return
-        if not self.editor.find(query):
-            # Wrap around to start
-            cursor = self.editor.textCursor()
-            cursor.movePosition(cursor.MoveOperation.Start)
-            self.editor.setTextCursor(cursor)
-            self.editor.find(query)
-
-    def find_prev(self) -> None:
-        query = self.input.text()
-        if not query:
-            return
-        flags = QTextDocument.FindFlag.FindBackward
-        if not self.editor.find(query, flags):
-            # Wrap around to end
-            cursor = self.editor.textCursor()
-            cursor.movePosition(cursor.MoveOperation.End)
-            self.editor.setTextCursor(cursor)
-            self.editor.find(query, flags)
-
-
-class EditorPane(QWidget):
-    """A single split pane with a file-title header, per-pane tab bar, and stacked CodeEditors."""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-
-        self.header = QWidget()
-        self.header.setFixedHeight(26)
-        hlay = QHBoxLayout(self.header)
-        hlay.setContentsMargins(8, 0, 4, 0)
-        hlay.setSpacing(6)
-
-        self.title_label = QLabel("Untitled")
-        self.title_label.setStyleSheet("font-weight: bold; font-size: 11px;")
-        hlay.addWidget(self.title_label)
-
-        self.tab_bar = QTabBar()
-        self.tab_bar.setTabsClosable(True)
-        self.tab_bar.setMovable(True)
-        self.tab_bar.setExpanding(False)
-        self.tab_bar.setDrawBase(False)
-        self.tab_bar.setElideMode(Qt.TextElideMode.ElideRight)
-        self.tab_bar.setStyleSheet(
-            "QTabBar::tab { padding: 2px 8px; margin: 1px 2px; border-radius: 3px; font-size: 11px; }"
-            "QTabBar::tab:selected { background: #3b4252; color: #eceff4; font-weight: bold; }"
-            "QTabBar::tab:!selected { background: transparent; color: #9aa5b1; }"
-        )
-        self.tab_bar.hide()
-        hlay.addWidget(self.tab_bar, 1)
-
-        lay.addWidget(self.header)
-
-        self.stack = QStackedWidget()
-        lay.addWidget(self.stack, 1)
-
-        self.tab_bar.currentChanged.connect(self._on_tab_switched)
-        self.tab_bar.tabMoved.connect(self._on_tab_moved)
-
-    def _on_tab_switched(self, idx: int) -> None:
-        if 0 <= idx < self.stack.count():
-            self.stack.setCurrentIndex(idx)
-
-    def _on_tab_moved(self, from_idx: int, to_idx: int) -> None:
-        w = self.stack.widget(from_idx)
-        if w is not None:
-            self.stack.removeWidget(w)
-            self.stack.insertWidget(to_idx, w)
-            self.stack.setCurrentIndex(self.tab_bar.currentIndex())
-
-    def current_editor(self) -> CodeEditor:
-        return self.stack.currentWidget()
-
-    def editors(self) -> list[CodeEditor]:
-        return [self.stack.widget(i) for i in range(self.stack.count())]
-
-    def add_editor(self, ed: CodeEditor, title: str = "Untitled") -> int:
-        if not hasattr(ed, "_file_path"):
-            ed._file_path = None
-        self.stack.addWidget(ed)
-        idx = self.tab_bar.addTab(title)
-        self.tab_bar.setCurrentIndex(idx)
-        self.stack.setCurrentIndex(idx)
-        self.update_header(is_active=True)
-        return idx
-
-    def remove_editor_at(self, idx: int) -> CodeEditor | None:
-        if not (0 <= idx < self.stack.count()):
-            return None
-        ed = self.stack.widget(idx)
-        self.stack.removeWidget(ed)
-        self.tab_bar.removeTab(idx)
-        self.update_header(is_active=True)
-        return ed
-
-    def update_header(self, is_active: bool = False) -> None:
-        cur = self.current_editor()
-        if cur is not None:
-            fp = getattr(cur, "_file_path", None)
-            name = fp.name if fp else "Untitled"
-            mod = "*" if cur.document().isModified() else ""
-            self.title_label.setText(f"{name}{mod}")
-            self.title_label.setToolTip(str(fp) if fp else "Untitled")
-        for i in range(self.stack.count()):
-            ed = self.stack.widget(i)
-            fp = getattr(ed, "_file_path", None)
-            tname = fp.name if fp else "Untitled"
-            tmod = "*" if ed.document().isModified() else ""
-            self.tab_bar.setTabText(i, f"{tname}{tmod}")
-            if fp:
-                self.tab_bar.setTabToolTip(i, str(fp))
-        self.tab_bar.setVisible(self.tab_bar.count() > 1)
-        if is_active:
-            self.header.setStyleSheet("background: #2e3440; border-bottom: 1px solid #5e81ac;")
-            self.title_label.setStyleSheet("color: #eceff4; font-weight: bold; font-size: 11px;")
-        else:
-            self.header.setStyleSheet("background: #242933; border-bottom: 1px solid #3b4252;")
-            self.title_label.setStyleSheet("color: #8892a0; font-weight: normal; font-size: 11px;")
 
 
 class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
@@ -491,6 +163,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.setCentralWidget(central)
 
         self._setup_menus()
+        self._setup_toolbar()
         self._setup_statusbar()
         self._connect_signals()
         self.set_theme("dark")
@@ -603,6 +276,32 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         # Edit menu
         edit_menu = menu_bar.addMenu("&Edit")
 
+        self.act_undo = QAction("&Undo", self)
+        self.act_undo.triggered.connect(lambda: self.editor.undo())
+        edit_menu.addAction(self.act_undo)
+
+        self.act_redo = QAction("&Redo", self)
+        self.act_redo.triggered.connect(lambda: self.editor.redo())
+        edit_menu.addAction(self.act_redo)
+
+        edit_menu.addSeparator()
+        act_cut = QAction("Cu&t", self)
+        act_cut.triggered.connect(lambda: self.editor.cut())
+        edit_menu.addAction(act_cut)
+
+        act_copy = QAction("&Copy", self)
+        act_copy.triggered.connect(lambda: self.editor.copy())
+        edit_menu.addAction(act_copy)
+
+        act_paste = QAction("&Paste", self)
+        act_paste.triggered.connect(lambda: self.editor.paste())
+        edit_menu.addAction(act_paste)
+
+        act_sel_all = QAction("Select &All", self)
+        act_sel_all.triggered.connect(lambda: self.editor.selectAll())
+        edit_menu.addAction(act_sel_all)
+
+        edit_menu.addSeparator()
         self.act_find = QAction("&Find...", self)
         self.act_find.setShortcut(QKeySequence("Ctrl+F"))
         self.act_find.triggered.connect(lambda: self.find_bar.open_and_focus(replace=False))
@@ -628,15 +327,22 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.act_symbol_outline.triggered.connect(self.open_symbol_outline)
         edit_menu.addAction(self.act_symbol_outline)
 
-        # Mode menu
-        mode_menu = menu_bar.addMenu("&Mode")
+        # View menu
+        view_menu = menu_bar.addMenu("&View")
+        mode_menu = view_menu.addMenu("Keybinding &Mode")
         self.act_toggle_mode = QAction("Cycle &Mode (Standard / Emacs / Vim)", self)
         self.act_toggle_mode.setShortcut(QKeySequence("Ctrl+Shift+E"))
         self.act_toggle_mode.triggered.connect(self.editor.toggle_mode)
         mode_menu.addAction(self.act_toggle_mode)
-
-        # View menu
-        view_menu = menu_bar.addMenu("&View")
+        mode_menu.addSeparator()
+        self._mode_actions: dict[str, QAction] = {}
+        for m_key, m_label in (("standard", "Standard"), ("emacs", "Emacs"), ("vim", "Vim")):
+            act_m = QAction(m_label, self)
+            act_m.setCheckable(True)
+            act_m.setChecked(m_key == "emacs")
+            act_m.triggered.connect(lambda _c=False, mk=m_key: self.editor.set_mode(mk))
+            mode_menu.addAction(act_m)
+            self._mode_actions[m_key] = act_m
         self.act_cycle_theme = QAction("Toggle &Light / Dark Mode", self)
         self.act_cycle_theme.setShortcut(QKeySequence("Ctrl+Shift+T"))
         self.act_cycle_theme.triggered.connect(self.cycle_theme)
@@ -662,10 +368,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         act_run_cmd.triggered.connect(self.run_command_minibuffer)
         view_menu.addAction(act_run_cmd)
 
-        act_term = QAction("Open &Terminal Pane", self)
-        act_term.setShortcut(QKeySequence("F12"))
-        act_term.triggered.connect(self.open_terminal_pane)
-        view_menu.addAction(act_term)
+        self.act_term = QAction("Open &Terminal Pane", self)
+        self.act_term.setShortcut(QKeySequence("F12"))
+        self.act_term.triggered.connect(self.open_terminal_pane)
+        view_menu.addAction(self.act_term)
 
         view_menu.addSeparator()
         act_font = QAction("&Font...", self)
@@ -678,29 +384,29 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
         # TeX menu
         tex_menu = menu_bar.addMenu("&TeX")
-        act_tex_compile = QAction("&Compile && View PDF", self)
-        act_tex_compile.setShortcuts([QKeySequence("Ctrl+Shift+B"), QKeySequence("Ctrl+Return")])
-        act_tex_compile.triggered.connect(self.smart_compile_or_run)
-        tex_menu.addAction(act_tex_compile)
+        self.act_tex_compile = QAction("&Compile && View PDF", self)
+        self.act_tex_compile.setShortcuts([QKeySequence("Ctrl+Shift+B"), QKeySequence("Ctrl+Return")])
+        self.act_tex_compile.triggered.connect(self.smart_compile_or_run)
+        tex_menu.addAction(self.act_tex_compile)
 
         act_tex_slide = QAction("Compile Current &Slide (Beamer)", self)
         act_tex_slide.setShortcut(QKeySequence("Ctrl+Shift+L"))
         act_tex_slide.triggered.connect(self.tex_compile_current_slide)
         tex_menu.addAction(act_tex_slide)
 
-        act_toggle_pdf = QAction("Toggle &PDF Pane", self)
-        act_toggle_pdf.setShortcut(QKeySequence("Ctrl+Shift+P"))
-        act_toggle_pdf.triggered.connect(self.toggle_pdf_pane)
-        tex_menu.addAction(act_toggle_pdf)
+        self.act_toggle_pdf = QAction("Toggle &PDF Pane", self)
+        self.act_toggle_pdf.setShortcut(QKeySequence("Ctrl+Shift+P"))
+        self.act_toggle_pdf.triggered.connect(self.toggle_pdf_pane)
+        tex_menu.addAction(self.act_toggle_pdf)
 
         act_tex_full = QAction("&Full Build (pdflatex + bibtex)", self)
         act_tex_full.triggered.connect(self.tex_full_build)
         tex_menu.addAction(act_tex_full)
 
-        act_tex_outline = QAction("Toggle &Outline", self)
-        act_tex_outline.setCheckable(True)
-        act_tex_outline.triggered.connect(self.toggle_tex_outline)
-        tex_menu.addAction(act_tex_outline)
+        self.act_tex_outline = QAction("Toggle &Outline", self)
+        self.act_tex_outline.setCheckable(True)
+        self.act_tex_outline.triggered.connect(self.toggle_tex_outline)
+        tex_menu.addAction(self.act_tex_outline)
 
         act_tex_wc = QAction("&Word Count", self)
         act_tex_wc.triggered.connect(self.tex_word_count)
@@ -727,10 +433,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         act_spell.triggered.connect(self.tex_spellcheck)
         tex_menu.addAction(act_spell)
 
-        act_eq_prev = QAction("Preview &Equation / \\ce{...}", self)
-        act_eq_prev.setShortcut(QKeySequence("Ctrl+Shift+Q"))
-        act_eq_prev.triggered.connect(self.tex_preview_equation)
-        tex_menu.addAction(act_eq_prev)
+        self.act_eq_prev = QAction("Preview &Equation / \\ce{...}", self)
+        self.act_eq_prev.setShortcut(QKeySequence("Ctrl+Shift+Q"))
+        self.act_eq_prev.triggered.connect(self.tex_preview_equation)
+        tex_menu.addAction(self.act_eq_prev)
 
         act_all_eq = QAction("View &All Equations", self)
         act_all_eq.triggered.connect(self.tex_view_all_equations)
@@ -752,25 +458,17 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         act_doi.triggered.connect(self.tex_fetch_doi)
         tex_menu.addAction(act_doi)
 
-        act_wrap_ce = QAction("Wrap Selection as \\&ce{...}", self)
-        act_wrap_ce.triggered.connect(lambda: self._wrap_selection("\\ce{", "}"))
-        tex_menu.addAction(act_wrap_ce)
-
-        act_wrap_num = QAction("Wrap Selection as \\&num{...}", self)
-        act_wrap_num.triggered.connect(lambda: self._wrap_selection("\\num{", "}"))
-        tex_menu.addAction(act_wrap_num)
-
-        act_wrap_bf = QAction("Wrap Selection as \\textbf{...}", self)
-        act_wrap_bf.triggered.connect(lambda: self._wrap_selection("\\textbf{", "}"))
-        tex_menu.addAction(act_wrap_bf)
-
-        act_wrap_it = QAction("Wrap Selection as \\textit{...}", self)
-        act_wrap_it.triggered.connect(lambda: self._wrap_selection("\\textit{", "}"))
-        tex_menu.addAction(act_wrap_it)
-
-        act_wrap_math = QAction("Wrap Selection as $...$", self)
-        act_wrap_math.triggered.connect(lambda: self._wrap_selection("$", "$"))
-        tex_menu.addAction(act_wrap_math)
+        wrap_menu = tex_menu.addMenu("&Wrap Selection")
+        for w_label, w_pre, w_suf in (
+            ("As \\ce{...}", "\\ce{", "}"),
+            ("As \\num{...}", "\\num{", "}"),
+            ("As \\textbf{...}", "\\textbf{", "}"),
+            ("As \\textit{...}", "\\textit{", "}"),
+            ("As $...$", "$", "$"),
+        ):
+            act_w = QAction(w_label, self)
+            act_w.triggered.connect(lambda _c=False, p=w_pre, s=w_suf: self._wrap_selection(p, s))
+            wrap_menu.addAction(act_w)
 
         act_fold = QAction("&Fold / Unfold Block at Cursor", self)
         act_fold.setShortcut(QKeySequence("Ctrl+Alt+F"))
@@ -787,10 +485,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             act_b.triggered.connect(lambda _c=False, t=b_tmpl: self.editor.textCursor().insertText(t))
             bib_menu.addAction(act_b)
 
-        act_proj_tree = QAction("Toggle &Project File Tree", self)
-        act_proj_tree.setCheckable(True)
-        act_proj_tree.triggered.connect(self.toggle_project_tree)
-        view_menu.addAction(act_proj_tree)
+        self.act_proj_tree = QAction("Toggle &Project File Tree", self)
+        self.act_proj_tree.setCheckable(True)
+        self.act_proj_tree.triggered.connect(self.toggle_project_tree)
+        view_menu.addAction(self.act_proj_tree)
+
+        self.act_toolbar = QAction("Show &Toolbar", self)
+        self.act_toolbar.setCheckable(True)
+        self.act_toolbar.setChecked(True)
+        self.act_toolbar.triggered.connect(self.toggle_toolbar)
+        view_menu.addAction(self.act_toolbar)
 
         self.act_zen = QAction("Toggle &Zen Mode", self)
         self.act_zen.setShortcut(QKeySequence("Ctrl+Shift+Z"))
@@ -841,17 +545,36 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         act_tex_clean.triggered.connect(self.tex_clean_aux)
         tex_menu.addAction(act_tex_clean)
 
-        # Collab menu
-        collab_menu = menu_bar.addMenu("&Collab")
-        act_collab_conn = QAction("&Connect to Room...", self)
+        # Tools menu (Terminal, Shell, Collab)
+        tools_menu = menu_bar.addMenu("&Tools")
+        tools_menu.addAction(act_run_cmd)
+        tools_menu.addAction(self.act_term)
+        tools_menu.addAction(act_keybindings)
+        tools_menu.addSeparator()
+        act_collab_conn = QAction("&Connect to Collab Room...", self)
         act_collab_conn.triggered.connect(self.collab_connect_dialog)
-        collab_menu.addAction(act_collab_conn)
+        tools_menu.addAction(act_collab_conn)
 
-        act_collab_disc = QAction("&Disconnect", self)
+        act_collab_disc = QAction("&Disconnect Collab", self)
         act_collab_disc.triggered.connect(self.collab.disconnect_room)
-        collab_menu.addAction(act_collab_disc)
+        tools_menu.addAction(act_collab_disc)
 
         self._setup_chem_menu(menu_bar)
+
+        # Help menu
+        help_menu = menu_bar.addMenu("&Help")
+        act_help_keys = QAction("&Keybindings Map...", self)
+        act_help_keys.triggered.connect(self.open_keybindings_dialog)
+        help_menu.addAction(act_help_keys)
+
+        act_doctor = QAction("Run Environment &Doctor...", self)
+        act_doctor.triggered.connect(self.open_doctor_dialog)
+        help_menu.addAction(act_doctor)
+
+        help_menu.addSeparator()
+        act_about = QAction("&About AgyEditor (agemacs)", self)
+        act_about.triggered.connect(self.open_about_dialog)
+        help_menu.addAction(act_about)
 
         act_zoom_in = QAction("Zoom &In", self)
         act_zoom_in.setShortcuts([QKeySequence("Ctrl+="), QKeySequence("Ctrl++")])
@@ -984,15 +707,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             {"id": "view.pdf_focus", "category": "View", "label": "Switch Focus: Editor <-> PDF", "default": "F6", "obj": act_pdf_focus},
             {"id": "view.md_preview", "category": "View", "label": "Toggle Live Preview", "default": "Ctrl+Shift+M", "obj": self.act_md_preview},
             {"id": "view.zen", "category": "View", "label": "Toggle Zen Mode", "default": "Ctrl+Shift+Z", "obj": self.act_zen},
-            {"id": "view.terminal", "category": "View", "label": "Open Terminal Pane", "default": "F12", "obj": act_term},
+            {"id": "view.terminal", "category": "View", "label": "Open Terminal Pane", "default": "F12", "obj": self.act_term},
             {"id": "view.run_cmd", "category": "View", "label": "Run Shell Command...", "default": "Ctrl+Shift+R", "obj": act_run_cmd},
             {"id": "view.switch_buf", "category": "View", "label": "Switch Buffer / Recent", "default": "Ctrl+B", "obj": sc_buf},
             {"id": "view.new_tab", "category": "View", "label": "New Tab", "default": "Ctrl+T", "obj": sc_ntab},
             {"id": "view.close_tab", "category": "View", "label": "Close Tab", "default": "Ctrl+Shift+W", "obj": sc_ctab},
-            {"id": "tex.compile", "category": "TeX", "label": "Compile & View PDF", "default": "Ctrl+Shift+B", "obj": act_tex_compile},
+            {"id": "tex.compile", "category": "TeX", "label": "Compile & View PDF", "default": "Ctrl+Shift+B", "obj": self.act_tex_compile},
             {"id": "tex.slide", "category": "TeX", "label": "Compile Current Slide (Beamer)", "default": "Ctrl+Shift+L", "obj": act_tex_slide},
-            {"id": "tex.toggle_pdf", "category": "TeX", "label": "Toggle PDF Pane", "default": "Ctrl+Shift+P", "obj": act_toggle_pdf},
-            {"id": "tex.eq_preview", "category": "TeX", "label": "Preview Equation / \\ce{...}", "default": "Ctrl+Shift+Q", "obj": act_eq_prev},
+            {"id": "tex.toggle_pdf", "category": "TeX", "label": "Toggle PDF Pane", "default": "Ctrl+Shift+P", "obj": self.act_toggle_pdf},
+            {"id": "tex.eq_preview", "category": "TeX", "label": "Preview Equation / \\ce{...}", "default": "Ctrl+Shift+Q", "obj": self.act_eq_prev},
             {"id": "tex.fold", "category": "TeX", "label": "Fold / Unfold Block", "default": "Ctrl+Alt+F", "obj": act_fold},
         ]
 
@@ -1039,6 +762,21 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         from keybindings import KeybindingsDialog
         KeybindingsDialog(self).exec()
 
+    def open_doctor_dialog(self) -> None:
+        from doctor import check_environment
+        checks = check_environment()
+        lines = [f"{'OK' if ok else 'MISSING'}  {name}: {detail}" for name, ok, detail in checks]
+        QMessageBox.information(self, "Environment Doctor", "\n".join(lines))
+
+    def open_about_dialog(self) -> None:
+        QMessageBox.about(
+            self,
+            "About AgyEditor (agemacs)",
+            "<b>AgyEditor (agemacs)</b><br>"
+            "Scientific LaTeX, Markdown & Quantum Chemistry Companion Editor.<br><br>"
+            "Supports Standard, Emacs, and Vim keybinding modes.",
+        )
+
     def set_spellcheck_language(self, lang: str) -> None:
         from highlighter import SPELL_CHECKER
         SPELL_CHECKER.set_language(lang)
@@ -1072,6 +810,91 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def toggle_tex_log_panel(self, checked: bool) -> None:
         self.tex_log_list.setVisible(checked)
         self.act_tex_log.setChecked(checked)
+
+    def _setup_toolbar(self) -> None:
+        tb = QToolBar("Main Toolbar", self)
+        tb.setObjectName("MainToolbar")
+        tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        tb.setStyleSheet(
+            "QToolBar { spacing: 4px; padding: 2px 6px; border-bottom: 1px solid #30363d; }"
+            "QToolButton { padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
+            "QToolButton:checked { background: #1f6feb; color: #ffffff; }"
+        )
+        self.main_toolbar = tb
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+
+        items = [
+            ("New", self.act_new),
+            ("Open", self.act_open),
+            ("Save", self.act_save),
+            None,
+            ("Undo", self.act_undo),
+            ("Redo", self.act_redo),
+            ("Find", self.act_find),
+            ("Symbols", self.act_symbol_outline),
+            None,
+            ("Files", self.act_proj_tree),
+            ("Outline", self.act_tex_outline),
+            ("Preview", self.act_md_preview),
+            None,
+            ("Compile", self.act_tex_compile),
+            ("PDF", self.act_toggle_pdf),
+            ("Equation", self.act_eq_prev),
+            None,
+            ("Terminal", self.act_term),
+            ("Palette", self.act_cmd_palette),
+        ]
+        self._tb_actions: dict[str, QAction] = {}
+        for entry in items:
+            if entry is None:
+                tb.addSeparator()
+            else:
+                text, act = entry
+                btn_act = tb.addAction(text)
+                btn_act.setToolTip(f"{act.text().replace('&', '')} ({act.shortcut().toString()})" if act.shortcut().toString() else act.text().replace("&", ""))
+                btn_act.setCheckable(act.isCheckable())
+                if act.isCheckable():
+                    btn_act.setChecked(act.isChecked())
+                    act.toggled.connect(btn_act.setChecked)
+                btn_act.triggered.connect(act.trigger)
+                self._tb_actions[text] = btn_act
+
+    def _sync_toolbar_context(self) -> None:
+        tb_map = getattr(self, "_tb_actions", {})
+        if not tb_map:
+            return
+        ext = self.current_file.suffix.lower() if self.current_file else ""
+        comp_act = tb_map.get("Compile")
+        pdf_act = tb_map.get("PDF")
+        eq_act = tb_map.get("Equation")
+        if ext == ".py":
+            if comp_act:
+                comp_act.setText("Run")
+            if pdf_act:
+                pdf_act.setEnabled(False)
+            if eq_act:
+                eq_act.setEnabled(False)
+        elif ext in (".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".json", ".xyz"):
+            if comp_act:
+                comp_act.setText("Preview")
+            if pdf_act:
+                pdf_act.setEnabled(False)
+            if eq_act:
+                eq_act.setEnabled(False)
+        else:
+            if comp_act:
+                comp_act.setText("Compile")
+            if pdf_act:
+                pdf_act.setEnabled(True)
+            if eq_act:
+                eq_act.setEnabled(True)
+
+    def toggle_toolbar(self, checked: bool) -> None:
+        if hasattr(self, "main_toolbar"):
+            self.main_toolbar.setVisible(checked)
+        if hasattr(self, "act_toolbar") and self.act_toolbar.isChecked() != checked:
+            self.act_toolbar.setChecked(checked)
 
     def _setup_statusbar(self) -> None:
         sb = self.statusBar()
@@ -1127,9 +950,20 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if ok:
             self.editor.goto_line(line)
 
+    def _focus_pane_and(self, pane: EditorPane, fn) -> None:
+        ed = pane.current_editor()
+        if ed is not None:
+            self.editor = ed
+            self.find_bar.editor = ed
+            ed.setFocus()
+        fn()
+
     def _connect_pane_signals(self, pane: EditorPane) -> None:
         pane.tab_bar.currentChanged.connect(lambda _idx, p=pane: self._on_pane_tab_changed(p))
         pane.tab_bar.tabCloseRequested.connect(lambda idx, p=pane: self._on_pane_tab_close_requested(p, idx))
+        pane.split_h_clicked.connect(lambda p=pane: self._focus_pane_and(p, lambda: self.split_pane(Qt.Orientation.Horizontal)))
+        pane.split_v_clicked.connect(lambda p=pane: self._focus_pane_and(p, lambda: self.split_pane(Qt.Orientation.Vertical)))
+        pane.close_pane_clicked.connect(lambda p=pane: self._focus_pane_and(p, self.close_current_pane))
 
     def _pane_for_editor(self, widget: QWidget | None) -> EditorPane | None:
         w = widget
@@ -1424,18 +1258,26 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def focus_pane_direction(self, d: str) -> None:
         orient = Qt.Orientation.Horizontal if d in ("h", "l") else Qt.Orientation.Vertical
         step = -1 if d in ("h", "k") else 1
-        w = self.focusWidget()
+        w = self.focusWidget() or self.editor
         if w is self.pdf_preview.viewport():
             w = self.pdf_preview
         while w:
             p = w.parentWidget()
             if isinstance(p, QSplitter) and p.orientation() == orient:
-                vis = [i for i in range(p.count()) if p.widget(i).isVisible()]
+                vis = [i for i in range(p.count()) if not p.widget(i).isHidden()]
                 idx = p.indexOf(w)
                 if idx in vis:
                     pos = vis.index(idx) + step
                     if 0 <= pos < len(vis):
                         nxt = p.widget(vis[pos])
+                        while isinstance(nxt, QSplitter):
+                            c_vis = [j for j in range(nxt.count()) if not nxt.widget(j).isHidden()]
+                            if not c_vis:
+                                return
+                            # Pick topmost/leftmost (index 0) when entering a perpendicular split;
+                            # pick nearest edge when entering a parallel split.
+                            pick = c_vis[-1] if (nxt.orientation() == orient and step < 0) else c_vis[0]
+                            nxt = nxt.widget(pick)
                         if isinstance(nxt, EditorPane):
                             ed = nxt.current_editor()
                             ed.setFocus()
@@ -1443,6 +1285,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                             self.find_bar.editor = ed
                             self._sync_panes_list()
                             self._update_title()
+                        elif isinstance(nxt, TerminalPane):
+                            nxt.console.setFocus()
                         else:
                             nxt.setFocus()
                             if isinstance(nxt, CodeEditor):
@@ -1546,6 +1390,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def _on_mode_changed(self, mode: str) -> None:
         self.mode_button.setText(f"Mode: {mode.capitalize()}")
         self.emacs_hint_bar.hide()
+        if hasattr(self, "_mode_actions"):
+            for mk, act_m in self._mode_actions.items():
+                act_m.setChecked(mk == mode)
+        if hasattr(self, "emacs_modeline"):
+            self.emacs_modeline.setVisible(mode != "standard")
         if hasattr(self, "_keybinding_registry"):
             self._apply_all_keybindings(mode=mode)
 
@@ -1644,6 +1493,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         active = self._active_pane() if hasattr(self, "panes") else None
         for pane in self._all_editor_panes() if hasattr(self, "panes") else []:
             pane.update_header(is_active=(pane is active))
+        self._sync_toolbar_context()
 
     def new_file(self) -> None:
         pane = self._active_pane()
@@ -1983,6 +1833,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def toggle_zen_mode(self, checked: bool) -> None:
         self.menuBar().setVisible(not checked)
         self.statusBar().setVisible(not checked)
+        if hasattr(self, "main_toolbar"):
+            self.main_toolbar.setVisible(False if checked else self.act_toolbar.isChecked())
         if checked:
             self.file_tree.hide()
             self.outline_list.hide()
@@ -2105,20 +1957,27 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
         # 1. Optional external lightweight linters (vale or proselint)
         if shutil.which("vale") and self.current_file and self.current_file.exists():
-            res = subprocess.run(["vale", "--output=JSON", str(self.current_file)], capture_output=True, text=True)
             try:
-                data = json.loads(res.stdout or "{}")
-                for alerts in data.values():
-                    for a in alerts:
-                        items.append((int(a.get("Line", 1)), f"[vale] {a.get('Message', '')}"))
-            except json.JSONDecodeError:
-                pass
+                res = subprocess.run(["vale", "--output=JSON", str(self.current_file)], capture_output=True, text=True, timeout=15)
+            except (OSError, subprocess.TimeoutExpired):
+                res = None
+            if res is not None:
+                try:
+                    data = json.loads(res.stdout or "{}")
+                    for alerts in data.values():
+                        for a in alerts:
+                            items.append((int(a.get("Line", 1)), f"[vale] {a.get('Message', '')}"))
+                except json.JSONDecodeError:
+                    pass
         elif shutil.which("proselint") and self.current_file and self.current_file.exists():
-            res = subprocess.run(["proselint", str(self.current_file)], capture_output=True, text=True)
-            for line in res.stdout.splitlines():
-                m = re.match(r".*?:(\d+):\d+:\s*(.+)", line)
-                if m:
-                    items.append((int(m.group(1)), f"[proselint] {m.group(2)}"))
+            try:
+                res = subprocess.run(["proselint", str(self.current_file)], capture_output=True, text=True, timeout=15)
+                for line in res.stdout.splitlines():
+                    m = re.match(r".*?:(\d+):\d+:\s*(.+)", line)
+                    if m:
+                        items.append((int(m.group(1)), f"[proselint] {m.group(2)}"))
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
         # 2. Built-in zero-dependency Python prose & LaTeX checks
         for idx, line in enumerate(text.splitlines(), start=1):
@@ -2523,6 +2382,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             "theme": self._theme,
             "font_family": self.editor.font().family(),
             "font_size": self.editor.font().pointSize(),
+            "pdf_zoom": self._pdf_zoom,
             "keybindings": getattr(self, "_custom_keybindings", {}),
         })
         try:
@@ -2550,6 +2410,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             font = QFont(data["font_family"], int(data["font_size"]))
             for pane in self.panes:
                 pane.set_editor_font(font)
+        elif data.get("font_size"):
+            font = QFont(self.editor.font())
+            font.setPointSize(int(data["font_size"]))
+            for pane in self.panes:
+                pane.set_editor_font(font)
+        if data.get("pdf_zoom"):
+            self._pdf_zoom = max(0.3, min(3.0, float(data["pdf_zoom"])))
+            if hasattr(self.pdf_preview, "zoom_label"):
+                self.pdf_preview.zoom_label.setText(f"{int(round(self._pdf_zoom * 100))}%")
         if hasattr(self, "_keybinding_registry"):
             self._apply_all_keybindings()
         self._session_file = data.get("last_file")
@@ -2568,6 +2437,20 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         )
         return reply == QMessageBox.StandardButton.Yes
 
+    def vim_quit(self, save: bool = False) -> None:
+        if save and not self.save_file():
+            return
+        has_extra = (
+            len(self.panes) > 1
+            or not self.pdf_preview.isHidden()
+            or not self.md_preview.isHidden()
+            or any(t.isVisible() for t in self.findChildren(TerminalPane))
+        )
+        if has_extra:
+            self.close_current_pane()
+        else:
+            self.close()
+
     def closeEvent(self, event) -> None:
         if self._confirm_discard():
             try:
@@ -2577,6 +2460,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 data = {}
             data["mode"] = self.editor.mode
             data["theme"] = self._theme
+            data["font_family"] = self.editor.font().family()
+            data["font_size"] = self.editor.font().pointSize()
+            data["pdf_zoom"] = self._pdf_zoom
             data["recent_files"] = self._recent_files
             if self.current_file:
                 data["last_file"] = str(self.current_file)

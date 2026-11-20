@@ -41,6 +41,8 @@ py-modules = [
     "command_palette",
     "preview_pane",
     "tex_tools",
+    "editor_widgets",
+    "keymodes",
 ]
 [tool.setuptools.data-files]
 "share/agemacs" = ["words_en.txt.gz", "words_es.txt.gz", "words_pt.txt.gz"]

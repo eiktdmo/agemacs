@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
@@ -60,15 +59,32 @@ class TexToolsMixin:
         tmpdir = tempfile.mkdtemp()
         tex_p = Path(tmpdir) / "slide.tex"
         tex_p.write_text(f"{preamble}\n\\begin{{document}}\n{frame_src}\n\\end{{document}}\n", encoding="utf-8")
-        try:
-            res = subprocess.run(["pdflatex", "-interaction=nonstopmode", "slide.tex"], cwd=tmpdir, env=env, capture_output=True, text=True)
-        except OSError as exc:
-            shutil.rmtree(tmpdir, ignore_errors=True)
-            self.statusBar().showMessage(f"Slide compile failed: {exc}", 4000)
-            return
+
+        class _SlideWorker(QThread):
+            done = pyqtSignal(int, str)
+
+            def run(self_w) -> None:
+                try:
+                    res = subprocess.run(
+                        ["pdflatex", "-interaction=nonstopmode", "slide.tex"],
+                        cwd=tmpdir,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    self_w.done.emit(1, str(exc))
+
+        self._slide_worker = _SlideWorker(self)
+        self._slide_worker.done.connect(lambda rc, out: self._on_slide_compile_done(tmpdir, rc, out))
+        self._slide_worker.start()
+
+    def _on_slide_compile_done(self, tmpdir: str, returncode: int, output: str) -> None:
         pdf_p = Path(tmpdir) / "slide.pdf"
-        if not pdf_p.exists():
-            self._populate_tex_errors(res.stdout + "\n" + res.stderr)
+        if returncode != 0 or not pdf_p.exists():
+            self._populate_tex_errors(output)
             shutil.rmtree(tmpdir, ignore_errors=True)
             self.statusBar().showMessage("Slide compile failed (see errors below)", 4000)
             return
@@ -113,9 +129,10 @@ class TexToolsMixin:
                         cwd=cwd,
                         capture_output=True,
                         text=True,
+                        timeout=60,
                     )
                     self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
-                except OSError as exc:
+                except (OSError, subprocess.TimeoutExpired) as exc:
                     self_w.done.emit(1, str(exc))
 
         self._tex_worker = _Worker(self)
@@ -175,7 +192,11 @@ class TexToolsMixin:
                     [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
                     [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
                 ):
-                    res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+                    try:
+                        res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        self_w.done.emit(1, str(exc))
+                        return
                     full_out = res.stdout + "\n" + res.stderr
                     if res.returncode != 0 and cmd[0] == engine:
                         self_w.done.emit(res.returncode, full_out)
@@ -241,6 +262,8 @@ class TexToolsMixin:
         doi, ok = QInputDialog.getText(self, "Fetch BibTeX", "Enter DOI (e.g. 10.1021/...):")
         if not ok or not doi.strip():
             return
+        import urllib.request
+
         url = f"https://doi.org/{doi.strip()}"
         req = urllib.request.Request(url, headers={"Accept": "application/x-bibtex"})
         try:
@@ -325,11 +348,15 @@ class TexToolsMixin:
             return
         x_pt = 0.5 * lbl.orig_w * 72.0 / self._pdf_dpi
         y_pt = 0.5 * lbl.orig_h * 72.0 / self._pdf_dpi
-        res = subprocess.run(
-            ["synctex", "edit", "-o", f"{best_page}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}"],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            res = subprocess.run(
+                ["synctex", "edit", "-o", f"{best_page}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return
         m_line = re.search(r"Line:(\d+)", res.stdout)
         if m_line:
             self._sync_guard = True
@@ -348,11 +375,15 @@ class TexToolsMixin:
             return
         if line is None:
             line = self.editor.textCursor().blockNumber() + 1
-        res = subprocess.run(
-            ["synctex", "view", "-i", f"{line}:{col}:{self.current_file.resolve()}", "-o", str(pdf_path)],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            res = subprocess.run(
+                ["synctex", "view", "-i", f"{line}:{col}:{self.current_file.resolve()}", "-o", str(pdf_path)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return
         m = re.search(r"Page:(\d+)", res.stdout)
         if m and self.pdf_layout.count() > 1:
             page_idx = max(1, min(int(m.group(1)), self.pdf_layout.count() - 1))
@@ -380,13 +411,17 @@ class TexToolsMixin:
             if isinstance(lbl, _PdfPageLabel):
                 x_pt = xr * lbl.orig_w * 72.0 / self._pdf_dpi
                 y_pt = yr * lbl.orig_h * 72.0 / self._pdf_dpi
-                res = subprocess.run(
-                    ["synctex", "edit", "-o", f"{page_num}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}"],
-                    capture_output=True,
-                    text=True,
-                )
-                m_input = re.search(r"Input:(.+)", res.stdout)
-                m_line = re.search(r"Line:(\d+)", res.stdout)
+                try:
+                    res = subprocess.run(
+                        ["synctex", "edit", "-o", f"{page_num}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}"],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    res = None
+                m_input = re.search(r"Input:(.+)", res.stdout) if res else None
+                m_line = re.search(r"Line:(\d+)", res.stdout) if res else None
                 if m_line:
                     line_num = max(1, int(m_line.group(1)))
                     input_path = Path(m_input.group(1).strip()) if m_input else target
@@ -433,7 +468,11 @@ class TexToolsMixin:
         text = re.sub(r"\$[^$]*\$", " ", text)
         text = re.sub(r"\\[a-zA-Z@]+\*?(\[[^\]]*\])?(\{[^}]*\})?", " ", text)
         args = [checker, "-l"] if "hunspell" in checker else [checker, "list"]
-        res = subprocess.run(args, input=text, capture_output=True, text=True)
+        try:
+            res = subprocess.run(args, input=text, capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self.statusBar().showMessage(f"Spellcheck failed: {exc}", 3000)
+            return
         words = sorted(set(w for w in res.stdout.splitlines() if w.strip()))
         if not words:
             self.statusBar().showMessage("Spellcheck: no typos found", 3000)
@@ -510,19 +549,23 @@ class TexToolsMixin:
                 f"{preamble}\n\\begin{{document}}\n\\begin{{preview}}\n{snippet}\n\\end{{preview}}\n\\end{{document}}\n",
                 encoding="utf-8",
             )
-            subprocess.run(["pdflatex", "-interaction=nonstopmode", "eq.tex"], cwd=tmpdir, env=env, capture_output=True)
-            if not (Path(tmpdir) / "eq.pdf").exists() and doc_idx != -1:
-                tex_p.write_text(
-                    "\\documentclass[12pt]{article}\n\\usepackage{amsmath,amssymb,xcolor,colortbl}\n"
-                    "\\usepackage[version=4]{mhchem}\n\\usepackage[active,tightpage]{preview}\n"
-                    f"\\begin{{document}}\n\\begin{{preview}}\n{snippet}\n\\end{{preview}}\n\\end{{document}}\n",
-                    encoding="utf-8",
-                )
-                subprocess.run(["pdflatex", "-interaction=nonstopmode", "eq.tex"], cwd=tmpdir, env=env, capture_output=True)
-            if not (Path(tmpdir) / "eq.pdf").exists() or not shutil.which("pdftoppm"):
-                self.statusBar().showMessage("Could not render equation snippet", 3000)
+            try:
+                subprocess.run(["pdflatex", "-interaction=nonstopmode", "eq.tex"], cwd=tmpdir, env=env, capture_output=True, timeout=20)
+                if not (Path(tmpdir) / "eq.pdf").exists() and doc_idx != -1:
+                    tex_p.write_text(
+                        "\\documentclass[12pt]{article}\n\\usepackage{amsmath,amssymb,xcolor,colortbl}\n"
+                        "\\usepackage[version=4]{mhchem}\n\\usepackage[active,tightpage]{preview}\n"
+                        f"\\begin{{document}}\n\\begin{{preview}}\n{snippet}\n\\end{{preview}}\n\\end{{document}}\n",
+                        encoding="utf-8",
+                    )
+                    subprocess.run(["pdflatex", "-interaction=nonstopmode", "eq.tex"], cwd=tmpdir, env=env, capture_output=True, timeout=20)
+                if not (Path(tmpdir) / "eq.pdf").exists() or not shutil.which("pdftoppm"):
+                    self.statusBar().showMessage("Could not render equation snippet", 3000)
+                    return
+                subprocess.run(["pdftoppm", "-png", "-r", "220", "eq.pdf", "eq"], cwd=tmpdir, check=False, timeout=20)
+            except (OSError, subprocess.TimeoutExpired):
+                self.statusBar().showMessage("Equation render timed out or failed", 3000)
                 return
-            subprocess.run(["pdftoppm", "-png", "-r", "220", "eq.pdf", "eq"], cwd=tmpdir, check=False)
             imgs = sorted(Path(tmpdir).glob("eq*.png"))
             if imgs:
                 dlg = QDialog(self)
@@ -565,20 +608,24 @@ class TexToolsMixin:
                 encoding="utf-8",
             )
             cmd = ["pdflatex", "-interaction=nonstopmode", "all_eq.tex"]
-            subprocess.run(cmd, cwd=tmpdir, capture_output=True)
-            if not (Path(tmpdir) / "all_eq.pdf").exists() and extra_pre:
-                tex_p.write_text(
-                    "\\documentclass[12pt]{article}\n"
-                    "\\usepackage{amsmath,amssymb}\n\\usepackage[version=4]{mhchem}\n"
-                    "\\usepackage[active,tightpage]{preview}\n"
-                    f"\\begin{{document}}\n{body}\n\\end{{document}}\n",
-                    encoding="utf-8",
-                )
-                subprocess.run(cmd, cwd=tmpdir, capture_output=True)
-            if not (Path(tmpdir) / "all_eq.pdf").exists() or not shutil.which("pdftoppm"):
-                self.statusBar().showMessage("Could not render equations", 3000)
+            try:
+                subprocess.run(cmd, cwd=tmpdir, capture_output=True, timeout=30)
+                if not (Path(tmpdir) / "all_eq.pdf").exists() and extra_pre:
+                    tex_p.write_text(
+                        "\\documentclass[12pt]{article}\n"
+                        "\\usepackage{amsmath,amssymb}\n\\usepackage[version=4]{mhchem}\n"
+                        "\\usepackage[active,tightpage]{preview}\n"
+                        f"\\begin{{document}}\n{body}\n\\end{{document}}\n",
+                        encoding="utf-8",
+                    )
+                    subprocess.run(cmd, cwd=tmpdir, capture_output=True, timeout=30)
+                if not (Path(tmpdir) / "all_eq.pdf").exists() or not shutil.which("pdftoppm"):
+                    self.statusBar().showMessage("Could not render equations", 3000)
+                    return
+                subprocess.run(["pdftoppm", "-png", "-r", "180", "all_eq.pdf", "eq"], cwd=tmpdir, check=False, timeout=30)
+            except (OSError, subprocess.TimeoutExpired):
+                self.statusBar().showMessage("Equations render timed out or failed", 3000)
                 return
-            subprocess.run(["pdftoppm", "-png", "-r", "180", "all_eq.pdf", "eq"], cwd=tmpdir, check=False)
             imgs = sorted(Path(tmpdir).glob("eq*.png"))
             if not imgs:
                 return
@@ -667,7 +714,10 @@ class TexToolsMixin:
                     lbl.setText(f"  [Missing file: {img_path}]")
                 elif img_path.suffix.lower() == ".pdf" and shutil.which("pdftoppm"):
                     out_p = Path(tmpdir) / f"fig_{idx}"
-                    subprocess.run(["pdftoppm", "-png", "-singlefile", "-r", "120", str(img_path), str(out_p)], check=False)
+                    try:
+                        subprocess.run(["pdftoppm", "-png", "-singlefile", "-r", "120", str(img_path), str(out_p)], check=False, timeout=15)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
                     png_p = out_p.with_suffix(".png")
                     if png_p.exists():
                         lbl.setPixmap(QPixmap(str(png_p)).scaledToWidth(560, Qt.TransformationMode.SmoothTransformation))
