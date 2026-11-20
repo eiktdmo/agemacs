@@ -190,6 +190,9 @@ class TerminalPane(QWidget):
                 os.environ["PS1"] = "$ "
                 os.environ["COLUMNS"] = "80"
                 os.environ["LINES"] = "24"
+                if getattr(__import__("sys"), "frozen", False):
+                    os.environ.pop("QT_PLUGIN_PATH", None)
+                    os.environ.pop("QML2_IMPORT_PATH", None)
                 shell = os.environ.get("SHELL", "/bin/bash")
                 shell_name = os.path.basename(shell)
                 if shell_name == "bash":
@@ -286,6 +289,14 @@ class TerminalPane(QWidget):
             self._notifier.setEnabled(False)
             os.close(self._master_fd)
             self._master_fd = None
+        if self._pid is not None:
+            import signal
+            try:
+                os.kill(self._pid, signal.SIGHUP)
+                os.waitpid(self._pid, os.WNOHANG)
+            except OSError:
+                pass
+            self._pid = None
         if self._proc is not None:
             self._proc.kill()
         self.setParent(None)

@@ -467,6 +467,9 @@ def find_agymolden_command() -> list[str] | None:
                 vpy = d / venv_sub
                 if vpy.is_file():
                     return [str(vpy), str(run_py)]
+            if getattr(sys, "frozen", False):
+                py_bin = shutil.which("python3") or shutil.which("python") or "/usr/bin/python3"
+                return [py_bin, str(run_py)]
             return [sys.executable, str(run_py)]
     return None
 
@@ -635,7 +638,11 @@ class ChemToolsMixin:
         cmd = find_agymolden_command()
         if cmd:
             cwd = str(Path(cmd[-1]).parent) if cmd[-1].endswith("run.py") else None
-            subprocess.Popen(cmd + [str(file_path)], cwd=cwd)
+            env = os.environ.copy()
+            if getattr(sys, "frozen", False):
+                env.pop("QT_PLUGIN_PATH", None)
+                env.pop("QML2_IMPORT_PATH", None)
+            subprocess.Popen(cmd + [str(file_path)], cwd=cwd, env=env)
             return True
 
         self.statusBar().showMessage("AgyMolden not found (set AGYMOLDEN_DIR or add agymolden to PATH)", 3000)

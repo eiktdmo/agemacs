@@ -33,7 +33,11 @@ from PyQt6.QtWidgets import QApplication
 
 from mainwindow import MainWindow
 
-_ERROR_LOG = _ROOT_DIR / ".agemacs_error.log"
+_ERROR_LOG = (
+    Path.home() / ".agemacs_error.log"
+    if getattr(sys, "frozen", False)
+    else _ROOT_DIR / ".agemacs_error.log"
+)
 
 
 def _install_crash_logger() -> None:

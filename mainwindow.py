@@ -1796,19 +1796,27 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         if self.current_file:
             env["TEXINPUTS"] = f"{self.current_file.parent}{os.pathsep}{env.get('TEXINPUTS', '')}"
         self.statusBar().showMessage("Compiling current slide...", 2000)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tex_p = Path(tmpdir) / "slide.tex"
-            tex_p.write_text(f"{preamble}\n\\begin{{document}}\n{frame_src}\n\\end{{document}}\n", encoding="utf-8")
+        tmpdir = tempfile.mkdtemp()
+        tex_p = Path(tmpdir) / "slide.tex"
+        tex_p.write_text(f"{preamble}\n\\begin{{document}}\n{frame_src}\n\\end{{document}}\n", encoding="utf-8")
+        try:
             res = subprocess.run(["pdflatex", "-interaction=nonstopmode", "slide.tex"], cwd=tmpdir, env=env, capture_output=True, text=True)
-            pdf_p = Path(tmpdir) / "slide.pdf"
-            if not pdf_p.exists():
-                self._populate_tex_errors(res.stdout + "\n" + res.stderr)
-                self.statusBar().showMessage("Slide compile failed (see errors below)", 4000)
-                return
-            self.tex_log_list.hide()
-            if shutil.which("pdftoppm"):
-                self._show_pdf_in_pane(pdf_p)
-            self.statusBar().showMessage("Compiled current slide", 2500)
+        except OSError as exc:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            self.statusBar().showMessage(f"Slide compile failed: {exc}", 4000)
+            return
+        pdf_p = Path(tmpdir) / "slide.pdf"
+        if not pdf_p.exists():
+            self._populate_tex_errors(res.stdout + "\n" + res.stderr)
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            self.statusBar().showMessage("Slide compile failed (see errors below)", 4000)
+            return
+        self.tex_log_list.hide()
+        if shutil.which("pdftoppm"):
+            self._show_pdf_in_pane(pdf_p, cleanup_source_dir=tmpdir)
+        else:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        self.statusBar().showMessage("Compiled current slide", 2500)
 
     def set_tex_engine(self, engine: str) -> None:
         if engine not in ("pdflatex", "xelatex", "lualatex"):
@@ -1838,13 +1846,16 @@ class MainWindow(QMainWindow, ChemToolsMixin):
             done = pyqtSignal(int, str)
 
             def run(self_w) -> None:
-                res = subprocess.run(
-                    [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
-                    cwd=cwd,
-                    capture_output=True,
-                    text=True,
-                )
-                self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
+                try:
+                    res = subprocess.run(
+                        [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
+                        cwd=cwd,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
+                except OSError as exc:
+                    self_w.done.emit(1, str(exc))
 
         self._tex_worker = _Worker(self)
         self._tex_worker.done.connect(lambda rc, out: self._on_tex_compile_done(target, rc, out))
@@ -1881,7 +1892,7 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         self.statusBar().showMessage(f"Compiled {pdf_path.name}", 3000)
         self._save_compile_snapshot()
 
-    def _show_pdf_in_pane(self, pdf_path: Path, consolidate: bool = True) -> None:
+    def _show_pdf_in_pane(self, pdf_path: Path, consolidate: bool = True, cleanup_source_dir: str | None = None) -> None:
         self._current_pdf_path = pdf_path
         self.md_preview.hide()
         if consolidate:
@@ -1901,6 +1912,8 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         def _on_rendered(paths: list[str]) -> None:
             self._pdf_pixmaps = [QPixmap(p) for p in paths]
             shutil.rmtree(tmpdir, ignore_errors=True)
+            if cleanup_source_dir:
+                shutil.rmtree(cleanup_source_dir, ignore_errors=True)
             self.pdf_preview.show()
             self._set_preview_half_window(self.pdf_preview)
             self._render_pdf_pages()
@@ -3218,18 +3231,26 @@ class MainWindow(QMainWindow, ChemToolsMixin):
             self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
 
     def _prefs_path(self) -> Path:
+        if getattr(sys, "frozen", False):
+            return Path.home() / ".config" / "agemacs" / "settings.json"
         return Path(__file__).resolve().parent / "settings.json"
 
     def save_preferences(self) -> None:
-        data = {
+        p = self._prefs_path()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        data.update({
             "mode": self.editor.mode,
             "theme": self._theme,
             "font_family": self.editor.font().family(),
             "font_size": self.editor.font().pointSize(),
             "keybindings": getattr(self, "_custom_keybindings", {}),
-        }
+        })
         try:
-            self._prefs_path().write_text(json.dumps(data, indent=2), encoding="utf-8")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
             self.statusBar().showMessage("Preferences saved to settings.json", 2500)
         except OSError as exc:
             QMessageBox.critical(self, "Error", f"Could not save preferences:\n{exc}")
@@ -3284,7 +3305,9 @@ class MainWindow(QMainWindow, ChemToolsMixin):
                 data["last_file"] = str(self.current_file)
                 data["last_line"] = self.editor.textCursor().blockNumber() + 1
             try:
-                self._prefs_path().write_text(json.dumps(data, indent=2), encoding="utf-8")
+                p = self._prefs_path()
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps(data, indent=2), encoding="utf-8")
             except OSError:
                 pass
             event.accept()
