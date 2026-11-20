@@ -37,6 +37,10 @@ py-modules = [
     "collab_server",
     "doctor",
     "keybindings",
+    "pdf_pane",
+    "command_palette",
+    "preview_pane",
+    "tex_tools",
 ]
 [tool.setuptools.data-files]
 "share/agemacs" = ["words_en.txt.gz", "words_es.txt.gz", "words_pt.txt.gz"]

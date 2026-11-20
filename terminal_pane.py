@@ -163,12 +163,22 @@ class TerminalPane(QWidget):
         layout.addLayout(header)
         layout.addWidget(self.console)
 
+        self._win_pty = None
         if os.name == "nt":
-            self._proc = QProcess(self)
-            self._proc.setWorkingDirectory(cwd)
-            self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-            self._proc.readyReadStandardOutput.connect(self._on_win_output)
-            self._proc.start("cmd.exe")
+            try:
+                import winpty  # type: ignore
+                self._win_pty = winpty.PtyProcess.spawn("cmd.exe", cwd=cwd)
+                from PyQt6.QtCore import QTimer
+                self._win_timer = QTimer(self)
+                self._win_timer.timeout.connect(self._on_win_pty_read)
+                self._win_timer.start(20)
+            except Exception:
+                self._win_pty = None
+                self._proc = QProcess(self)
+                self._proc.setWorkingDirectory(cwd)
+                self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+                self._proc.readyReadStandardOutput.connect(self._on_win_output)
+                self._proc.start("cmd.exe")
         else:
             import fcntl
             import pty
@@ -210,8 +220,22 @@ class TerminalPane(QWidget):
     def _write_bytes(self, data: bytes) -> None:
         if self._master_fd is not None:
             os.write(self._master_fd, data)
+        elif self._win_pty is not None:
+            self._win_pty.write(data.decode("utf-8", errors="replace"))
         elif self._proc is not None:
             self._proc.write(data)
+
+    def _on_win_pty_read(self) -> None:
+        if self._win_pty is None:
+            return
+        try:
+            if not self._win_pty.isalive():
+                return
+            chunk = self._win_pty.read(4096, blocking=False)
+        except Exception:
+            return
+        if chunk:
+            self._append_ansi_text(chunk)
 
     def _on_pty_read(self) -> None:
         if self._master_fd is None:
@@ -221,61 +245,64 @@ class TerminalPane(QWidget):
         except OSError:
             return
         if raw:
-            decoded = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "").replace("\x07", "")
-            # Strip non-SGR ANSI sequences (keep \x1b[...m for colors)
-            decoded = re.sub(r"\x1b\[[0-9;?]*[a-ln-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", decoded)
-            ansi_colors = {
-                30: "#484f58", 31: "#ff7b72", 32: "#3fb950", 33: "#d29922",
-                34: "#58a6ff", 35: "#bc8cff", 36: "#39c5cf", 37: "#c9d1d9",
-                90: "#6e7681", 91: "#ffa198", 92: "#56d364", 93: "#e3b341",
-                94: "#79c0ff", 95: "#d2a8ff", 96: "#56d4dd", 97: "#f0f6fc",
-            }
-            if not hasattr(self, "_cur_fmt"):
-                self._cur_fmt = QTextCharFormat()
-            c = self.console.textCursor()
-            c.movePosition(c.MoveOperation.End)
-            parts = re.split(r"(\x1b\[[0-9;]*m)", decoded)
-            for part in parts:
-                if part.startswith("\x1b[") and part.endswith("m"):
-                    codes = [int(x) for x in part[2:-1].split(";") if x.isdigit()] or [0]
-                    i = 0
-                    while i < len(codes):
-                        code = codes[i]
-                        if code == 0:
-                            self._cur_fmt = QTextCharFormat()
-                        elif code == 1:
-                            self._cur_fmt.setFontWeight(QFont.Weight.Bold)
-                        elif code == 39:
-                            self._cur_fmt.clearForeground()
-                        elif code in ansi_colors:
-                            self._cur_fmt.setForeground(QColor(ansi_colors[code]))
-                        elif code == 38 and i + 2 < len(codes) and codes[i + 1] == 5:
-                            n = codes[i + 2]
-                            if n < 16:
-                                c_idx = (30 + n) if n < 8 else (90 + n - 8)
-                                self._cur_fmt.setForeground(QColor(ansi_colors.get(c_idx, "#c9d1d9")))
-                            elif 16 <= n <= 231:
-                                n -= 16
-                                r = (n // 36) * 51
-                                g = ((n % 36) // 6) * 51
-                                b = (n % 6) * 51
-                                self._cur_fmt.setForeground(QColor(r, g, b))
-                            elif 232 <= n <= 255:
-                                v = 8 + (n - 232) * 10
-                                self._cur_fmt.setForeground(QColor(v, v, v))
-                            i += 2
-                        elif code == 38 and i + 4 < len(codes) and codes[i + 1] == 2:
-                            self._cur_fmt.setForeground(QColor(codes[i + 2], codes[i + 3], codes[i + 4]))
-                            i += 4
-                        i += 1
-                    continue
-                for ch in part:
-                    if ch == "\x08":
-                        c.deletePreviousChar()
-                    else:
-                        c.insertText(ch, self._cur_fmt)
-            self.console.setTextCursor(c)
-            self.console.ensureCursorVisible()
+            self._append_ansi_text(raw.decode("utf-8", errors="replace"))
+
+    def _append_ansi_text(self, text: str) -> None:
+        decoded = text.replace("\r\n", "\n").replace("\r", "").replace("\x07", "")
+        # Strip non-SGR ANSI sequences (keep \x1b[...m for colors)
+        decoded = re.sub(r"\x1b\[[0-9;?]*[a-ln-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", decoded)
+        ansi_colors = {
+            30: "#484f58", 31: "#ff7b72", 32: "#3fb950", 33: "#d29922",
+            34: "#58a6ff", 35: "#bc8cff", 36: "#39c5cf", 37: "#c9d1d9",
+            90: "#6e7681", 91: "#ffa198", 92: "#56d364", 93: "#e3b341",
+            94: "#79c0ff", 95: "#d2a8ff", 96: "#56d4dd", 97: "#f0f6fc",
+        }
+        if not hasattr(self, "_cur_fmt"):
+            self._cur_fmt = QTextCharFormat()
+        c = self.console.textCursor()
+        c.movePosition(c.MoveOperation.End)
+        parts = re.split(r"(\x1b\[[0-9;]*m)", decoded)
+        for part in parts:
+            if part.startswith("\x1b[") and part.endswith("m"):
+                codes = [int(x) for x in part[2:-1].split(";") if x.isdigit()] or [0]
+                i = 0
+                while i < len(codes):
+                    code = codes[i]
+                    if code == 0:
+                        self._cur_fmt = QTextCharFormat()
+                    elif code == 1:
+                        self._cur_fmt.setFontWeight(QFont.Weight.Bold)
+                    elif code == 39:
+                        self._cur_fmt.clearForeground()
+                    elif code in ansi_colors:
+                        self._cur_fmt.setForeground(QColor(ansi_colors[code]))
+                    elif code == 38 and i + 2 < len(codes) and codes[i + 1] == 5:
+                        n = codes[i + 2]
+                        if n < 16:
+                            c_idx = (30 + n) if n < 8 else (90 + n - 8)
+                            self._cur_fmt.setForeground(QColor(ansi_colors.get(c_idx, "#c9d1d9")))
+                        elif 16 <= n <= 231:
+                            n -= 16
+                            r = (n // 36) * 51
+                            g = ((n % 36) // 6) * 51
+                            b = (n % 6) * 51
+                            self._cur_fmt.setForeground(QColor(r, g, b))
+                        elif 232 <= n <= 255:
+                            v = 8 + (n - 232) * 10
+                            self._cur_fmt.setForeground(QColor(v, v, v))
+                        i += 2
+                    elif code == 38 and i + 4 < len(codes) and codes[i + 1] == 2:
+                        self._cur_fmt.setForeground(QColor(codes[i + 2], codes[i + 3], codes[i + 4]))
+                        i += 4
+                    i += 1
+                continue
+            for ch in part:
+                if ch == "\x08":
+                    c.deletePreviousChar()
+                else:
+                    c.insertText(ch, self._cur_fmt)
+        self.console.setTextCursor(c)
+        self.console.ensureCursorVisible()
 
     def _on_win_output(self) -> None:
         if self._proc:
@@ -297,6 +324,14 @@ class TerminalPane(QWidget):
             except OSError:
                 pass
             self._pid = None
+        if getattr(self, "_win_pty", None) is not None:
+            if hasattr(self, "_win_timer"):
+                self._win_timer.stop()
+            try:
+                self._win_pty.close()
+            except Exception:
+                pass
+            self._win_pty = None
         if self._proc is not None:
             self._proc.kill()
         self.setParent(None)

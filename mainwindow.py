@@ -41,26 +41,12 @@ from PyQt6.QtWidgets import (
 from chem_tools import ChemToolsMixin
 from codeeditor import CodeEditor, THEMES
 from collab_client import CollabClient
+from command_palette import CommandPaletteDialog, extract_document_symbols
 from highlighter import AgyHighlighter
+from pdf_pane import PdfViewerPane, _PdfPageLabel
+from preview_pane import LivePreviewMixin
 from terminal_pane import TerminalPane
-
-
-class _PdfPageLabel(QLabel):
-    """QLabel for a rendered PDF page that emits normalized coordinates on double-click."""
-
-    double_clicked = pyqtSignal(int, float, float)
-
-    def __init__(self, page_num: int, orig_w: int, orig_h: int, parent=None):
-        super().__init__(parent)
-        self.page_num = page_num
-        self.orig_w = orig_w
-        self.orig_h = orig_h
-
-    def mouseDoubleClickEvent(self, event) -> None:
-        w = max(1, self.width())
-        h = max(1, self.height())
-        self.double_clicked.emit(self.page_num, event.position().x() / w, event.position().y() / h)
-        super().mouseDoubleClickEvent(event)
+from tex_tools import TexToolsMixin
 
 
 class _MinibufferLineEdit(QLineEdit):
@@ -392,7 +378,7 @@ class EditorPane(QWidget):
             self.title_label.setStyleSheet("color: #8892a0; font-weight: normal; font-size: 11px;")
 
 
-class MainWindow(QMainWindow, ChemToolsMixin):
+class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     """Main application window for AgyEditor."""
 
     @property
@@ -443,36 +429,11 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         self._current_preview_source: Path | None = None
         self.splitter.addWidget(self.md_preview)
 
-        self.pdf_preview = QScrollArea()
-        self.pdf_preview.setWidgetResizable(True)
-        self._pdf_pixmaps: list[QPixmap] = []
-        self._pdf_zoom: float = 1.0
-        self.pdf_container = QWidget()
-        self.pdf_layout = QVBoxLayout(self.pdf_container)
-        self.pdf_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-
-        pdf_toolbar = QHBoxLayout()
-        btn_pdf_out = QPushButton("-")
-        btn_pdf_out.setFixedWidth(28)
-        btn_pdf_out.clicked.connect(lambda: self._zoom_pdf(0.85))
-        btn_pdf_fit = QPushButton("Fit")
-        btn_pdf_fit.setFixedWidth(40)
-        btn_pdf_fit.clicked.connect(lambda: self._zoom_pdf(0.0))
-        btn_pdf_in = QPushButton("+")
-        btn_pdf_in.setFixedWidth(28)
-        btn_pdf_in.clicked.connect(lambda: self._zoom_pdf(1.18))
-        pdf_toolbar.addWidget(btn_pdf_out)
-        pdf_toolbar.addWidget(btn_pdf_fit)
-        pdf_toolbar.addWidget(btn_pdf_in)
-        pdf_toolbar.addStretch()
-        self.pdf_layout.addLayout(pdf_toolbar)
-
-        self.pdf_preview.setWidget(self.pdf_container)
-        self.pdf_preview.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.pdf_preview = PdfViewerPane(self)
+        self.pdf_preview.double_clicked.connect(self._on_pdf_double_clicked)
         self.pdf_preview.installEventFilter(self)
         self.pdf_preview.viewport().installEventFilter(self)
         self.pdf_preview.hide()
-        self._pdf_dpi = 200
         self._sync_guard = False
         self._src_to_pdf_timer = QTimer(self)
         self._src_to_pdf_timer.setSingleShot(True)
@@ -661,6 +622,11 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         act_find_proj.setShortcut(QKeySequence("Ctrl+Shift+F"))
         act_find_proj.triggered.connect(self.find_in_project)
         edit_menu.addAction(act_find_proj)
+
+        self.act_symbol_outline = QAction("Go to &Symbol / Outline...", self)
+        self.act_symbol_outline.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        self.act_symbol_outline.triggered.connect(self.open_symbol_outline)
+        edit_menu.addAction(self.act_symbol_outline)
 
         # Mode menu
         mode_menu = menu_bar.addMenu("&Mode")
@@ -913,6 +879,15 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         act_pdf_focus.triggered.connect(self.toggle_pdf_focus)
         view_menu.addAction(act_pdf_focus)
 
+        self.act_cmd_palette = QAction("Command &Palette...", self)
+        self.act_cmd_palette.setShortcut(QKeySequence("Ctrl+Alt+P"))
+        self.act_cmd_palette.triggered.connect(self.open_command_palette)
+        view_menu.addAction(self.act_cmd_palette)
+
+        sc_mx_palette = QShortcut(QKeySequence("Alt+X"), self)
+        sc_mx_palette.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        sc_mx_palette.activated.connect(self.open_command_palette)
+
         sc_w_dec = QShortcut(QKeySequence("Ctrl+Left"), self)
         sc_w_dec.setContext(Qt.ShortcutContext.ApplicationShortcut)
         sc_w_dec.activated.connect(lambda: self.resize_active_pane(-40))
@@ -1003,6 +978,7 @@ class MainWindow(QMainWindow, ChemToolsMixin):
             {"id": "edit.find", "category": "Edit", "label": "Find...", "default": "Ctrl+F", "obj": self.act_find},
             {"id": "edit.replace", "category": "Edit", "label": "Replace...", "default": "Ctrl+H", "obj": self.act_replace},
             {"id": "edit.goto", "category": "Edit", "label": "Go to Line...", "default": "Ctrl+G", "obj": self.act_goto},
+            {"id": "edit.symbol_outline", "category": "Edit", "label": "Go to Symbol / Outline...", "default": "Ctrl+Shift+O", "obj": self.act_symbol_outline},
             {"id": "view.next_tab", "category": "View", "label": "Cycle Tabs in Active Pane", "default": "Ctrl+Tab", "obj": act_next_tab},
             {"id": "view.next_pane", "category": "View", "label": "Switch Window / Pane", "default": "Ctrl+Shift+Tab", "obj": act_next_win},
             {"id": "view.pdf_focus", "category": "View", "label": "Switch Focus: Editor <-> PDF", "default": "F6", "obj": act_pdf_focus},
@@ -1590,73 +1566,6 @@ class MainWindow(QMainWindow, ChemToolsMixin):
             self.md_preview.document().setModified(False)
             self.md_preview.setFocus()
 
-    def toggle_markdown_preview(self, checked: bool) -> None:
-        if checked:
-            self.pdf_preview.hide()
-            self._consolidate_vertical_panes_to_tabs()
-        self.md_preview.setVisible(checked)
-        if hasattr(self, "act_md_preview"):
-            self.act_md_preview.setChecked(checked)
-        if checked:
-            self._apply_markdown_theme()
-            self._render_preview()
-            self._set_preview_half_window(self.md_preview)
-            QTimer.singleShot(0, lambda: self._set_preview_half_window(self.md_preview))
-
-    def _update_markdown_preview(self) -> None:
-        if self.md_preview.isVisible():
-            self._render_preview()
-
-    def _render_preview(self) -> None:
-        self._current_preview_source = self.current_file
-        text = self.editor.toPlainText()
-        ext = self.current_file.suffix.lower() if self.current_file else ".md"
-        if ext in (".html", ".htm"):
-            self.md_preview.setHtml(text)
-        elif ext in (".csv", ".tsv"):
-            delim = "\t" if ext == ".tsv" else ","
-            rows = list(csv.reader(io.StringIO(text), delimiter=delim))
-            trs = "".join(
-                "<tr>" + "".join(f"<td style='padding:4px 8px;border:1px solid #666;'>{html.escape(c)}</td>" for c in r) + "</tr>"
-                for r in rows[:500]
-            )
-            self.md_preview.setHtml(f"<table style='border-collapse:collapse;'>{trs}</table>")
-        elif ext == ".json":
-            try:
-                pretty = json.dumps(json.loads(text), indent=2)
-            except json.JSONDecodeError as exc:
-                pretty = f"JSON Error: {exc}\n\n{text}"
-            self.md_preview.setPlainText(pretty)
-        elif ext == ".xyz":
-            lines = text.splitlines()
-            trs = ["<tr><th>#</th><th>Atom</th><th>X</th><th>Y</th><th>Z</th></tr>"]
-            for idx, line in enumerate(lines[2:], start=1):
-                parts = line.split()
-                if len(parts) >= 4:
-                    trs.append("<tr>" + "".join(f"<td style='padding:2px 8px;'>{html.escape(v)}</td>" for v in (str(idx), parts[0], parts[1], parts[2], parts[3])) + "</tr>")
-            self.md_preview.setHtml(f"<table style='border-collapse:collapse;'>{''.join(trs)}</table>")
-        elif ext == ".tex":
-            body = html.escape(text)
-            body = re.sub(r"\\section\*?\{([^}]*)\}", r"<h2>\1</h2>", body)
-            body = re.sub(r"\\subsection\*?\{([^}]*)\}", r"<h3>\1</h3>", body)
-            body = re.sub(r"\\textbf\{([^}]*)\}", r"<b>\1</b>", body)
-            body = re.sub(r"\\textit\{([^}]*)\}", r"<i>\1</i>", body)
-            body = body.replace("\n\n", "<br><br>")
-            self.md_preview.setHtml(body)
-        else:
-            self.md_preview.setMarkdown(text)
-
-    def toggle_markdown_theme(self) -> None:
-        self._md_theme = "dark" if self._md_theme == "light" else "light"
-        self._apply_markdown_theme()
-
-    def _apply_markdown_theme(self) -> None:
-        t = THEMES[self._md_theme]
-        self.md_preview.setStyleSheet(
-            f"QTextBrowser {{ background-color: {t['bg']}; color: {t['fg']}; "
-            f"border-left: 1px solid {t['gutter_fg']}; padding: 12px; }}"
-        )
-
     def adjust_font_size(self, delta: int) -> None:
         for p in self.panes:
             p.adjust_font_size(delta)
@@ -1758,17 +1667,6 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         self._sync_preview_for_current_file()
         new_ed.setFocus()
 
-    def _resolve_tex_root(self) -> Path | None:
-        if not self.current_file or not self.current_file.parent.exists():
-            return None
-        for line in self.editor.toPlainText().splitlines()[:10]:
-            m = re.match(r"%\s*!TEX\s+root\s*=\s*(.+)", line.strip(), re.IGNORECASE)
-            if m:
-                root_p = (self.current_file.parent / m.group(1).strip()).resolve()
-                if root_p.exists():
-                    return root_p
-        return self.current_file
-
     def smart_compile_or_run(self) -> None:
         ext = self.current_file.suffix.lower() if self.current_file else ""
         if ext == ".tex":
@@ -1781,137 +1679,12 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         else:
             self.tex_compile_and_view()
 
-    def tex_compile_current_slide(self) -> None:
-        text = self.editor.toPlainText()
-        pos = self.editor.textCursor().position()
-        start = text.rfind("\\begin{frame}", 0, pos + 13)
-        end = text.find("\\end{frame}", pos)
-        if start == -1 or end == -1:
-            self.statusBar().showMessage("Place cursor inside a \\begin{frame}...\\end{frame}", 3000)
-            return
-        frame_src = text[start : end + len("\\end{frame}")]
-        doc_idx = text.find("\\begin{document}")
-        preamble = text[:doc_idx] if doc_idx != -1 else "\\documentclass{beamer}\n"
-        env = os.environ.copy()
-        if self.current_file:
-            env["TEXINPUTS"] = f"{self.current_file.parent}{os.pathsep}{env.get('TEXINPUTS', '')}"
-        self.statusBar().showMessage("Compiling current slide...", 2000)
-        tmpdir = tempfile.mkdtemp()
-        tex_p = Path(tmpdir) / "slide.tex"
-        tex_p.write_text(f"{preamble}\n\\begin{{document}}\n{frame_src}\n\\end{{document}}\n", encoding="utf-8")
-        try:
-            res = subprocess.run(["pdflatex", "-interaction=nonstopmode", "slide.tex"], cwd=tmpdir, env=env, capture_output=True, text=True)
-        except OSError as exc:
-            shutil.rmtree(tmpdir, ignore_errors=True)
-            self.statusBar().showMessage(f"Slide compile failed: {exc}", 4000)
-            return
-        pdf_p = Path(tmpdir) / "slide.pdf"
-        if not pdf_p.exists():
-            self._populate_tex_errors(res.stdout + "\n" + res.stderr)
-            shutil.rmtree(tmpdir, ignore_errors=True)
-            self.statusBar().showMessage("Slide compile failed (see errors below)", 4000)
-            return
-        self.tex_log_list.hide()
-        if shutil.which("pdftoppm"):
-            self._show_pdf_in_pane(pdf_p, cleanup_source_dir=tmpdir)
-        else:
-            shutil.rmtree(tmpdir, ignore_errors=True)
-        self.statusBar().showMessage("Compiled current slide", 2500)
-
-    def set_tex_engine(self, engine: str) -> None:
-        if engine not in ("pdflatex", "xelatex", "lualatex"):
-            return
-        self._tex_engine = engine
-        for eng, act in getattr(self, "_tex_engine_actions", {}).items():
-            act.setChecked(eng == engine)
-        self.statusBar().showMessage(f"TeX engine: {engine}", 2000)
-
-    def tex_compile_and_view(self, _from_auto: bool = False) -> None:
-        target = self._resolve_tex_root()
-        if not target or target.suffix.lower() != ".tex":
-            self.statusBar().showMessage("Open or save a .tex file first", 2500)
-            return
-        if not _from_auto and not self.save_file():
-            return
-        if getattr(self, "_tex_worker", None) and self._tex_worker.isRunning():
-            self.statusBar().showMessage("Already compiling...", 2000)
-            return
-        cwd = str(target.parent)
-        engine = getattr(self, "_tex_engine", "pdflatex")
-        self.statusBar().showMessage(f"Compiling {target.name} ({engine})...", 0)
-        if hasattr(self, "emacs_modeline"):
-            self.emacs_modeline.setText(f"-UUU:----F1  {target.name}   [Compiling...]")
-
-        class _Worker(QThread):
-            done = pyqtSignal(int, str)
-
-            def run(self_w) -> None:
-                try:
-                    res = subprocess.run(
-                        [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
-                        cwd=cwd,
-                        capture_output=True,
-                        text=True,
-                    )
-                    self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
-                except OSError as exc:
-                    self_w.done.emit(1, str(exc))
-
-        self._tex_worker = _Worker(self)
-        self._tex_worker.done.connect(lambda rc, out: self._on_tex_compile_done(target, rc, out))
-        self._tex_worker.start()
-
-    def _on_tex_compile_done(self, target: Path, returncode: int, output: str) -> None:
-        if returncode != 0:
-            self._populate_tex_errors(output)
-            self.statusBar().showMessage("pdflatex failed (click an error below to jump)", 4000)
-            return
-        warnings = [
-            ln.strip()
-            for ln in output.splitlines()
-            if any(tok in ln for tok in ("Overfull \\hbox", "Underfull \\hbox", "Citation `", "Reference `", "undefined"))
-        ]
-        if warnings:
-            self.tex_log_list.clear()
-            for w in warnings[:30]:
-                self.tex_log_list.addItem(QListWidgetItem(w))
-            self.tex_log_list.show()
-        else:
-            self.tex_log_list.hide()
-        pdf_path = target.with_suffix(".pdf")
-        if pdf_path.exists():
-            if shutil.which("pdftoppm"):
-                self._show_pdf_in_pane(pdf_path)
-            elif sys.platform.startswith("linux"):
-                subprocess.Popen(["xdg-open", str(pdf_path)])
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", str(pdf_path)])
-            elif os.name == "nt":
-                os.startfile(str(pdf_path))
-        self.statusBar().showMessage(f"Compiled {target.name}", 2500)
-        self.statusBar().showMessage(f"Compiled {pdf_path.name}", 3000)
-        self._save_compile_snapshot()
-
     def _show_pdf_in_pane(self, pdf_path: Path, consolidate: bool = True, cleanup_source_dir: str | None = None) -> None:
-        self._current_pdf_path = pdf_path
         self.md_preview.hide()
         if consolidate:
             self._consolidate_vertical_panes_to_tabs()
-        dpi = self._pdf_dpi
-        tmpdir = tempfile.mkdtemp()
-        prefix = os.path.join(tmpdir, "page")
 
-        class _PdfWorker(QThread):
-            done = pyqtSignal(list)
-
-            def run(self_w) -> None:
-                subprocess.run(["pdftoppm", "-png", "-r", str(dpi), str(pdf_path), prefix], check=False)
-                paths = [str(p) for p in sorted(Path(tmpdir).glob("page-*.png"))]
-                self_w.done.emit(paths)
-
-        def _on_rendered(paths: list[str]) -> None:
-            self._pdf_pixmaps = [QPixmap(p) for p in paths]
-            shutil.rmtree(tmpdir, ignore_errors=True)
+        def _on_loaded() -> None:
             if cleanup_source_dir:
                 shutil.rmtree(cleanup_source_dir, ignore_errors=True)
             self.pdf_preview.show()
@@ -1919,9 +1692,7 @@ class MainWindow(QMainWindow, ChemToolsMixin):
             self._render_pdf_pages()
             QTimer.singleShot(0, lambda: (self._set_preview_half_window(self.pdf_preview), self._render_pdf_pages()))
 
-        self._pdf_worker = _PdfWorker(self)
-        self._pdf_worker.done.connect(_on_rendered)
-        self._pdf_worker.start()
+        self.pdf_preview.load_pdf(pdf_path, on_loaded=_on_loaded)
 
     def toggle_pdf_focus(self) -> None:
         if not self.pdf_preview.isVisible():
@@ -1992,242 +1763,172 @@ class MainWindow(QMainWindow, ChemToolsMixin):
                 return True
         return super().eventFilter(obj, event)
 
+    @property
+    def _pdf_pixmaps(self) -> list[QPixmap]:
+        return self.pdf_preview.pixmaps
+
+    @_pdf_pixmaps.setter
+    def _pdf_pixmaps(self, val: list[QPixmap]) -> None:
+        self.pdf_preview.pixmaps = val
+
+    @property
+    def _pdf_zoom(self) -> float:
+        return self.pdf_preview.zoom_factor
+
+    @_pdf_zoom.setter
+    def _pdf_zoom(self, val: float) -> None:
+        self.pdf_preview.zoom_factor = val
+
+    @property
+    def _pdf_dpi(self) -> int:
+        return self.pdf_preview.dpi
+
+    @_pdf_dpi.setter
+    def _pdf_dpi(self, val: int) -> None:
+        self.pdf_preview.dpi = val
+
+    @property
+    def _current_pdf_path(self) -> Path | None:
+        return self.pdf_preview.current_pdf_path
+
+    @_current_pdf_path.setter
+    def _current_pdf_path(self, val: Path | None) -> None:
+        self.pdf_preview.current_pdf_path = val
+
+    @property
+    def pdf_layout(self):
+        return self.pdf_preview.pdf_layout
+
+    def open_command_palette(self) -> None:
+        commands: list[tuple[str, str, str, object]] = []
+        seen: set[int] = set()
+        for entry in self._keybinding_registry:
+            obj = entry["obj"]
+            seen.add(id(obj))
+            if isinstance(obj, QShortcut):
+                seq = obj.key().toString()
+                cb = obj.activated.emit
+            else:
+                seq = obj.shortcut().toString()
+                cb = obj.trigger
+            commands.append((entry["label"], seq, entry["category"], cb))
+        for menu in self.menuBar().findChildren(type(self.menuBar()).__mro__[0]) if False else []:
+            pass
+        for act in self.findChildren(QAction):
+            if id(act) in seen or act.isSeparator() or not act.text().strip():
+                continue
+            seen.add(id(act))
+            label = act.text().replace("&", "").strip()
+            commands.append((label, act.shortcut().toString(), "Menu", act.trigger))
+        dlg = CommandPaletteDialog(commands, self)
+        dlg.exec()
+
+    def _build_symbol_commands(self) -> list[tuple[str, str, str, object]]:
+        text = self.editor.toPlainText()
+        suffix = self.current_file.suffix if self.current_file else ""
+        symbols = extract_document_symbols(text, suffix)
+        if not symbols:
+            from chem_tools import find_chem_outline_items
+            symbols = [(ln, lbl, "Chem") for ln, lbl in find_chem_outline_items(text)]
+        return [
+            (
+                label,
+                f"L{line_num}",
+                kind,
+                lambda ln=line_num: (self.editor.goto_line(ln), self.editor.setFocus()),
+            )
+            for line_num, label, kind in symbols
+        ]
+
+    def open_symbol_outline(self) -> None:
+        commands = self._build_symbol_commands()
+        if not commands:
+            self.statusBar().showMessage("No symbols or headings found in buffer", 2500)
+            return
+        dlg = CommandPaletteDialog(
+            commands,
+            self,
+            title="Go to Symbol / Outline",
+            placeholder="Jump to section, frame, heading, class, or def...",
+        )
+        dlg.exec()
+
     def _handle_pdf_key(self, event) -> bool:
-        vbar = self.pdf_preview.verticalScrollBar()
-        hbar = self.pdf_preview.horizontalScrollBar()
-        key = event.key()
-        mods = event.modifiers()
-        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
-        alt = bool(mods & Qt.KeyboardModifier.AltModifier)
-        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
-        step = 60
-        page_step = max(100, self.pdf_preview.viewport().height() - 40)
-
-        if getattr(self, "_pdf_cx_prefix", False):
-            self._pdf_cx_prefix = False
-            if key == Qt.Key.Key_0:
-                self.close_current_pane()
-                return True
-            if key == Qt.Key.Key_1:
-                self.close_other_panes()
-                return True
-            if key == Qt.Key.Key_2:
-                self.split_pane(Qt.Orientation.Vertical)
-                return True
-            if key == Qt.Key.Key_3:
-                self.split_pane(Qt.Orientation.Horizontal)
-                return True
-            if key == Qt.Key.Key_O:
-                self.focus_next_pane()
-                return True
-        if ctrl and key == Qt.Key.Key_X:
-            self._pdf_cx_prefix = True
-            self.statusBar().showMessage("C-x-", 2000)
-            return True
-
-        # Vim & Emacs vertical/horizontal motion
-        if (not ctrl and not alt and key == Qt.Key.Key_J) or (ctrl and key == Qt.Key.Key_N):
-            vbar.setValue(vbar.value() + step)
-            return True
-        if (not ctrl and not alt and key == Qt.Key.Key_K) or (ctrl and key == Qt.Key.Key_P):
-            vbar.setValue(vbar.value() - step)
-            return True
-        if not ctrl and not alt and key == Qt.Key.Key_H:
-            hbar.setValue(hbar.value() - step)
-            return True
-        if not ctrl and not alt and key == Qt.Key.Key_L:
-            hbar.setValue(hbar.value() + step)
-            return True
-
-        # Half-page / full-page motion (Vim C-d/C-u/C-f/C-b/Space, Emacs C-v/M-v)
-        if ctrl and key == Qt.Key.Key_D:
-            vbar.setValue(vbar.value() + page_step // 2)
-            return True
-        if ctrl and key == Qt.Key.Key_U:
-            vbar.setValue(vbar.value() - page_step // 2)
-            return True
-        if (ctrl and key in (Qt.Key.Key_V, Qt.Key.Key_F)) or (not ctrl and not alt and key == Qt.Key.Key_Space):
-            vbar.setValue(vbar.value() + page_step)
-            return True
-        if (alt and key == Qt.Key.Key_V) or (ctrl and key == Qt.Key.Key_B) or (not ctrl and not alt and key == Qt.Key.Key_Backspace):
-            vbar.setValue(vbar.value() - page_step)
-            return True
-
-        # Top / Bottom (Vim g/G, Emacs M-</M->)
-        if (not ctrl and not alt and not shift and key == Qt.Key.Key_G) or (alt and key == Qt.Key.Key_Less) or key == Qt.Key.Key_Home:
-            vbar.setValue(vbar.minimum())
-            return True
-        if (not ctrl and not alt and shift and key == Qt.Key.Key_G) or (alt and key == Qt.Key.Key_Greater) or key == Qt.Key.Key_End:
-            vbar.setValue(vbar.maximum())
-            return True
-
-        # Zoom shortcuts
-        if not ctrl and not alt and key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-            self._zoom_pdf(1.18)
-            return True
-        if not ctrl and not alt and key == Qt.Key.Key_Minus:
-            self._zoom_pdf(0.85)
-            return True
-        if not ctrl and not alt and key == Qt.Key.Key_0:
-            self._zoom_pdf(0.0)
-            return True
-        if not ctrl and not alt and key in (Qt.Key.Key_Escape, Qt.Key.Key_Q):
-            self.editor.setFocus()
-            return True
-        return False
+        return self.pdf_preview.handle_key(event, self)
 
     def _on_splitter_resized(self, _pos: int = 0, _index: int = 0) -> None:
         if self.pdf_preview.isVisible() and self._pdf_pixmaps:
-            self._render_pdf_pages()
+            self.pdf_preview.schedule_render()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._on_splitter_resized()
 
     def _zoom_pdf(self, factor: float) -> None:
-        self._pdf_zoom = 1.0 if factor == 0.0 else max(0.3, min(3.0, self._pdf_zoom * factor))
-        self._render_pdf_pages()
+        self.pdf_preview.zoom(factor)
 
     def _render_pdf_pages(self) -> None:
-        # Keep index 0 (the zoom toolbar), remove old page labels
-        while self.pdf_layout.count() > 1:
-            item = self.pdf_layout.takeAt(1)
-            if item.widget():
-                item.widget().deleteLater()
-        target_w = max(200, int((self.pdf_preview.viewport().width() - 28) * self._pdf_zoom))
-        for idx, pm in enumerate(self._pdf_pixmaps, start=1):
-            lbl = _PdfPageLabel(idx, pm.width(), pm.height())
-            lbl.setPixmap(pm.scaledToWidth(target_w, Qt.TransformationMode.SmoothTransformation))
-            lbl.double_clicked.connect(self._on_pdf_double_clicked)
-            self.pdf_layout.addWidget(lbl)
-
-    def tex_full_build(self) -> None:
-        if not self.current_file or self.current_file.suffix.lower() != ".tex" or not self.save_file():
-            return
-        cwd = str(self.current_file.parent)
-        stem = self.current_file.stem
-        engine = getattr(self, "_tex_engine", "pdflatex")
-        for cmd in (
-            [engine, "-interaction=nonstopmode", self.current_file.name],
-            ["bibtex", stem],
-            [engine, "-interaction=nonstopmode", self.current_file.name],
-            [engine, "-interaction=nonstopmode", self.current_file.name],
-        ):
-            res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
-            if res.returncode != 0 and cmd[0] == engine:
-                self._populate_tex_errors(res.stdout + "\n" + res.stderr)
-                self.statusBar().showMessage("Full build failed (click an error below)", 4000)
-                return
-        self.tex_log_list.hide()
-        pdf_path = self.current_file.with_suffix(".pdf")
-        if pdf_path.exists() and shutil.which("pdftoppm"):
-            self._show_pdf_in_pane(pdf_path)
-        self.statusBar().showMessage(f"Full build complete: {pdf_path.name}", 3000)
-
-    def _populate_tex_errors(self, log_text: str) -> None:
-        self.tex_log_list.clear()
-        lines = log_text.splitlines()
-        for idx, line in enumerate(lines):
-            if line.startswith("!") or re.match(r"^l\.\d+", line):
-                m = re.match(r"^l\.(\d+)", line)
-                line_num = int(m.group(1)) if m else None
-                item = QListWidgetItem(line)
-                item.setData(Qt.ItemDataRole.UserRole, line_num)
-                self.tex_log_list.addItem(item)
-        if self.tex_log_list.count() == 0:
-            self.tex_log_list.addItem(QListWidgetItem(lines[-1] if lines else "pdflatex error"))
-        self.tex_log_list.show()
-
-    def _on_tex_error_clicked(self, item: QListWidgetItem) -> None:
-        data = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(data, tuple) and len(data) == 2:
-            fpath, line_num = data
-            if fpath and (not self.current_file or Path(fpath) != self.current_file):
-                if self._confirm_discard():
-                    self.open_file(fpath, line=line_num)
-                    return
-            self.editor.goto_line(line_num)
-            self.editor.setFocus()
-        elif isinstance(data, int):
-            self.editor.goto_line(data)
-            self.editor.setFocus()
+        self.pdf_preview.render_pages()
 
     def find_in_project(self) -> None:
         query, ok = QInputDialog.getText(self, "Find in Project", "Search text:")
         if not ok or not query.strip():
             return
-        q = query.strip()
         base = self.current_file.parent if self.current_file else Path.cwd()
+        self._start_project_search(base, query.strip())
+
+    def _start_project_search(self, base: Path, q: str) -> None:
+        prev = getattr(self, "_project_search_worker", None)
+        if prev is not None and prev.isRunning():
+            prev.requestInterruption()
+            prev.wait(200)
+
         self.tex_log_list.clear()
-        for p in sorted(base.rglob("*")):
-            if p.is_file() and p.suffix.lower() in (".tex", ".bib", ".py", ".inp", ".md"):
-                try:
-                    for idx, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
-                        if q in line:
-                            item = QListWidgetItem(f"{p.name}:{idx}: {line.strip()[:80]}")
-                            item.setData(Qt.ItemDataRole.UserRole, (str(p), idx))
-                            self.tex_log_list.addItem(item)
-                except OSError:
-                    pass
+        self.statusBar().showMessage(f"Searching for '{q}'...", 0)
+
+        class _ProjectSearchWorker(QThread):
+            finished_results = pyqtSignal(str, list)
+
+            def run(self_w) -> None:
+                skip_dirs = {".git", ".venv", "venv", "__pycache__", "node_modules", ".mypy_cache", ".pytest_cache"}
+                exts = (".tex", ".bib", ".py", ".inp", ".md")
+                matches: list[tuple[str, int, str]] = []
+                for root, dirs, files in os.walk(base):
+                    if self_w.isInterruptionRequested():
+                        return
+                    dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
+                    for fname in sorted(files):
+                        if self_w.isInterruptionRequested():
+                            return
+                        p = Path(root) / fname
+                        if p.suffix.lower() in exts:
+                            try:
+                                for idx, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+                                    if q in line:
+                                        matches.append((str(p), idx, f"{p.name}:{idx}: {line.strip()[:80]}"))
+                                        if len(matches) >= 500:
+                                            self_w.finished_results.emit(q, matches)
+                                            return
+                            except OSError:
+                                pass
+                self_w.finished_results.emit(q, matches)
+
+        worker = _ProjectSearchWorker(self)
+        worker.finished_results.connect(self._on_project_search_done)
+        self._project_search_worker = worker
+        worker.start()
+
+    def _on_project_search_done(self, q: str, matches: list[tuple[str, int, str]]) -> None:
+        self.tex_log_list.clear()
+        for fpath, idx, display in matches:
+            item = QListWidgetItem(display)
+            item.setData(Qt.ItemDataRole.UserRole, (fpath, idx))
+            self.tex_log_list.addItem(item)
         if self.tex_log_list.count():
             self.tex_log_list.show()
+            self.statusBar().showMessage(f"Found {len(matches)} match(es) for '{q}'", 3000)
         else:
             self.statusBar().showMessage(f"No matches for '{q}'", 2500)
-
-    def tex_list_comments(self) -> None:
-        self.tex_log_list.clear()
-        for idx, line in enumerate(self.editor.toPlainText().splitlines(), start=1):
-            if re.search(r"%\s*(?:TODO|FIXME|@comment)", line, re.IGNORECASE):
-                item = QListWidgetItem(f"Line {idx}: {line.strip()}")
-                item.setData(Qt.ItemDataRole.UserRole, idx)
-                self.tex_log_list.addItem(item)
-        if self.tex_log_list.count():
-            self.tex_log_list.show()
-        else:
-            self.statusBar().showMessage("No TODO / @comment notes found", 2500)
-
-    def tex_fetch_doi(self) -> None:
-        doi, ok = QInputDialog.getText(self, "Fetch BibTeX", "Enter DOI (e.g. 10.1021/...):")
-        if not ok or not doi.strip():
-            return
-        url = f"https://doi.org/{doi.strip()}"
-        req = urllib.request.Request(url, headers={"Accept": "application/x-bibtex"})
-        try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                bib = resp.read().decode("utf-8").strip()
-            self.editor.textCursor().insertText(bib + "\n\n")
-            self.statusBar().showMessage("Inserted BibTeX from DOI", 2500)
-        except Exception as exc:
-            self.statusBar().showMessage(f"DOI fetch failed: {exc}", 4000)
-
-    def toggle_tex_outline(self, checked: bool) -> None:
-        self.outline_list.setVisible(checked)
-        if checked:
-            self._refresh_outline()
-
-    def _refresh_outline(self) -> None:
-        self.outline_list.clear()
-        text = self.editor.toPlainText()
-        for idx, line in enumerate(text.splitlines(), start=1):
-            m = re.search(r"\\(section|subsection|subsubsection|label)\*?\{([^}]*)\}", line)
-            if m:
-                kind, title = m.group(1), m.group(2)
-                indent = "  " * {"section": 0, "subsection": 1, "subsubsection": 2, "label": 1}[kind]
-                item = QListWidgetItem(f"{indent}{kind}: {title} (L{idx})")
-                item.setData(Qt.ItemDataRole.UserRole, idx)
-                self.outline_list.addItem(item)
-        if self.outline_list.count() == 0:
-            from chem_tools import find_chem_outline_items
-            for idx, label in find_chem_outline_items(text):
-                item = QListWidgetItem(label)
-                item.setData(Qt.ItemDataRole.UserRole, idx)
-                self.outline_list.addItem(item)
-
-    def _on_outline_clicked(self, item: QListWidgetItem) -> None:
-        line_num = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(line_num, int):
-            self.editor.goto_line(line_num)
-            self.editor.setFocus()
 
     def toggle_project_tree(self, checked: bool) -> None:
         self.file_tree.setVisible(checked)
@@ -2237,98 +1938,9 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         if Path(path).is_file() and self._confirm_discard():
             self.open_file(path)
 
-    def _on_cursor_moved_for_sync(self) -> None:
-        if self._sync_guard:
-            return
-        if self.pdf_preview.isVisible() and self.current_file and self.current_file.suffix.lower() == ".tex":
-            if not self._src_to_pdf_timer.isActive():
-                self._src_to_pdf_timer.start(80)
-
-    def _auto_sync_source_to_pdf(self) -> None:
-        if self._sync_guard or not self.pdf_preview.isVisible():
-            return
-        target = self._resolve_tex_root()
-        if not target or target.suffix.lower() != ".tex" or not shutil.which("synctex"):
-            return
-        pdf_path = target.with_suffix(".pdf")
-        if not pdf_path.exists():
-            return
-        self._sync_guard = True
-        try:
-            self.tex_synctex_jump()
-        finally:
-            QTimer.singleShot(100, lambda: setattr(self, "_sync_guard", False))
-
     def set_pdf_dpi(self, dpi: int) -> None:
         self._pdf_dpi = dpi
         self.statusBar().showMessage(f"PDF Render Quality: {dpi} DPI", 2500)
-
-    def _auto_sync_pdf_to_source(self) -> None:
-        if self._sync_guard or not self.pdf_preview.isVisible():
-            return
-        target = self._resolve_tex_root()
-        if not target or target.suffix.lower() != ".tex" or not shutil.which("synctex"):
-            return
-        pdf_path = target.with_suffix(".pdf")
-        if not pdf_path.exists() or self.pdf_layout.count() <= 1:
-            return
-        vp_center_y = self.pdf_preview.verticalScrollBar().value() + self.pdf_preview.viewport().height() // 2
-        best_page = 1
-        for i in range(1, self.pdf_layout.count()):
-            w = self.pdf_layout.itemAt(i).widget()
-            if w and w.y() <= vp_center_y <= w.y() + w.height():
-                best_page = i
-                break
-            if w and w.y() <= vp_center_y:
-                best_page = i
-        lbl = self.pdf_layout.itemAt(best_page).widget()
-        if not isinstance(lbl, _PdfPageLabel):
-            return
-        x_pt = 0.5 * lbl.orig_w * 72.0 / self._pdf_dpi
-        y_pt = 0.5 * lbl.orig_h * 72.0 / self._pdf_dpi
-        res = subprocess.run(
-            ["synctex", "edit", "-o", f"{best_page}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}"],
-            capture_output=True,
-            text=True,
-        )
-        m_line = re.search(r"Line:(\d+)", res.stdout)
-        if m_line:
-            self._sync_guard = True
-            try:
-                self.editor.goto_line(int(m_line.group(1)))
-            finally:
-                QTimer.singleShot(100, lambda: setattr(self, "_sync_guard", False))
-
-    def tex_synctex_jump(self, line: int | None = None, col: int = 1) -> None:
-        target = self._resolve_tex_root()
-        if not target or target.suffix.lower() != ".tex":
-            return
-        pdf_path = target.with_suffix(".pdf")
-        if not pdf_path.exists() or not shutil.which("synctex"):
-            self.statusBar().showMessage("Compile with SyncTeX first", 2500)
-            return
-        if line is None:
-            line = self.editor.textCursor().blockNumber() + 1
-        res = subprocess.run(
-            ["synctex", "view", "-i", f"{line}:{col}:{self.current_file.resolve()}", "-o", str(pdf_path)],
-            capture_output=True,
-            text=True,
-        )
-        m = re.search(r"Page:(\d+)", res.stdout)
-        if m and self.pdf_layout.count() > 1:
-            page_idx = max(1, min(int(m.group(1)), self.pdf_layout.count() - 1))
-            w = self.pdf_layout.itemAt(page_idx).widget()
-            if w:
-                y_offset = 0
-                m_y = re.search(r"y:([\d.]+)", res.stdout)
-                if m_y and isinstance(w, _PdfPageLabel) and w.orig_h > 0:
-                    page_h_pt = w.orig_h * 72.0 / self._pdf_dpi
-                    y_ratio = max(0.0, min(1.0, float(m_y.group(1)) / page_h_pt))
-                    y_offset = int(y_ratio * w.height())
-                vbar = self.pdf_preview.verticalScrollBar()
-                target_y = w.y() + y_offset - self.pdf_preview.viewport().height() // 3
-                vbar.setValue(max(vbar.minimum(), min(vbar.maximum(), target_y)))
-                self.statusBar().showMessage(f"SyncTeX -> Page {page_idx}", 2000)
 
     def _ensure_source_pane_for_visual_jump(self, src_path: Path | None, line_num: int | None = None) -> None:
         """Ensure source editor pane is visible alongside the visual pane and open/focus src_path."""
@@ -2368,77 +1980,6 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         msg = f"Source -> Line {target_line}" if target_line else "Switched to source pane"
         self.statusBar().showMessage(msg, 2000)
 
-    def _on_pdf_double_clicked(self, page_num: int, xr: float, yr: float) -> None:
-        target = self._resolve_tex_root()
-        pdf_path = getattr(self, "_current_pdf_path", None) or (target.with_suffix(".pdf") if target else None)
-        if pdf_path is None or not pdf_path.exists():
-            return
-        if shutil.which("synctex"):
-            item = self.pdf_layout.itemAt(page_num)
-            lbl = item.widget() if item else None
-            if isinstance(lbl, _PdfPageLabel):
-                x_pt = xr * lbl.orig_w * 72.0 / self._pdf_dpi
-                y_pt = yr * lbl.orig_h * 72.0 / self._pdf_dpi
-                res = subprocess.run(
-                    ["synctex", "edit", "-o", f"{page_num}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}"],
-                    capture_output=True,
-                    text=True,
-                )
-                m_input = re.search(r"Input:(.+)", res.stdout)
-                m_line = re.search(r"Line:(\d+)", res.stdout)
-                if m_line:
-                    line_num = max(1, int(m_line.group(1)))
-                    input_path = Path(m_input.group(1).strip()) if m_input else target
-                    self._ensure_source_pane_for_visual_jump(input_path, line_num=line_num)
-                    self.statusBar().showMessage(f"SyncTeX -> Line {line_num}", 2000)
-                    return
-        fallback_tex = pdf_path.with_suffix(".tex")
-        if fallback_tex.exists():
-            self._ensure_source_pane_for_visual_jump(fallback_tex)
-            self.statusBar().showMessage(f"Opened {fallback_tex.name}", 2000)
-        else:
-            self.statusBar().showMessage("SyncTeX: no matching source line", 2000)
-
-    def tex_selection_to_table(self) -> None:
-        c = self.editor.textCursor()
-        raw = c.selectedText().replace("\u2029", "\n").strip()
-        if not raw:
-            self.statusBar().showMessage("Select table rows first", 2000)
-            return
-        rows = []
-        for line in raw.splitlines():
-            parts = [p.strip() for p in (line.split(",") if "," in line else line.split())]
-            if parts:
-                rows.append(parts)
-        if not rows:
-            return
-        cols = max(len(r) for r in rows)
-        col_spec = "c" * cols
-        body = "\n".join("        " + " & ".join(r) + r" \\" for r in rows)
-        latex = (
-            "\\begin{table}[htbp]\n    \\centering\n"
-            f"    \\begin{{tabular}}{{{col_spec}}}\n        \\hline\n"
-            f"{body}\n        \\hline\n    \\end{{tabular}}\n"
-            "    \\caption{}\n    \\label{tab:}\n\\end{table}\n"
-        )
-        c.insertText(latex)
-
-    def tex_spellcheck(self) -> None:
-        checker = shutil.which("hunspell") or shutil.which("aspell")
-        if not checker:
-            self.statusBar().showMessage("Install hunspell or aspell for spellcheck", 3000)
-            return
-        text = re.sub(r"%[^\n]*", "", self.editor.toPlainText())
-        text = re.sub(r"\$[^$]*\$", " ", text)
-        text = re.sub(r"\\[a-zA-Z@]+\*?(\[[^\]]*\])?(\{[^}]*\})?", " ", text)
-        args = [checker, "-l"] if "hunspell" in checker else [checker, "list"]
-        res = subprocess.run(args, input=text, capture_output=True, text=True)
-        words = sorted(set(w for w in res.stdout.splitlines() if w.strip()))
-        if not words:
-            self.statusBar().showMessage("Spellcheck: no typos found", 3000)
-        else:
-            self.statusBar().showMessage("Misspelled: " + ", ".join(words[:15]) + (" ..." if len(words) > 15 else ""), 6000)
-
     def toggle_zen_mode(self, checked: bool) -> None:
         self.menuBar().setVisible(not checked)
         self.statusBar().setVisible(not checked)
@@ -2455,270 +1996,6 @@ class MainWindow(QMainWindow, ChemToolsMixin):
         c = self.editor.textCursor()
         text = c.selectedText().replace("\u2029", "\n")
         c.insertText(f"{prefix}{text}{suffix}")
-
-    def _save_compile_snapshot(self) -> None:
-        if not self.current_file or not self.current_file.parent.exists():
-            return
-        import time as _time
-        hist_dir = self.current_file.parent / ".agemacs_history"
-        if hist_dir.is_file():
-            hist_dir = self.current_file.parent / ".agemacs_snapshots"
-        hist_dir.mkdir(exist_ok=True)
-        stamp = _time.strftime("%Y%m%d_%H%M%S")
-        snap = hist_dir / f"{self.current_file.name}.{stamp}.bak"
-        snap.write_text(self.editor.toPlainText(), encoding="utf-8")
-        snaps = sorted(hist_dir.glob(f"{self.current_file.name}.*.bak"))
-        for old in snaps[:-20]:
-            old.unlink(missing_ok=True)
-
-    def tex_check_refs_cites(self) -> None:
-        text = self.editor.toPlainText()
-        labels = set(re.findall(r"\\label\{([^}]+)\}", text))
-        refs = set(re.findall(r"\\ref\{([^}]+)\}", text))
-        missing_refs = sorted(refs - labels)
-
-        bib_keys: set[str] = set()
-        if self.current_file:
-            for bib in self.current_file.parent.glob("*.bib"):
-                bib_keys.update(re.findall(r"@\w+\{([^,\s]+)", bib.read_text(encoding="utf-8", errors="ignore")))
-        cites = {k.strip() for grp in re.findall(r"\\cite\{([^}]+)\}", text) for k in grp.split(",")}
-        missing_cites = sorted(cites - bib_keys) if bib_keys else []
-
-        if not missing_refs and not missing_cites:
-            self.statusBar().showMessage("All \\ref and \\cite keys are valid!", 3500)
-        else:
-            msg = []
-            if missing_refs:
-                msg.append("Missing \\ref: " + ", ".join(missing_refs))
-            if missing_cites:
-                msg.append("Missing \\cite: " + ", ".join(missing_cites))
-            self.statusBar().showMessage(" | ".join(msg), 6000)
-
-    def tex_preview_equation(self) -> None:
-        c = self.editor.textCursor()
-        snippet = c.selectedText().replace("\u2029", "\n").strip() or c.block().text().strip()
-        if not snippet:
-            return
-        fig_m = re.search(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", snippet)
-        if fig_m:
-            self.tex_preview_figures(only_path=fig_m.group(1).strip())
-            return
-        if "\n" not in snippet and not snippet.startswith("$") and "\\" in snippet and "\\begin{" not in snippet:
-            snippet = f"${snippet}$"
-        full_text = self.editor.toPlainText()
-        doc_idx = full_text.find("\\begin{document}")
-        if doc_idx != -1:
-            preamble = full_text[:doc_idx]
-            if "\\usepackage" in preamble and "preview" not in preamble:
-                preamble += "\n\\usepackage[active,tightpage]{preview}\n"
-        else:
-            preamble = (
-                "\\documentclass[12pt]{article}\n"
-                "\\usepackage{amsmath,amssymb,xcolor,colortbl}\n"
-                "\\usepackage[version=4]{mhchem}\n"
-                "\\usepackage[active,tightpage]{preview}\n"
-            )
-        env = os.environ.copy()
-        if self.current_file:
-            env["TEXINPUTS"] = f"{self.current_file.parent}{os.pathsep}{env.get('TEXINPUTS', '')}"
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tex_p = Path(tmpdir) / "eq.tex"
-            tex_p.write_text(
-                f"{preamble}\n\\begin{{document}}\n\\begin{{preview}}\n{snippet}\n\\end{{preview}}\n\\end{{document}}\n",
-                encoding="utf-8",
-            )
-            res = subprocess.run(["pdflatex", "-interaction=nonstopmode", "eq.tex"], cwd=tmpdir, env=env, capture_output=True)
-            if not (Path(tmpdir) / "eq.pdf").exists() and doc_idx != -1:
-                # Fallback without user preamble if it failed
-                tex_p.write_text(
-                    "\\documentclass[12pt]{article}\n\\usepackage{amsmath,amssymb,xcolor,colortbl}\n"
-                    "\\usepackage[version=4]{mhchem}\n\\usepackage[active,tightpage]{preview}\n"
-                    f"\\begin{{document}}\n\\begin{{preview}}\n{snippet}\n\\end{{preview}}\n\\end{{document}}\n",
-                    encoding="utf-8",
-                )
-                subprocess.run(["pdflatex", "-interaction=nonstopmode", "eq.tex"], cwd=tmpdir, env=env, capture_output=True)
-            if not (Path(tmpdir) / "eq.pdf").exists() or not shutil.which("pdftoppm"):
-                self.statusBar().showMessage("Could not render equation snippet", 3000)
-                return
-            subprocess.run(["pdftoppm", "-png", "-r", "220", "eq.pdf", "eq"], cwd=tmpdir, check=False)
-            imgs = sorted(Path(tmpdir).glob("eq*.png"))
-            if imgs:
-                dlg = QDialog(self)
-                dlg.setWindowTitle("Equation Preview")
-                lay = QVBoxLayout(dlg)
-                lbl = QLabel()
-                lbl.setPixmap(QPixmap(str(imgs[0])))
-                lay.addWidget(lbl)
-                dlg.exec()
-
-    def tex_view_all_equations(self) -> None:
-        text = self.editor.toPlainText()
-        pattern = re.compile(
-            r"(\\begin\{(?:equation|align)\*?\}.*?\\end\{(?:equation|align)\*?\}|\$\$[^$]+\$\$|\$[^$\n]+\$)",
-            re.DOTALL,
-        )
-        matches: list[tuple[int, str]] = []
-        for m in pattern.finditer(text):
-            line_num = text[: m.start()].count("\n") + 1
-            matches.append((line_num, m.group(1).strip()))
-        if not matches:
-            self.statusBar().showMessage("No equations found in document", 2500)
-            return
-
-        body = "\n".join(f"\\begin{{preview}}\n{eq}\n\\end{{preview}}" for _, eq in matches)
-        preamble_lines = [
-            ln for ln in text.splitlines()
-            if ln.strip().startswith(("\\usepackage", "\\newcommand", "\\renewcommand", "\\DeclareMathOperator"))
-            and "geometry" not in ln and "hyperref" not in ln
-        ]
-        extra_pre = "\n".join(preamble_lines)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tex_p = Path(tmpdir) / "all_eq.tex"
-            tex_p.write_text(
-                "\\documentclass[12pt]{article}\n"
-                "\\usepackage{amsmath,amssymb}\n\\usepackage[version=4]{mhchem}\n"
-                "\\usepackage[active,tightpage]{preview}\n"
-                f"{extra_pre}\n"
-                f"\\begin{{document}}\n{body}\n\\end{{document}}\n",
-                encoding="utf-8",
-            )
-            cmd = ["pdflatex", "-interaction=nonstopmode", "all_eq.tex"]
-            res = subprocess.run(cmd, cwd=tmpdir, capture_output=True)
-            if not (Path(tmpdir) / "all_eq.pdf").exists() and extra_pre:
-                tex_p.write_text(
-                    "\\documentclass[12pt]{article}\n"
-                    "\\usepackage{amsmath,amssymb}\n\\usepackage[version=4]{mhchem}\n"
-                    "\\usepackage[active,tightpage]{preview}\n"
-                    f"\\begin{{document}}\n{body}\n\\end{{document}}\n",
-                    encoding="utf-8",
-                )
-                subprocess.run(cmd, cwd=tmpdir, capture_output=True)
-            if not (Path(tmpdir) / "all_eq.pdf").exists() or not shutil.which("pdftoppm"):
-                self.statusBar().showMessage("Could not render equations", 3000)
-                return
-            subprocess.run(["pdftoppm", "-png", "-r", "180", "all_eq.pdf", "eq"], cwd=tmpdir, check=False)
-            imgs = sorted(Path(tmpdir).glob("eq*.png"))
-            if not imgs:
-                return
-            dlg = QDialog(self)
-            dlg.setWindowTitle(f"All Equations ({len(imgs)})")
-            dlg.resize(650, 500)
-            scroll = QScrollArea(dlg)
-            scroll.setWidgetResizable(True)
-            container = QWidget()
-            lay = QVBoxLayout(container)
-            for (line_num, _), img_p in zip(matches, imgs):
-                btn = QPushButton(f"Line {line_num} (click to jump)")
-                btn.setFlat(True)
-                btn.clicked.connect(lambda _c=False, ln=line_num, d=dlg: (self.editor.goto_line(ln), d.accept()))
-                lbl = QLabel()
-                lbl.setPixmap(QPixmap(str(img_p)))
-                lay.addWidget(btn)
-                lay.addWidget(lbl)
-            scroll.setWidget(container)
-            outer = QVBoxLayout(dlg)
-            outer.addWidget(scroll)
-            dlg.exec()
-
-    def tex_preview_figures(self, only_path: str | None = None) -> None:
-        text = self.editor.toPlainText()
-        base_dir = self.current_file.parent if self.current_file else Path.cwd()
-        matches: list[tuple[int, str]] = []
-        if only_path:
-            matches = [(self.editor.textCursor().blockNumber() + 1, only_path)]
-        else:
-            for m in re.finditer(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", text):
-                line_num = text[: m.start()].count("\n") + 1
-                matches.append((line_num, m.group(1).strip()))
-        if not matches:
-            self.statusBar().showMessage("No \\includegraphics found", 2500)
-            return
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"Figures ({len(matches)})")
-        dlg.resize(650, 520)
-        scroll = QScrollArea(dlg)
-        scroll.setWidgetResizable(True)
-        container = QWidget()
-        lay = QVBoxLayout(container)
-
-        search_dirs = [base_dir]
-        clean_text = re.sub(r"%[^\n]*", "", text)
-        gp = re.search(r"\\graphicspath\s*\{((?:[^{}]|\{[^}]*\})*)\}", clean_text, re.DOTALL)
-        if gp:
-            for d in re.findall(r"\{([^}]+)\}", gp.group(1)):
-                d_exp = os.path.expanduser(d.strip())
-                p_dir = Path(d_exp) if os.path.isabs(d_exp) else (base_dir / d_exp).resolve()
-                if p_dir not in search_dirs:
-                    search_dirs.append(p_dir)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            for idx, (line_num, raw_path) in enumerate(matches):
-                img_path = base_dir / raw_path
-                if not img_path.exists():
-                    found = None
-                    for sdir in search_dirs:
-                        for cand in (raw_path, *(raw_path + ext for ext in (".png", ".jpg", ".jpeg", ".pdf"))):
-                            p = sdir / cand
-                            if p.exists():
-                                found = p
-                                break
-                        if found:
-                            break
-                    if not found:
-                        stem = Path(raw_path).name
-                        for root in (base_dir, base_dir.parent):
-                            for cand_p in root.rglob(f"{stem}*"):
-                                if cand_p.is_file() and cand_p.suffix.lower() in (".png", ".jpg", ".jpeg", ".pdf", ""):
-                                    found = cand_p
-                                    break
-                            if found:
-                                break
-                    if found:
-                        img_path = found
-                btn = QPushButton(f"Line {line_num}: {raw_path} (click to jump)")
-                btn.setFlat(True)
-                btn.clicked.connect(lambda _c=False, ln=line_num, d=dlg: (self.editor.goto_line(ln), d.accept()))
-                lay.addWidget(btn)
-                lbl = QLabel()
-                if not img_path.exists():
-                    lbl.setText(f"  [Missing file: {img_path}]")
-                elif img_path.suffix.lower() == ".pdf" and shutil.which("pdftoppm"):
-                    out_p = Path(tmpdir) / f"fig_{idx}"
-                    subprocess.run(["pdftoppm", "-png", "-singlefile", "-r", "120", str(img_path), str(out_p)], check=False)
-                    png_p = out_p.with_suffix(".png")
-                    if png_p.exists():
-                        lbl.setPixmap(QPixmap(str(png_p)).scaledToWidth(560, Qt.TransformationMode.SmoothTransformation))
-                else:
-                    pm = QPixmap(str(img_path))
-                    if not pm.isNull():
-                        lbl.setPixmap(pm.scaledToWidth(min(560, pm.width()), Qt.TransformationMode.SmoothTransformation))
-                    else:
-                        lbl.setText(f"  [Cannot preview: {img_path.name}]")
-                lay.addWidget(lbl)
-
-        scroll.setWidget(container)
-        outer = QVBoxLayout(dlg)
-        outer.addWidget(scroll)
-        dlg.exec()
-
-    def tex_word_count(self) -> None:
-        text = re.sub(r"%[^\n]*", "", self.editor.toPlainText())
-        text = re.sub(r"\\[a-zA-Z@]+\*?(\[[^\]]*\])?(\{[^}]*\})?", " ", text)
-        words = re.findall(r"\b\w+\b", text)
-        self.statusBar().showMessage(f"TeX Word Count: {len(words)} words", 4000)
-
-    def tex_clean_aux(self) -> None:
-        if not self.current_file or not self.current_file.parent.exists():
-            return
-        exts = (".aux", ".log", ".out", ".toc", ".bbl", ".blg", ".fls", ".fdb_latexmk")
-        removed = 0
-        for ext in exts:
-            p = self.current_file.with_suffix(ext)
-            if p.exists():
-                p.unlink()
-                removed += 1
-        self.statusBar().showMessage(f"Cleaned {removed} aux file(s)", 2500)
 
     def _highlight_grammar_lines(self, items: list[tuple[int, str]]) -> None:
         from PyQt6.QtGui import QColor, QTextCharFormat

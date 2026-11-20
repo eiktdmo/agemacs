@@ -500,6 +500,117 @@ def run_tests() -> None:
         assert after_widths == before_widths
         win.close_other_panes()
 
+        # 24. Fuzzy Command Palette & PdfViewerPane extraction
+        from command_palette import CommandPaletteDialog, fuzzy_match
+        from pdf_pane import PdfViewerPane
+        assert isinstance(win.pdf_preview, PdfViewerPane)
+        ok, score_sub = fuzzy_match("comp", "TeX: Compile & View PDF")
+        assert ok and score_sub > 0
+        ok_no, _ = fuzzy_match("zzzz", "TeX: Compile & View PDF")
+        assert not ok_no
+        ran = []
+        dlg = CommandPaletteDialog([("Test Cmd", "Ctrl+T", "View", lambda: ran.append(1))], win)
+        dlg._refresh("tst")
+        assert dlg.list_widget.count() == 1
+        dlg._execute_item(dlg.list_widget.currentItem())
+        assert ran == [1]
+
+        # 25. Project-local \cite / \ref completion across subdirectories
+        sub = Path(tmpd) / "refs"
+        sub.mkdir()
+        (sub / "paper.bib").write_text("@article{einstein1905,\n  title={Relativity}\n}\n", encoding="utf-8")
+        (sub / "sec1.tex").write_text("\\section{Intro}\\label{eq:rel}\n", encoding="utf-8")
+        win.editor._tex_dir = tmpd
+        win.editor._is_tex = True
+        win.editor.setPlainText("\\citep{alpha, ein")
+        c = win.editor.textCursor()
+        c.movePosition(c.MoveOperation.End)
+        win.editor.setTextCursor(c)
+        ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_N, Qt.KeyboardModifier.NoModifier, "n")
+        win.editor._handle_tex_assist(ev)
+        assert "einstein1905" in win.editor._completer.model().stringList()
+        win.editor.setPlainText("\\eqref{eq:")
+        c = win.editor.textCursor()
+        c.movePosition(c.MoveOperation.End)
+        win.editor.setTextCursor(c)
+        win.editor._handle_tex_assist(ev)
+        assert "eq:rel" in win.editor._completer.model().stringList()
+
+        # 26. mtime cache for \cite/\ref, LivePreviewMixin, and lazy PDF page scaling
+        assert (str(sub / "paper.bib"), "bib") in win.editor._tex_index_cache
+        assert (str(sub / "sec1.tex"), "tex") in win.editor._tex_index_cache
+        win.editor.setPlainText("# Title\n\nHello **world**")
+        win.current_file = Path(tmpd) / "note.md"
+        win.toggle_markdown_preview(True)
+        assert "Title" in win.md_preview.toPlainText()
+        win.toggle_markdown_preview(False)
+        win.pdf_preview.pixmaps = [QPixmap(400, 600) for _ in range(10)]
+        win.pdf_preview.resize(400, 300)
+        win.pdf_preview.render_pages()
+        scaled_count = sum(
+            1 for i in range(1, win.pdf_preview.pdf_layout.count())
+            if getattr(win.pdf_preview.pdf_layout.itemAt(i).widget(), "_scaled_w", 0) > 0
+        )
+        assert 1 <= scaled_count < 10
+
+        # 27. TexToolsMixin, Symbol Jump (Ctrl+Shift+O), Async find_in_project, In-memory PDF backend
+        from tex_tools import TexToolsMixin
+        from command_palette import extract_document_symbols
+        from pdf_pane import _render_pdf_in_memory, has_pdf_backend
+        from PyQt6.QtGui import QImage
+        import types
+
+        assert isinstance(win, TexToolsMixin)
+        assert win.act_symbol_outline.shortcut().toString() == "Ctrl+Shift+O"
+
+        tex_syms = extract_document_symbols("\\section{Intro}\n\\begin{frame}{Slide 1}\n", ".tex")
+        assert tex_syms == [(1, "Intro", "section"), (2, "Slide 1", "frame")]
+        md_syms = extract_document_symbols("# Top\n## Sub\n", ".md")
+        assert md_syms == [(1, "Top", "H1"), (2, "Sub", "H2")]
+        py_syms = extract_document_symbols("class Foo:\n    def bar(self):\n        pass\n", ".py")
+        assert py_syms == [(1, "Foo", "class"), (2, "  bar", "def")]
+
+        win.current_file = Path(tmpd) / "demo.py"
+        win.editor.setPlainText("class Foo:\n    def bar(self):\n        pass\n")
+        sym_cmds = win._build_symbol_commands()
+        assert len(sym_cmds) == 2
+        sym_cmds[1][3]()  # jump to '  bar' on line 2
+        assert win.editor.textCursor().blockNumber() + 1 == 2
+
+        # Async find_in_project
+        win._start_project_search(Path(tmpd), "einstein1905")
+        assert win._project_search_worker is not None
+        win._project_search_worker.wait(3000)
+        app.processEvents()
+        assert win.tex_log_list.count() >= 1
+        assert "paper.bib" in win.tex_log_list.item(0).text()
+
+        # In-memory PDF backend (mocked PyMuPDF / fitz)
+        fake_pix = types.SimpleNamespace(width=4, height=4, stride=16, samples=bytes([255] * 64))
+        fake_page = types.SimpleNamespace(get_pixmap=lambda matrix=None, alpha=True: fake_pix)
+
+        class _FakeDoc:
+            def __iter__(self):
+                return iter([fake_page])
+            def close(self):
+                pass
+
+        fake_fitz = types.SimpleNamespace(
+            Matrix=lambda sx, sy: (sx, sy),
+            open=lambda path: _FakeDoc(),
+        )
+        orig_fitz = sys.modules.get("fitz")
+        sys.modules["fitz"] = fake_fitz
+        try:
+            assert has_pdf_backend() is True
+            imgs = _render_pdf_in_memory(Path(tmpd) / "dummy.pdf", 144)
+            assert isinstance(imgs, list) and len(imgs) == 1 and isinstance(imgs[0], QImage)
+        finally:
+            if orig_fitz is None:
+                sys.modules.pop("fitz", None)
+            else:
+                sys.modules["fitz"] = orig_fitz
+
     print("ALL SAFEGUARD TESTS PASSED")
 
 

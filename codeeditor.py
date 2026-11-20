@@ -768,38 +768,73 @@ class CodeEditor(QPlainTextEdit):
         c = self.textCursor()
         line = c.block().text()[: c.positionInBlock()]
         # LaTeX \cite{...} and \ref{...} smart autocomplete
+        import os as _os
         import re as _re
         from pathlib import Path as _Path
-        cite_m = _re.search(r"\\cite\{([^}]*)$", line)
+        _skip_dirs = {".git", ".venv", "venv", "__pycache__", "node_modules"}
+        cite_m = _re.search(
+            r"\\(?:cite[pt]?|parencite|textcite|autocite|footcite|fullcite)\*?(?:\[[^\]]*\])*\{([^}]*)$",
+            line,
+        )
         if cite_m and self._tex_dir:
+            if not hasattr(self, "_tex_index_cache"):
+                self._tex_index_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
             keys: list[str] = []
-            for bib in _Path(self._tex_dir).glob("*.bib"):
-                try:
-                    keys.extend(_re.findall(r"@\w+\{([^,\s]+)", bib.read_text(encoding="utf-8", errors="ignore")))
-                except OSError:
-                    pass
+            for root, dirs, files in _os.walk(self._tex_dir):
+                dirs[:] = [d for d in dirs if d not in _skip_dirs]
+                for fname in files:
+                    if fname.endswith(".bib"):
+                        p = _Path(root) / fname
+                        try:
+                            mtime = p.stat().st_mtime
+                            cache_k = (str(p), "bib")
+                            cached = self._tex_index_cache.get(cache_k)
+                            if cached and cached[0] == mtime:
+                                keys.extend(cached[1])
+                            else:
+                                found = _re.findall(r"@\w+\{([^,\s]+)", p.read_text(encoding="utf-8", errors="ignore"))
+                                self._tex_index_cache[cache_k] = (mtime, found)
+                                keys.extend(found)
+                        except OSError:
+                            pass
             if keys:
+                prefix = cite_m.group(1).split(",")[-1].lstrip()
                 self._completer.setModel(QStringListModel(sorted(set(keys))))
-                self._completer.setCompletionPrefix(cite_m.group(1))
+                self._completer.setCompletionPrefix(prefix)
                 cr = self.cursorRect()
-                cr.setWidth(220)
+                cr.setWidth(240)
                 self._completer.complete(cr)
                 return
 
-        ref_m = _re.search(r"\\ref\{([^}]*)$", line)
+        ref_m = _re.search(r"\\(?:[Cc]?ref|eqref|pageref|autoref|vref)\*?\{([^}]*)$", line)
         if ref_m:
-            all_src = self.toPlainText()
+            if not hasattr(self, "_tex_index_cache"):
+                self._tex_index_cache = {}
+            all_labels: set[str] = set(_re.findall(r"\\label\{([^}]+)\}", self.toPlainText()))
             if self._tex_dir:
-                for inc in _re.findall(r"\\(?:input|include)\{([^}]+)\}", all_src):
-                    inc_p = _Path(self._tex_dir) / (inc if inc.endswith(".tex") else f"{inc}.tex")
-                    if inc_p.exists():
-                        all_src += "\n" + inc_p.read_text(encoding="utf-8", errors="ignore")
-            labels = sorted(set(_re.findall(r"\\label\{([^}]+)\}", all_src)))
+                for root, dirs, files in _os.walk(self._tex_dir):
+                    dirs[:] = [d for d in dirs if d not in _skip_dirs]
+                    for fname in files:
+                        if fname.endswith(".tex"):
+                            p = _Path(root) / fname
+                            try:
+                                mtime = p.stat().st_mtime
+                                cache_k = (str(p), "tex")
+                                cached = self._tex_index_cache.get(cache_k)
+                                if cached and cached[0] == mtime:
+                                    all_labels.update(cached[1])
+                                else:
+                                    found = _re.findall(r"\\label\{([^}]+)\}", p.read_text(encoding="utf-8", errors="ignore"))
+                                    self._tex_index_cache[cache_k] = (mtime, found)
+                                    all_labels.update(found)
+                            except OSError:
+                                pass
+            labels = sorted(all_labels)
             if labels:
                 self._completer.setModel(QStringListModel(labels))
                 self._completer.setCompletionPrefix(ref_m.group(1))
                 cr = self.cursorRect()
-                cr.setWidth(220)
+                cr.setWidth(240)
                 self._completer.complete(cr)
                 return
 
