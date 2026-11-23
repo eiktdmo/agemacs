@@ -32,7 +32,6 @@ from PyQt6.QtWidgets import (
     QTabBar,
     QTabWidget,
     QTextEdit,
-    QToolBar,
     QTreeView,
     QVBoxLayout,
     QWidget,
@@ -168,7 +167,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.setCentralWidget(central)
 
         self._setup_menus()
-        self._setup_toolbar()
         self._setup_statusbar()
         self._connect_signals()
         self.set_theme("dark")
@@ -495,11 +493,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.act_proj_tree.triggered.connect(self.toggle_project_tree)
         view_menu.addAction(self.act_proj_tree)
 
-        self.act_toolbar = QAction("Show &Toolbar", self)
-        self.act_toolbar.setCheckable(True)
-        self.act_toolbar.setChecked(True)
-        self.act_toolbar.triggered.connect(self.toggle_toolbar)
-        view_menu.addAction(self.act_toolbar)
 
         self.act_zen = QAction("Toggle &Zen Mode", self)
         self.act_zen.setShortcut(QKeySequence("Ctrl+Shift+Z"))
@@ -892,174 +885,24 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.tex_log_list.setVisible(checked)
         self.act_tex_log.setChecked(checked)
 
-    def _setup_toolbar(self) -> None:
-        tb = QToolBar("Main Toolbar", self)
-        tb.setObjectName("MainToolbar")
-        tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.main_toolbar = tb
-        mb = self.menuBar()
-        if mb.isNativeMenuBar() and sys.platform == "darwin":
-            # macOS global menu bar cannot host widgets: keep a regular toolbar row.
-            self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
-        else:
-            # Single top row: menus on the left, quick-action buttons on the right.
-            tb.setStyleSheet("QToolBar { border: none; }")
-            mb.setCornerWidget(tb, Qt.Corner.TopRightCorner)
-            self._tb_in_menubar = True
-
-        items = [
-            ("New", self.act_new),
-            ("Open", self.act_open),
-            ("Save", self.act_save),
-            None,
-            ("Share", self.act_collab_share),
-            ("Join", self.act_collab_join),
-            None,
-            ("Undo", self.act_undo),
-            ("Redo", self.act_redo),
-            ("Find", self.act_find),
-            ("Symbols", self.act_symbol_outline),
-            None,
-            ("Files", self.act_proj_tree),
-            ("Outline", self.act_tex_outline),
-            ("Preview", self.act_md_preview),
-            None,
-            ("Compile", self.act_tex_compile),
-            ("PDF", self.act_toggle_pdf),
-            ("Equation", self.act_eq_prev),
-            None,
-            ("Terminal", self.act_term),
-            ("Palette", self.act_cmd_palette),
-        ]
-        self._tb_actions: dict[str, QAction] = {}
-        for entry in items:
-            if entry is None:
-                tb.addSeparator()
-            else:
-                text, act = entry
-                btn_act = tb.addAction(text)
-                btn_act.setToolTip(f"{act.text().replace('&', '')} ({act.shortcut().toString()})" if act.shortcut().toString() else act.text().replace("&", ""))
-                btn_act.setCheckable(act.isCheckable())
-                if act.isCheckable():
-                    btn_act.setChecked(act.isChecked())
-                    act.toggled.connect(btn_act.setChecked)
-                btn_act.triggered.connect(act.trigger)
-                self._tb_actions[text] = btn_act
-
-        if getattr(self, "_tb_in_menubar", False):
-            self._setup_toolbar_overflow(tb)
-
-    def _setup_toolbar_overflow(self, tb: QToolBar) -> None:
-        """Buttons that do not fit beside the menus go into a "»" dropdown."""
-        from PyQt6.QtCore import QObject
-        from PyQt6.QtWidgets import QMenu, QToolButton
-
-        self._tb_hidden: list[QAction] = []
-        menu = QMenu(self)
-        btn = QToolButton(tb)
-        btn.setText("»")
-        btn.setToolTip("More actions")
-        btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        btn.setMenu(menu)
-        self._tb_overflow_act = tb.addWidget(btn)
-        self._tb_overflow_act.setVisible(False)
-
-        def fill_menu() -> None:
-            menu.clear()
-            for a in self._tb_hidden:
-                if a.isSeparator():
-                    if menu.actions() and not menu.actions()[-1].isSeparator():
-                        menu.addSeparator()
-                    continue
-                proxy = menu.addAction(a.text())
-                proxy.setEnabled(a.isEnabled())
-                proxy.setCheckable(a.isCheckable())
-                proxy.setChecked(a.isChecked())
-                proxy.setToolTip(a.toolTip())
-                proxy.triggered.connect(a.trigger)
-
-        menu.aboutToShow.connect(fill_menu)
-
-        class _Fit(QObject):
-            def eventFilter(_self, obj, ev) -> bool:  # noqa: N805
-                if ev.type() == QEvent.Type.Resize:
-                    QTimer.singleShot(0, self._fit_toolbar_in_menubar)
-                return False
-
-        self._tb_fit_filter = _Fit(self)
-        self.menuBar().installEventFilter(self._tb_fit_filter)
-
-    def _fit_toolbar_in_menubar(self) -> None:
-        tb = getattr(self, "main_toolbar", None)
-        if tb is None or not getattr(self, "_tb_in_menubar", False):
-            return
-        mb = self.menuBar()
-        fm = mb.fontMetrics()
-        menus_w = sum(fm.horizontalAdvance(a.text().replace("&", "")) + 22 for a in mb.actions() if a.isVisible())
-        avail = mb.width() - menus_w - 12
-        acts = [a for a in tb.actions() if a is not self._tb_overflow_act]
-        for a in acts:
-            a.setVisible(True)
-        widths = []
-        for a in acts:
-            w = tb.widgetForAction(a)
-            widths.append(9 if a.isSeparator() else (w.sizeHint().width() if w else 60) + 4)
-        more_w = 32
-        self._tb_hidden = []
-        if sum(widths) + 16 > avail:
-            used, cut = 16 + more_w, len(acts)
-            for i, w in enumerate(widths):
-                if used + w > avail:
-                    cut = i
-                    break
-                used += w
-            while cut > 0 and acts[cut - 1].isSeparator():
-                cut -= 1
-            self._tb_hidden = acts[cut:]
-            for a in self._tb_hidden:
-                a.setVisible(False)
-        self._tb_overflow_act.setVisible(bool(self._tb_hidden))
-        tb.adjustSize()
-        mb.setCornerWidget(tb, Qt.Corner.TopRightCorner)  # relayout the menu bar
-        tb.show() if self.act_toolbar.isChecked() and mb.isVisible() else None
-
     def _sync_toolbar_context(self) -> None:
-        tb_map = getattr(self, "_tb_actions", {})
-        if not tb_map:
+        """Adapt the TeX menu's run/compile items to the current file type."""
+        comp_act = getattr(self, "act_tex_compile", None)
+        if comp_act is None:
             return
         ext = self.current_file.suffix.lower() if self.current_file else ""
-        comp_act = tb_map.get("Compile")
-        pdf_act = tb_map.get("PDF")
-        eq_act = tb_map.get("Equation")
         if ext == ".py":
-            if comp_act:
-                comp_act.setText("Run")
-            if pdf_act:
-                pdf_act.setEnabled(False)
-            if eq_act:
-                eq_act.setEnabled(False)
+            comp_act.setText("&Run Script")
+            other_enabled = False
         elif ext in (".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".json", ".xyz"):
-            if comp_act:
-                comp_act.setText("Preview")
-            if pdf_act:
-                pdf_act.setEnabled(False)
-            if eq_act:
-                eq_act.setEnabled(False)
+            comp_act.setText("&Preview")
+            other_enabled = False
         else:
-            if comp_act:
-                comp_act.setText("Compile")
-            if pdf_act:
-                pdf_act.setEnabled(True)
-            if eq_act:
-                eq_act.setEnabled(True)
-
-    def toggle_toolbar(self, checked: bool) -> None:
-        if hasattr(self, "main_toolbar"):
-            self.main_toolbar.setVisible(checked)
-        if hasattr(self, "act_toolbar") and self.act_toolbar.isChecked() != checked:
-            self.act_toolbar.setChecked(checked)
-
+            comp_act.setText("&Compile && View PDF")
+            other_enabled = True
+        for act in (getattr(self, "act_toggle_pdf", None), getattr(self, "act_eq_prev", None)):
+            if act is not None:
+                act.setEnabled(other_enabled)
     def _setup_statusbar(self) -> None:
         sb = self.statusBar()
         self.pos_label = QLabel("Ln 1, Col 1")
@@ -1625,16 +1468,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             if app is not None:
                 app.setStyleSheet("")
             self.setStyleSheet("")
-            if hasattr(self, "main_toolbar"):
-                self.main_toolbar.setStyleSheet(
-                    "QToolBar { background-color: #f6f8fa; color: #1f2328; border: none; spacing: 4px; padding: 2px 6px; }"
-                    "QToolBar::separator { background-color: #d0d7de; width: 1px; margin: 4px 4px; }"
-                    "QToolButton { background-color: transparent; color: #1f2328; padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
-                    "QToolButton:hover { background-color: #eaeef2; }"
-                    "QToolButton:pressed { background-color: #dde3e9; }"
-                    "QToolButton:checked { background-color: #1f6feb; color: #ffffff; }"
-                    "QToolButton:disabled { color: #8c959f; }"
-                )
             self.emacs_hint_bar.setStyleSheet(
                 "background-color: #eef2ff; color: #1e293b; border-top: 1px solid #cbd5e1; font-size: 11px;"
             )
@@ -1659,16 +1492,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             if app is not None:
                 app.setStyleSheet(hc_qss)
             self.setStyleSheet(hc_qss)
-            if hasattr(self, "main_toolbar"):
-                self.main_toolbar.setStyleSheet(
-                    "QToolBar { background-color: #000000; color: #ffffff; border: none; spacing: 4px; padding: 2px 6px; }"
-                    "QToolBar::separator { background-color: #00e5ff; width: 1px; margin: 4px 4px; }"
-                    "QToolButton { background-color: transparent; color: #ffffff; padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
-                    "QToolButton:hover { background-color: #005f87; color: #ffffff; }"
-                    "QToolButton:pressed { background-color: #0077a8; }"
-                    "QToolButton:checked { background-color: #005f87; color: #ffffff; border: 1px solid #00e5ff; }"
-                    "QToolButton:disabled { color: #7f7f7f; }"
-                )
             self.emacs_hint_bar.setStyleSheet(
                 "background-color: #0a0a0a; color: #00e5ff; border-top: 1px solid #00e5ff; font-size: 11px; font-weight: bold;"
             )
@@ -1696,16 +1519,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             if app is not None:
                 app.setStyleSheet(dark_qss)
             self.setStyleSheet(dark_qss)
-            if hasattr(self, "main_toolbar"):
-                self.main_toolbar.setStyleSheet(
-                    "QToolBar { background-color: #181825; color: #cdd6f4; border: none; spacing: 4px; padding: 2px 6px; }"
-                    "QToolBar::separator { background-color: #45475a; width: 1px; margin: 4px 4px; }"
-                    "QToolButton { background-color: transparent; color: #cdd6f4; padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
-                    "QToolButton:hover { background-color: #313244; color: #ffffff; }"
-                    "QToolButton:pressed { background-color: #45475a; }"
-                    "QToolButton:checked { background-color: #1f6feb; color: #ffffff; }"
-                    "QToolButton:disabled { color: #6c7086; }"
-                )
             self.emacs_hint_bar.setStyleSheet(
                 "background-color: #11111b; color: #a6e3a1; border-top: 1px solid #313244; font-size: 11px;"
             )
@@ -2067,8 +1880,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def toggle_zen_mode(self, checked: bool) -> None:
         self.menuBar().setVisible(not checked)
         self.statusBar().setVisible(not checked)
-        if hasattr(self, "main_toolbar"):
-            self.main_toolbar.setVisible(False if checked else self.act_toolbar.isChecked())
         if checked:
             self.file_tree.hide()
             self.outline_list.hide()

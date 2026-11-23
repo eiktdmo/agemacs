@@ -611,21 +611,19 @@ def run_tests() -> None:
             else:
                 sys.modules["fitz"] = orig_fitz
 
-        # 28. Usability & layout: main toolbar, pinned PDF toolbar, EditorPane buttons, Wrap Selection submenu, modeline visibility
+        # 28. Usability & layout: single menu row, pinned PDF toolbar, EditorPane buttons, Wrap Selection submenu, modeline visibility
         from editor_widgets import EditorPane, FindBar, Minibuffer
         assert isinstance(win.find_bar, FindBar)
         assert isinstance(win.minibuffer, Minibuffer)
-        assert hasattr(win, "main_toolbar") and win.main_toolbar.isHidden() is False
-        win.toggle_toolbar(False)
-        assert win.main_toolbar.isHidden() is True
-        win.toggle_toolbar(True)
-        assert win.main_toolbar.isHidden() is False
+        # Single top row: the menu bar is the only toolbar-like row
+        from PyQt6.QtWidgets import QToolBar
+        assert not [t for t in win.findChildren(QToolBar) if t.parent() is win]
 
-        # Zen mode hides and restores toolbar
+        # Zen mode hides and restores the menu bar
         win.toggle_zen_mode(True)
-        assert win.main_toolbar.isHidden() is True
+        assert win.menuBar().isHidden() is True
         win.toggle_zen_mode(False)
-        assert win.main_toolbar.isHidden() is False
+        assert win.menuBar().isHidden() is False
 
         # Pinned PDF toolbar stays at top and updates zoom_label
         win.pdf_preview.zoom(1.18)
@@ -668,19 +666,19 @@ def run_tests() -> None:
 
         win.current_file = Path(tmpd) / "script.py"
         win._update_title()
-        assert win._tb_actions["Compile"].text() == "Run"
-        assert win._tb_actions["PDF"].isEnabled() is False
-        assert win._tb_actions["Equation"].isEnabled() is False
+        assert win.act_tex_compile.text().replace("&", "") == "Run Script"
+        assert win.act_toggle_pdf.isEnabled() is False
+        assert win.act_eq_prev.isEnabled() is False
 
         win.current_file = Path(tmpd) / "readme.md"
         win._update_title()
-        assert win._tb_actions["Compile"].text() == "Preview"
+        assert win.act_tex_compile.text().replace("&", "") == "Preview"
 
         win.current_file = Path(tmpd) / "paper.tex"
         win._update_title()
-        assert win._tb_actions["Compile"].text() == "Compile"
-        assert win._tb_actions["PDF"].isEnabled() is True
-        assert win._tb_actions["Equation"].isEnabled() is True
+        assert win.act_tex_compile.text().startswith("&Compile")
+        assert win.act_toggle_pdf.isEnabled() is True
+        assert win.act_eq_prev.isEnabled() is True
 
         assert win.pdf_preview.page_label.text() == "Page 1 / 10"
 

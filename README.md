@@ -124,11 +124,11 @@ python3 test_agemacs.py    # Run all 13 offscreen automated safeguard test suite
    ```
    Copy the printed URL (e.g., `https://agemacs-collab.<your-subdomain>.workers.dev`).
 2. **Save in `agemacs`** *(one time)*: **Tools → Set Cloud Relay URL (wss://)...** → paste the URL.
-3. **Host**: Open your `.tex` file (save with a unique filename first if creating a second document) and click **`Share`** in the toolbar. Your invite URL (e.g., `wss://.../paper.tex`) is copied to your clipboard.
-4. **Collaborator (Windows / macOS / Linux / WSL)**: Copy the invite URL, click **`Join`** in the toolbar, and press **Enter**.
+3. **Host**: Open your `.tex` file (save with a unique filename first if creating a second document) and click **Tools → 1-Click Share Document**. Your invite URL (e.g., `wss://.../paper.tex`) is copied to your clipboard.
+4. **Collaborator (Windows / macOS / Linux / WSL)**: Copy the invite URL, click **Tools → 1-Click Join Session...**, and press **Enter**.
 5. **Asynchronous workflow**:
    - Collaborators can edit anytime even when the host is offline; Cloudflare Durable Objects persist the latest text 24/7.
-   - When you return later, open the file and click **Tools → Quick Connect Collab** (or **`Share`** on that file) to pull the latest cloud edits. If you have unsaved local edits, `agemacs` opens the cloud version side-by-side in a right pane so nothing is overwritten.
+   - When you return later, open the file and click **Tools → Quick Connect Collab** (or **Tools → 1-Click Share Document** on that file) to pull the latest cloud edits. If you have unsaved local edits, `agemacs` opens the cloud version side-by-side in a right pane so nothing is overwritten.
 
 ### B. Local Wi-Fi / Tailscale Mode (No Cloud Account Needed)
 - **Tools → Collab Setup (Tailscale)...**: Automatically checks/installs Tailscale and opens login.
@@ -161,7 +161,7 @@ my-paper/
   % !TEX root = ../main.tex
   ```
   Pressing `Ctrl+Enter` (or **Compile**) inside `sections/intro.tex` automatically compiles `main.tex`.
-- **Browse files & figures**: Click **`Files`** in the toolbar to toggle the project directory tree.
+- **Browse files & figures**: Use **View → Toggle Project File Tree** to toggle the project directory tree.
 - **Sharing figures & folders with collaborators**:
   - `Share` / `Join` syncs the active `.tex` document text. To share `figures/`, `.bib`, and folder structure across computers, keep the project folder in **GitHub** (Section 7) or a shared **Google Drive / Dropbox / OneDrive** folder, and use **`Share` / `Join`** for live `.tex` editing.
 
