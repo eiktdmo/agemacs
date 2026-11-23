@@ -9,11 +9,11 @@ THEMES = {
     "light": {
         "bg": "#ffffff",
         "fg": "#1e1e1e",
-        "gutter_bg": "#f0f0f0",
-        "gutter_fg": "#888888",
-        "gutter_active": "#222222",
-        "line_hl": "#f5f7ff",
-        "sel_bg": "#cce0ff",
+        "gutter_bg": "#f6f8fa",
+        "gutter_fg": "#8c959f",
+        "gutter_active": "#1f2328",
+        "line_hl": "#f3f6fb",
+        "sel_bg": "#cfe3ff",
     },
     "dark": {
         "bg": "#1e1e2e",

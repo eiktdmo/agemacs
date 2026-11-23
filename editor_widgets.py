@@ -23,6 +23,38 @@ from PyQt6.QtWidgets import (
 from codeeditor import CodeEditor
 
 
+
+_CHROME_THEMES = {
+    "dark": {"hdr_active": "#2e3440", "hdr": "#242933", "accent": "#5e81ac", "border": "#3b4252",
+             "title_active": "#eceff4", "title": "#8892a0", "tab_sel": "#3b4252", "muted": "#9aa5b1"},
+    "light": {"hdr_active": "#ffffff", "hdr": "#f6f8fa", "accent": "#0969da", "border": "#d0d7de",
+              "title_active": "#1f2328", "title": "#57606a", "tab_sel": "#ddf4ff", "muted": "#57606a"},
+}
+CHROME = dict(_CHROME_THEMES["dark"])
+
+
+def set_chrome_theme(light: bool) -> None:
+    CHROME.clear()
+    CHROME.update(_CHROME_THEMES["light" if light else "dark"])
+
+
+def _tab_qss() -> str:
+    c = CHROME
+    return (
+        "QTabBar::tab { padding: 2px 8px; margin: 1px 2px; border-radius: 3px; font-size: 11px; }"
+        f"QTabBar::tab:selected {{ background: {c['tab_sel']}; color: {c['title_active']}; font-weight: bold; }}"
+        f"QTabBar::tab:!selected {{ background: transparent; color: {c['muted']}; }}"
+    )
+
+
+def _btn_qss() -> str:
+    c = CHROME
+    return (
+        f"QPushButton {{ background: transparent; color: {c['muted']}; border: none; "
+        "padding: 1px 5px; font-size: 11px; border-radius: 3px; }"
+        f"QPushButton:hover {{ background: {c['tab_sel']}; color: {c['title_active']}; }}"
+    )
+
 class _MinibufferLineEdit(QLineEdit):
     """QLineEdit that intercepts Tab before Qt focus navigation."""
 
@@ -281,19 +313,11 @@ class EditorPane(QWidget):
         self.tab_bar.setExpanding(False)
         self.tab_bar.setDrawBase(False)
         self.tab_bar.setElideMode(Qt.TextElideMode.ElideRight)
-        self.tab_bar.setStyleSheet(
-            "QTabBar::tab { padding: 2px 8px; margin: 1px 2px; border-radius: 3px; font-size: 11px; }"
-            "QTabBar::tab:selected { background: #3b4252; color: #eceff4; font-weight: bold; }"
-            "QTabBar::tab:!selected { background: transparent; color: #9aa5b1; }"
-        )
+        self.tab_bar.setStyleSheet(_tab_qss())
         self.tab_bar.hide()
         hlay.addWidget(self.tab_bar, 1)
 
-        btn_style = (
-            "QPushButton { background: transparent; color: #9aa5b1; border: none; "
-            "padding: 1px 5px; font-size: 11px; border-radius: 3px; }"
-            "QPushButton:hover { background: #3b4252; color: #eceff4; }"
-        )
+        btn_style = _btn_qss()
         self.btn_split_h = QPushButton("⬌")
         self.btn_split_h.setToolTip("Split Side-by-Side (C-x 3)")
         self.btn_split_h.setFixedSize(20, 20)
@@ -377,9 +401,16 @@ class EditorPane(QWidget):
             if fp:
                 self.tab_bar.setTabToolTip(i, str(fp))
         self.tab_bar.setVisible(self.tab_bar.count() > 1)
+        c = CHROME
         if is_active:
-            self.header.setStyleSheet("background: #2e3440; border-bottom: 1px solid #5e81ac;")
-            self.title_label.setStyleSheet("color: #eceff4; font-weight: bold; font-size: 11px;")
+            self.header.setStyleSheet(f"background: {c['hdr_active']}; border-bottom: 1px solid {c['accent']};")
+            self.title_label.setStyleSheet(f"color: {c['title_active']}; font-weight: bold; font-size: 11px;")
         else:
-            self.header.setStyleSheet("background: #242933; border-bottom: 1px solid #3b4252;")
-            self.title_label.setStyleSheet("color: #8892a0; font-weight: normal; font-size: 11px;")
+            self.header.setStyleSheet(f"background: {c['hdr']}; border-bottom: 1px solid {c['border']};")
+            self.title_label.setStyleSheet(f"color: {c['title']}; font-weight: normal; font-size: 11px;")
+
+    def apply_chrome(self) -> None:
+        """Re-apply tab/button colours after set_chrome_theme()."""
+        self.tab_bar.setStyleSheet(_tab_qss())
+        for b in (self.btn_split_h, self.btn_split_v, self.btn_close_pane):
+            b.setStyleSheet(_btn_qss())

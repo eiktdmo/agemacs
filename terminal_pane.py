@@ -49,6 +49,26 @@ _PYTE_COLORS.update({"bright" + name: _ANSI16[8 + i] for i, name in enumerate(_P
 _PYTE_COLORS["yellow"] = _ANSI16[3]
 _PYTE_COLORS["brightyellow"] = _ANSI16[11]
 
+_PALETTES = {
+    "dark": ("#c9d1d9", "#0d1117", list(_ANSI16)),
+    # GitHub-light-like palette: readable on white, no neon
+    "light": ("#1f2328", "#ffffff", [
+        "#24292f", "#cf222e", "#116329", "#7d4e00", "#0550ae", "#8250df", "#1b7c83", "#6e7781",
+        "#57606a", "#a40e26", "#1a7f37", "#633c01", "#0969da", "#a475f9", "#3192aa", "#8c959f",
+    ]),
+}
+
+
+def set_terminal_theme(light: bool) -> None:
+    """Switch the palette used by every terminal (call TerminalPane.apply_theme afterwards)."""
+    global DEFAULT_FG, DEFAULT_BG
+    DEFAULT_FG, DEFAULT_BG, colors = _PALETTES["light" if light else "dark"]
+    _ANSI16[:] = colors
+    for i, name in enumerate(_PYTE_NAMES):
+        _PYTE_COLORS[name] = colors[i]
+        _PYTE_COLORS["bright" + name] = colors[8 + i]
+    _PYTE_COLORS["yellow"], _PYTE_COLORS["brightyellow"] = colors[3], colors[11]
+
 # Private DEC modes as pyte stores them (mode << 5)
 _DECCKM = 1 << 5          # application cursor keys
 _DECTCEM = 25 << 5        # cursor visible
@@ -213,6 +233,9 @@ class _PtyConsole(QPlainTextEdit):
             font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
             font.setPointSize(10)
         self.setFont(font)
+        self.apply_colors()
+
+    def apply_colors(self) -> None:
         self.setStyleSheet(f"background-color: {DEFAULT_BG}; color: {DEFAULT_FG}; border: none; padding: 6px;")
 
     def wheelEvent(self, event) -> None:
@@ -640,6 +663,13 @@ class TerminalPane(QWidget):
     def _scroll_to_bottom(self) -> None:
         sb = self.console.verticalScrollBar()
         sb.setValue(sb.maximum())
+
+    def apply_theme(self) -> None:
+        """Re-colour after set_terminal_theme()."""
+        self.console.apply_colors()
+        if getattr(self, "_screen", None) is not None:
+            self._screen.dirty.update(range(self._rows))
+            self._render()
 
     def _render(self) -> None:
         scr = self._screen

@@ -1,18 +1,62 @@
 #!/usr/bin/env python3
-"""Lightweight pure-Python asyncio relay server for AgyEditor real-time collaboration."""
+"""Lightweight pure-Python asyncio relay server for agemacs real-time collaboration (LAN mode).
 
+Speaks the same newline-delimited JSON protocol as relay/worker.js (protocol 2):
+join/delta/update/cursor (compatible with older clients) plus hello, presence,
+focus and project file sync (file_put/file_list/file_get). State is in memory.
+"""
 import argparse
 import asyncio
 import json
+import time
+
+PROTO = 2
+MAX_FILE_BYTES = 50 * 1024 * 1024
+
+
+def _safe_path(p) -> str | None:
+    if not isinstance(p, str) or not p or len(p) > 400:
+        return None
+    if p.startswith("/") or "\\" in p or "\0" in p:
+        return None
+    if any(part in ("", ".", "..") for part in p.split("/")):
+        return None
+    return p
+
+
+class Room:
+    def __init__(self) -> None:
+        self.sessions: dict[asyncio.StreamWriter, dict] = {}
+        self.text: str | None = None
+        self.text_ts = 0
+        self.files: dict[str, dict] = {}      # path -> {sha,size,n,by,ts}
+        self.chunks: dict[str, str] = {}      # f"{sha}:{i}" -> base64 data
+        self.uploads: dict[str, int] = {}
 
 
 class CollabServer:
-    def __init__(self):
-        self.rooms: dict[str, set[asyncio.StreamWriter]] = {}
-        self.room_text: dict[str, str] = {}
+    def __init__(self) -> None:
+        self.rooms: dict[str, Room] = {}
+
+    @staticmethod
+    async def _send(writer: asyncio.StreamWriter, obj: dict) -> None:
+        try:
+            writer.write((json.dumps(obj) + "\n").encode("utf-8"))
+            await writer.drain()
+        except (ConnectionError, RuntimeError):
+            pass
+
+    async def _broadcast(self, room: Room, sender, obj: dict) -> None:
+        for peer in list(room.sessions):
+            if peer is not sender:
+                await self._send(peer, obj)
+
+    async def _presence(self, room: Room) -> None:
+        users = [dict(info) for info in room.sessions.values() if info.get("name")]
+        await self._broadcast(room, None, {"type": "presence", "users": users})
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        room = "default"
+        room: Room | None = None
         try:
             while not reader.at_eof():
                 raw = await reader.readline()
@@ -20,61 +64,97 @@ class CollabServer:
                     break
                 try:
                     msg = json.loads(raw.decode("utf-8"))
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
-
                 mtype = msg.get("type")
                 if mtype == "join":
-                    room = msg.get("room", "default")
-                    self.rooms.setdefault(room, set()).add(writer)
-                    if room in self.room_text:
-                        snap = json.dumps({"type": "sync", "text": self.room_text[room]}) + "\n"
-                        writer.write(snap.encode("utf-8"))
-                        await writer.drain()
-                    elif "text" in msg:
-                        self.room_text[room] = msg["text"]
-                elif mtype == "delta":
-                    cur = self.room_text.get(room, "")
+                    name = str(msg.get("room", "default"))[:512] or "default"
+                    room = self.rooms.setdefault(name, Room())
+                    room.sessions[writer] = {
+                        "cid": str(msg.get("cid", "")),
+                        "name": str(msg.get("sender", "user"))[:64],
+                        "path": str(msg.get("path") or msg.get("room") or ""),
+                        "line": 1,
+                        "col": 1,
+                    }
+                    await self._send(writer, {"type": "hello", "proto": PROTO, "features": ["presence", "files", "focus"]})
+                    if room.text is not None:
+                        await self._send(writer, {"type": "sync", "text": room.text, "ts": room.text_ts})
+                    elif isinstance(msg.get("text"), str) and msg["text"]:
+                        room.text, room.text_ts = msg["text"], int(time.time() * 1000)
+                    await self._presence(room)
+                    continue
+                if room is None:
+                    continue
+                info = room.sessions.get(writer, {})
+                if mtype == "delta":
+                    cur = room.text or ""
                     pos = max(0, min(int(msg.get("pos", 0)), len(cur)))
                     rem = max(0, int(msg.get("removed", 0)))
-                    add = msg.get("added", "")
-                    self.room_text[room] = cur[:pos] + add + cur[pos + rem :]
-                    payload = (json.dumps(msg) + "\n").encode("utf-8")
-                    for peer in list(self.rooms.get(room, ())):
-                        if peer is not writer:
-                            peer.write(payload)
-                            await peer.drain()
+                    room.text = cur[:pos] + str(msg.get("added", "")) + cur[pos + rem:]
+                    room.text_ts = int(time.time() * 1000)
+                    info["line"], info["col"] = int(msg.get("line", 1)), int(msg.get("col", 1))
+                    await self._broadcast(room, writer, msg)
                 elif mtype == "update":
-                    self.room_text[room] = msg.get("text", "")
-                    payload = (json.dumps(msg) + "\n").encode("utf-8")
-                    for peer in list(self.rooms.get(room, ())):
-                        if peer is not writer:
-                            peer.write(payload)
-                            await peer.drain()
+                    room.text, room.text_ts = str(msg.get("text", "")), int(time.time() * 1000)
+                    await self._broadcast(room, writer, msg)
                 elif mtype == "cursor":
-                    payload = (json.dumps(msg) + "\n").encode("utf-8")
-                    for peer in list(self.rooms.get(room, ())):
-                        if peer is not writer:
-                            peer.write(payload)
-                            await peer.drain()
-        except (ConnectionResetError, asyncio.CancelledError):
+                    info["line"], info["col"] = int(msg.get("line", 1)), int(msg.get("col", 1))
+                    await self._broadcast(room, writer, msg)
+                elif mtype == "focus":
+                    info["path"] = str(msg.get("path", ""))
+                    info["line"], info["col"] = int(msg.get("line", 1)), int(msg.get("col", 1))
+                    await self._presence(room)
+                elif mtype == "file_list":
+                    await self._send(writer, {"type": "file_list", "files": room.files})
+                elif mtype == "file_put":
+                    path = _safe_path(msg.get("path"))
+                    n, i = int(msg.get("n", 0)), int(msg.get("i", 0))
+                    size, sha = int(msg.get("size", 0)), str(msg.get("sha", ""))
+                    if not path or not sha or n < 1 or not 0 <= i < n or size > MAX_FILE_BYTES:
+                        continue
+                    room.chunks[f"{sha}:{i}"] = str(msg.get("data", ""))
+                    key = f"{path}\n{sha}"
+                    room.uploads[key] = room.uploads.get(key, 0) + 1
+                    if room.uploads[key] < n:
+                        continue
+                    del room.uploads[key]
+                    old = room.files.get(path)
+                    room.files[path] = {"sha": sha, "size": size, "n": n, "by": info.get("name", ""), "ts": int(time.time() * 1000)}
+                    if old and old["sha"] != sha and not any(m["sha"] == old["sha"] for m in room.files.values()):
+                        for k in range(old.get("n", 0)):
+                            room.chunks.pop(f"{old['sha']}:{k}", None)
+                    await self._send(writer, {"type": "file_saved", "path": path, "sha": sha})
+                    await self._broadcast(room, writer, {"type": "file_changed", "path": path, "sha": sha, "size": size, "by": info.get("name", "")})
+                elif mtype == "file_get":
+                    path = _safe_path(msg.get("path"))
+                    meta = room.files.get(path or "")
+                    if not meta:
+                        await self._send(writer, {"type": "file_missing", "path": path})
+                        continue
+                    for i in range(meta["n"]):
+                        await self._send(writer, {
+                            "type": "file_data", "path": path, "sha": meta["sha"], "size": meta["size"],
+                            "i": i, "n": meta["n"], "data": room.chunks.get(f"{meta['sha']}:{i}", ""),
+                        })
+        except (ConnectionResetError, asyncio.CancelledError, ValueError):
             pass
         finally:
-            if room in self.rooms:
-                self.rooms[room].discard(writer)
+            if room is not None and room.sessions.pop(writer, None) is not None:
+                await self._presence(room)
             writer.close()
 
 
 async def run_server(host: str, port: int) -> None:
     srv = CollabServer()
-    server = await asyncio.start_server(srv.handle_client, host, port)
-    print(f"AgyEditor Collab Server listening on {host}:{port}")
+    server = await asyncio.start_server(srv.handle_client, host, port, limit=64 * 1024 * 1024)
+    print(f"agemacs Collab Server listening on {host}:{port}")
     async with server:
         await server.serve_forever()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="AgyEditor Real-Time Collaboration Server")
+    parser = argparse.ArgumentParser(description="agemacs Real-Time Collaboration Server")
     parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     args = parser.parse_args()

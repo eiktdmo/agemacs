@@ -134,6 +134,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.collab.remote_delta.connect(self._on_collab_remote_delta)
         self.collab.remote_cursor.connect(self._on_collab_remote_cursor)
         self.collab.status_changed.connect(self._on_collab_status_changed)
+        self.collab.message.connect(self._on_collab_message)
+        from collab_project import ProjectSync
+        self.project_sync = ProjectSync(self)
+        self.project_sync.status.connect(lambda m: self.statusBar().showMessage(m, 6000))
+        self.project_sync.presence.connect(self._on_project_presence)
+        self.project_sync.file_updated.connect(self._on_project_file_updated)
+        self.project_sync.initial_sync_done.connect(self._open_pending_project_doc)
+        self._collab_project = None
+        self._pending_project_open = None
+        self._collab_followed_rel = ""
         self.file_watcher = QFileSystemWatcher(self)
         self.file_watcher.fileChanged.connect(self._on_external_file_changed)
 
@@ -585,7 +595,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         tools_menu.addAction(act_collab_conn)
 
         act_collab_disc = QAction("&Disconnect Collab", self)
-        act_collab_disc.triggered.connect(self.collab.disconnect_room)
+        act_collab_disc.triggered.connect(self.collab_disconnect_all)
         tools_menu.addAction(act_collab_disc)
 
         self._setup_chem_menu(menu_bar)
@@ -921,6 +931,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.collab_button.setFlat(True)
         self.collab_button.setToolTip("Click for Collab connection info or Quick Connect")
         self.collab_button.clicked.connect(self.show_collab_info_dialog)
+        from collab_project import PresenceBar
+        self.presence_bar = PresenceBar(self)
+        self.presence_bar.user_clicked.connect(self._jump_to_collaborator)
+        sb.addPermanentWidget(self.presence_bar)
 
         sb.addPermanentWidget(self.collab_button)
         sb.addPermanentWidget(self.pos_label)
@@ -1460,12 +1474,45 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
         from PyQt6.QtWidgets import QApplication
         app = QApplication.instance()
-        if theme_name == "light":
+        light = theme_name == "light"
+        self._apply_chrome_theme(light)
+        if light:
+            # GitHub-light-like palette: white surfaces, soft gray chrome, one blue accent.
+            light_qss = (
+                "QMainWindow, QDialog, QMessageBox, QInputDialog, QWidget { background-color: #ffffff; color: #1f2328; }"
+                "QMenuBar, QStatusBar { background-color: #f6f8fa; color: #1f2328; border-color: #d0d7de; }"
+                "QStatusBar { border-top: 1px solid #d0d7de; }"
+                "QMenuBar { border-bottom: 1px solid #d0d7de; }"
+                "QMenuBar::item { background: transparent; color: #1f2328; padding: 4px 8px; }"
+                "QMenuBar::item:selected, QMenu::item:selected { background-color: #ddf4ff; color: #0a3069; }"
+                "QMenu { background-color: #ffffff; color: #1f2328; border: 1px solid #d0d7de; }"
+                "QMenu::item:disabled { color: #8c959f; }"
+                "QMenu::separator { height: 1px; background: #d8dee4; margin: 4px 8px; }"
+                "QPushButton, QToolButton { background-color: #f6f8fa; color: #1f2328; border: 1px solid #d0d7de; padding: 4px 10px; border-radius: 6px; }"
+                "QPushButton:hover, QToolButton:hover { background-color: #eef1f4; border-color: #afb8c1; }"
+                "QPushButton:default { background-color: #0969da; color: #ffffff; border-color: #0969da; }"
+                "QLabel, QCheckBox, QRadioButton { color: #1f2328; background: transparent; }"
+                "QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox { background-color: #ffffff; color: #1f2328; border: 1px solid #d0d7de; selection-background-color: #cfe3ff; selection-color: #1f2328; padding: 2px; border-radius: 4px; }"
+                "QLineEdit:focus, QComboBox:focus { border: 1px solid #0969da; }"
+                "QComboBox QAbstractItemView { background-color: #ffffff; color: #1f2328; selection-background-color: #ddf4ff; selection-color: #0a3069; }"
+                "QTreeView, QListWidget, QAbstractItemView { background-color: #ffffff; color: #1f2328; border: 1px solid #d0d7de; selection-background-color: #ddf4ff; selection-color: #0a3069; }"
+                "QTreeView::item:selected, QListWidget::item:selected { background-color: #ddf4ff; color: #0a3069; }"
+                "QTreeView::item:hover, QListWidget::item:hover { background-color: #f6f8fa; }"
+                "QTabBar::tab { background-color: #f6f8fa; color: #57606a; padding: 4px 10px; border: 1px solid #d0d7de; }"
+                "QTabBar::tab:selected { background-color: #ffffff; color: #1f2328; }"
+                "QHeaderView::section { background-color: #f6f8fa; color: #1f2328; border: 1px solid #d0d7de; padding: 3px; }"
+                "QSplitter::handle { background-color: #d0d7de; }"
+                "QScrollBar:vertical, QScrollBar:horizontal { background: #f6f8fa; border: none; width: 12px; height: 12px; }"
+                "QScrollBar::handle { background: #c9d1d9; border-radius: 5px; min-height: 24px; min-width: 24px; }"
+                "QScrollBar::handle:hover { background: #afb8c1; }"
+                "QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }"
+                "QToolTip { background-color: #ffffff; color: #1f2328; border: 1px solid #d0d7de; }"
+            )
             if app is not None:
-                app.setStyleSheet("")
-            self.setStyleSheet("")
+                app.setStyleSheet(light_qss)
+            self.setStyleSheet(light_qss)
             self.emacs_hint_bar.setStyleSheet(
-                "background-color: #eef2ff; color: #1e293b; border-top: 1px solid #cbd5e1; font-size: 11px;"
+                "background-color: #f6f8fa; color: #0a3069; border-top: 1px solid #d0d7de; font-size: 11px;"
             )
         elif theme_name == "high_contrast":
             hc_qss = (
@@ -1519,6 +1566,25 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 "background-color: #11111b; color: #a6e3a1; border-top: 1px solid #313244; font-size: 11px;"
             )
 
+    def _apply_chrome_theme(self, light: bool) -> None:
+        """Pane headers, tabs, modeline and terminals follow the light/dark choice."""
+        from editor_widgets import set_chrome_theme
+        from terminal_pane import set_terminal_theme
+        set_chrome_theme(light)
+        set_terminal_theme(light)
+        bg, fg, border = ("#f6f8fa", "#1f2328", "#d0d7de") if light else ("#30363d", "#f0f6fc", "#484f58")
+        self.emacs_modeline.setStyleSheet(
+            f"background-color: {bg}; color: {fg}; padding: 2px 8px; "
+            f"font-family: monospace; font-size: 12px; border-top: 1px solid {border};"
+        )
+        for pane in self._all_editor_panes() if hasattr(self, "panes") else []:
+            if hasattr(pane, "apply_chrome"):
+                pane.apply_chrome()
+        for term in self.findChildren(TerminalPane):
+            term.apply_theme()
+        if hasattr(self, "panes"):
+            self._update_title()
+
     def _update_cursor_status(self) -> None:
         cursor = self.editor.textCursor()
         line = cursor.blockNumber() + 1
@@ -1537,6 +1603,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         for pane in self._all_editor_panes() if hasattr(self, "panes") else []:
             pane.update_header(is_active=(pane is active))
         self._sync_toolbar_context()
+        self._collab_follow_current_file()
 
     def new_file(self) -> None:
         pane = self._active_pane()
@@ -2320,6 +2387,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.editor.document().setModified(False)
         self._update_title()
         self.statusBar().showMessage(f"Saved {self.current_file.name}", 2500)
+        rel = self._project_rel(self.current_file)
+        if rel:
+            self.project_sync.upload_now(rel)
         if self.act_auto_compile.isChecked() and self.current_file.suffix.lower() == ".tex":
             self.tex_compile_and_view(_from_auto=True)
         return True
@@ -2386,6 +2456,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         else:
             self.collab_button.setText("Collab: Off")
             self.collab_button.setStyleSheet("")
+            if hasattr(self, "presence_bar") and not getattr(self, "_following", False):
+                self.presence_bar.set_users([])
             self.collab_button.setToolTip("Click for Collab connection info or Quick Connect")
             if hasattr(self, "editor"):
                 self.editor.clear_remote_cursors()
@@ -2573,7 +2645,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        cleaned = url_edit.text().strip().rstrip("/")
+        cleaned = CollabClient.normalize_target(url_edit.text().strip().rstrip("/"))
         if cleaned.lower().startswith("https://"):
             cleaned = "wss://" + cleaned[8:]
         elif cleaned.lower().startswith("http://"):
@@ -2595,122 +2667,240 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self._save_collab_prefs(host_port, room, user)
         self.collab.connect_to_target(host_port, room, user, self.editor.toPlainText())
 
-    def collab_one_click_share(self) -> None:
-        """Start collab session and copy a single invite code/URL in 1 click."""
-        from PyQt6.QtWidgets import QApplication
-        room = (self.current_file.name if self.current_file else "paper").replace("/", "_")
-        user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "host"
-        relay = getattr(self, "_collab_relay_url", "").strip().rstrip("/")
-        if relay:
-            invite = f"{relay}/{room}"
-            self._connect_collab_with(invite, room, user)
-            QApplication.clipboard().setText(invite)
-            self.statusBar().showMessage(f"Cloud share live! Invite copied: {invite}", 5000)
-            QMessageBox.information(
-                self,
-                "1-Click Cloud Share Live",
-                f"Session is live on your 24/7 Cloud Relay and invite URL is copied:\n\n"
-                f"  {invite}\n\n"
-                f"Send this URL to your collaborator — they paste it into Tools -> 1-Click Join Session.",
-            )
-            return
+    def _collab_user(self, default: str = "user") -> str:
+        return getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or default
 
-        box = QMessageBox(self)
-        box.setWindowTitle("Share Document")
-        box.setText(
-            "No cloud relay is configured yet.\n\n"
-            "Internet sharing uses your own free Cloudflare relay (one-time setup, a few minutes).\n"
-            "Without it, sharing only works with people on the same Wi-Fi / LAN."
-        )
-        setup_btn = box.addButton("Set Up Cloud Relay...", QMessageBox.ButtonRole.AcceptRole)
-        lan_btn = box.addButton("Share on LAN Only", QMessageBox.ButtonRole.ActionRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
-        if box.clickedButton() is setup_btn:
-            self.collab_set_relay_url()
-            if getattr(self, "_collab_relay_url", "").strip():
-                self.collab_one_click_share()
-            return
-        if box.clickedButton() is not lan_btn:
-            return
-
-        port = getattr(self, "_collab_port", 8765)
+    def _ensure_lan_server(self, port: int) -> bool:
         proc = getattr(self, "_collab_proc", None)
-        if proc is None or proc.poll() is not None:
-            srv_script = Path(__file__).resolve().parent / "collab_server.py"
-            if not srv_script.is_file():
-                QMessageBox.warning(self, "Collab Error", f"Server script not found:\n{srv_script}")
-                return
-            kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-            if sys.platform == "win32":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            self._collab_proc = subprocess.Popen(
-                [sys.executable, str(srv_script), "--host", "0.0.0.0", "--port", str(port)],
-                **kwargs,
+        if proc is not None and proc.poll() is None:
+            return True
+        srv_script = Path(__file__).resolve().parent / "collab_server.py"
+        if not srv_script.is_file():
+            QMessageBox.warning(self, "Collab Error", f"Server script not found:\n{srv_script}")
+            return False
+        kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self._collab_proc = subprocess.Popen(
+            [sys.executable, str(srv_script), "--host", "0.0.0.0", "--port", str(port)], **kwargs
+        )
+        self._collab_port = port
+        return True
+
+    def _ask_share_project(self) -> bool | None:
+        """True = share the folder, False = only this document, None = cancel."""
+        if self.current_file is None:
+            return False
+        from collab_project import find_project_root, scan_project
+        root = find_project_root(self.current_file) or self.current_file.parent
+        files = scan_project(root)
+        others = [r for r in files if (root / r) != self.current_file]
+        if not others:
+            return False
+        size_mb = sum((root / r).stat().st_size for r in files if (root / r).exists()) / 1e6
+        preview = ", ".join(others[:6]) + (f", ... (+{len(others) - 6} more)" if len(others) > 6 else "")
+        box = QMessageBox(self)
+        box.setWindowTitle("Share Project Folder?")
+        box.setText(
+            f"Share the whole folder '{root.name}' so collaborators can compile?\n\n"
+            f"{len(files)} files, {size_mb:.1f} MB: {preview}\n\n"
+            "Figures, .bib, styles and other sources are kept in sync both ways. "
+            "Build files (.aux, .log, compiled PDF, ...) are not shared."
+        )
+        proj_btn = box.addButton("Share Folder", QMessageBox.ButtonRole.AcceptRole)
+        doc_btn = box.addButton("Only This Document", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(proj_btn)
+        box.exec()
+        if box.clickedButton() is proj_btn:
+            return True
+        if box.clickedButton() is doc_btn:
+            return False
+        return None
+
+    def _start_project_share(self, server_for_sync: str, invite_base: str, user: str) -> tuple[str, str]:
+        """Start project sync for the current file's folder. Returns (room, invite)."""
+        from collab_project import find_project_root, load_state, new_project_id
+        root = find_project_root(self.current_file) or self.current_file.parent
+        state = load_state(root)
+        project_id = state.get("project") or new_project_id(root)
+        rel = self.current_file.relative_to(root).as_posix()
+        self._collab_project = {"root": root, "id": project_id, "server": server_for_sync}
+        self.project_sync.live_paths = {rel}
+        self._collab_followed_rel = rel
+        self.project_sync.start(server_for_sync, project_id, root, user)
+        room = f"{project_id}/{rel}"
+        return room, f"{invite_base.rstrip('/')}/{project_id}/{rel}"
+
+    def collab_one_click_share(self) -> None:
+        """Start a collab session and copy a single invite URL/code."""
+        from PyQt6.QtWidgets import QApplication
+        user = self._collab_user("host")
+        relay = CollabClient.normalize_target(getattr(self, "_collab_relay_url", "").strip().rstrip("/"))
+        lan_port = getattr(self, "_collab_port", 8765)
+        if not relay:
+            box = QMessageBox(self)
+            box.setWindowTitle("Share Document")
+            box.setText(
+                "No cloud relay is configured yet.\n\n"
+                "Internet sharing uses your own free Cloudflare relay (one-time setup, a few minutes).\n"
+                "Without it, sharing only works with people on the same Wi-Fi / LAN."
             )
-            self._collab_port = port
+            setup_btn = box.addButton("Set Up Cloud Relay...", QMessageBox.ButtonRole.AcceptRole)
+            lan_btn = box.addButton("Share on LAN Only", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() is setup_btn:
+                self.collab_set_relay_url()
+                if getattr(self, "_collab_relay_url", "").strip():
+                    self.collab_one_click_share()
+                return
+            if box.clickedButton() is not lan_btn:
+                return
+            if not self._ensure_lan_server(lan_port):
+                return
 
-        room = (self.current_file.name if self.current_file else "paper").replace("/", "_")
-        user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "host"
-        # Connect host locally (the LAN IP is what collaborators use)
-        self.collab.connect_to_room("127.0.0.1", port, room, user, self.editor.toPlainText())
-        self._last_collab_host = f"127.0.0.1:{port}"
-        self._last_collab_room = room
-        self._last_collab_user = user
-
-        lan_ip = self._detect_lan_ip()
-        share_ip = lan_ip or "127.0.0.1"
-        invite = f"{share_ip}:{port}/{room}"
+        share_project = self._ask_share_project()
+        if share_project is None:
+            return
+        self.project_sync.stop()
+        self._collab_project = None
+        lan_ip = self._detect_lan_ip() or "127.0.0.1"
+        if relay:
+            invite_base, sync_server, doc_target = relay, relay, None
+        else:
+            invite_base, sync_server = f"{lan_ip}:{lan_port}", f"127.0.0.1:{lan_port}"
+            doc_target = f"127.0.0.1:{lan_port}"
+        if share_project:
+            room, invite = self._start_project_share(sync_server, invite_base, user)
+            self.collab.path = room.split("/", 1)[1]
+        else:
+            room = (self.current_file.name if self.current_file else "paper").replace("/", "_")
+            invite = f"{invite_base}/{room}"
+            self.collab.path = room
+        if relay:
+            self._connect_collab_with(invite, room, user)
+        else:
+            self.collab.connect_to_room("127.0.0.1", lan_port, room, user, self.editor.toPlainText())
+            self._save_collab_prefs(doc_target, room, user)
         QApplication.clipboard().setText(invite)
         self.statusBar().showMessage(f"Sharing live! Invite copied: {invite}", 5000)
-
-        note = "Same Wi-Fi / LAN only (for internet sharing, set up Tools -> Set Cloud Relay URL)."
+        where = "your 24/7 Cloud Relay" if relay else "this Wi-Fi / LAN only (open TCP port 8765 in your firewall)"
+        what = "the project folder and this document" if share_project else "this document"
         QMessageBox.information(
             self,
-            "1-Click Share Live",
-            f"Session is live and invite code is copied to your clipboard:\n\n"
-            f"  {invite}\n\n"
-            f"({note})\n"
-            f"Send this code to your collaborator — they just click 'Join' in agemacs.",
+            "Sharing Live",
+            f"Sharing {what} through {where}.\nInvite copied to your clipboard:\n\n  {invite}\n\n"
+            "Send it to your collaborator: they paste it into Tools -> 1-Click Join Session.",
         )
 
     def collab_one_click_join(self) -> None:
-        """Join a shared session using a single invite URL/code, auto-filled from clipboard."""
+        """Join a shared document or project using a single invite URL/code."""
         from PyQt6.QtWidgets import QApplication
         clip = (QApplication.clipboard().text() or "").strip()
-        is_clip_invite = (
-            self.collab.is_ws_target(clip) or (":" in clip and "/" in clip and " " not in clip)
-        )
+        clip_norm = CollabClient.normalize_target(clip)
+        is_clip_invite = " " not in clip and (CollabClient.is_ws_target(clip_norm) or (":" in clip and "/" in clip))
+        last_host = getattr(self, "_last_collab_host", "")
         default_invite = clip if is_clip_invite else (
-            getattr(self, "_last_collab_host", "")
-            if self.collab.is_ws_target(getattr(self, "_last_collab_host", ""))
-            else f"{getattr(self, '_last_collab_host', '')}/{getattr(self, '_last_collab_room', '')}".strip("/")
+            last_host if CollabClient.is_ws_target(CollabClient.normalize_target(last_host))
+            else f"{last_host}/{getattr(self, '_last_collab_room', '')}".strip("/")
         )
         invite, ok = QInputDialog.getText(
-            self,
-            "1-Click Join Session",
-            "Paste Invite URL or Code (wss://... or host:port/room):",
-            text=default_invite,
+            self, "1-Click Join Session",
+            "Paste the invite URL or code (wss://... or host:port/room):", text=default_invite,
         )
         if not ok or not invite.strip():
             return
-        raw = invite.strip()
-        user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "guest"
-        if self.collab.is_ws_target(raw):
-            # Extract room name from URL path (e.g. wss://worker.dev/paper -> room='paper')
-            from urllib.parse import urlparse
-            parsed = urlparse(raw)
-            room = parsed.path.strip("/").split("/")[-1] if parsed.path.strip("/") else (
-                self.current_file.name if self.current_file else "paper"
-            )
-            self._connect_collab_with(raw, room, user)
-            return
+        self.join_invite(invite.strip())
 
-        if "/" in raw:
-            host_port, _, room = raw.partition("/")
+    def join_invite(self, raw: str) -> None:
+        from urllib.parse import unquote, urlparse
+        user = self._collab_user("guest")
+        raw = CollabClient.normalize_target(raw)
+        if CollabClient.is_ws_target(raw):
+            parsed = urlparse(raw)
+            room = unquote(parsed.path.strip("/"))
+            server = f"{parsed.scheme}://{parsed.netloc}"
+            if raw.lower().startswith("https://"):
+                server = "wss://" + parsed.netloc
+            elif raw.lower().startswith("http://"):
+                server = "ws://" + parsed.netloc
         else:
-            host_port, room = raw, (self.current_file.name if self.current_file else "paper")
-        self._connect_collab_with(host_port.strip(), room.strip() or "paper", user)
+            server, _, room = raw.partition("/")
+        room = room or (self.current_file.name if self.current_file else "paper")
+        self.project_sync.stop()
+        self._collab_project = None
+        if "/" in room and not room.endswith("/.project"):
+            project_id, rel = room.split("/", 1)
+            root = self._choose_project_folder(project_id)
+            if root is None:
+                return
+            self._collab_project = {"root": root, "id": project_id, "server": server}
+            self._pending_project_open = {"root": root, "rel": rel, "server": server, "room": room, "user": user}
+            self.project_sync.live_paths = {rel}
+            self.project_sync.start(server, project_id, root, user)
+            self.statusBar().showMessage(f"Collab: downloading project '{project_id}'...", 5000)
+            QTimer.singleShot(20000, self._open_pending_project_doc)  # fallback (old relay / slow link)
+            return
+        self.collab.path = room
+        if CollabClient.is_ws_target(server):
+            self._connect_collab_with(f"{server}/{room}", room.split("/")[-1], user)
+        else:
+            self._connect_collab_with(server.strip(), room.strip() or "paper", user)
+
+    def _choose_project_folder(self, project_id: str) -> Path | None:
+        from PyQt6.QtWidgets import QFileDialog
+        from collab_project import load_state
+        default = Path.home() / "agemacs-shared" / project_id
+        box = QMessageBox(self)
+        box.setWindowTitle("Join Shared Project")
+        box.setText(
+            f"This invite shares a whole project folder.\n\nFiles will be kept in sync in:\n  {default}\n\n"
+            "You can compile there as usual; your changes are sent back to the others."
+        )
+        ok_btn = box.addButton("Use This Folder", QMessageBox.ButtonRole.AcceptRole)
+        other_btn = box.addButton("Choose Folder...", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is ok_btn:
+            root = default
+        elif box.clickedButton() is other_btn:
+            picked = QFileDialog.getExistingDirectory(self, "Folder for the shared project", str(Path.home()))
+            if not picked:
+                return None
+            root = Path(picked)
+            st = load_state(root)
+            if any(root.iterdir()) and st.get("project") != project_id:
+                root = root / project_id  # never mix into an unrelated non-empty folder
+        else:
+            return None
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "Collab Error", f"Cannot create {root}:\n{exc}")
+            return None
+        return root
+
+    def _open_pending_project_doc(self) -> None:
+        pend = getattr(self, "_pending_project_open", None)
+        if not pend:
+            return
+        self._pending_project_open = None
+        from collab_project import safe_local_path
+        path = safe_local_path(pend["root"], pend["rel"])
+        if path is None:
+            return
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+        self._collab_followed_rel = pend["rel"]
+        self.open_file(str(path))
+        self.collab.path = pend["rel"]
+        server = pend["server"]
+        if CollabClient.is_ws_target(server):
+            self._connect_collab_with(f"{server}/{pend['room']}", pend["room"], pend["user"])
+        else:
+            self._connect_collab_with(server, pend["room"], pend["user"])
 
     def collab_quick_connect(self) -> None:
         """One-click connect using saved collab address/room, or prompt if not saved yet."""
@@ -2840,6 +3030,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if self.collab.is_connected():
             c = self.editor.textCursor()
             self.collab.send_cursor(c.blockNumber() + 1, c.positionInBlock() + 1)
+            rel = self._project_rel(self.current_file)
+            if rel:
+                self.project_sync.send_focus(rel, c.blockNumber() + 1, c.positionInBlock() + 1)
 
     def _on_collab_remote_cursor(self, sender: str, line: int, col: int) -> None:
         self.editor.set_remote_cursor(sender, line, col)
@@ -2856,6 +3049,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if text == self.editor.toPlainText():
             if sender != "server":
                 self.editor.set_remote_cursor(sender, line, col)
+            return
+        if sender == "server" and self._project_disk_is_newer(text):
+            # The room kept older text from a previous session, but the shared file on disk
+            # is newer: publish the file's text instead of overwriting it.
+            self._send_collab_update()
+            self.statusBar().showMessage("Collab: room updated from the newer shared file", 4000)
             return
         if sender == "server" and self.editor.document().isModified() and self.editor.toPlainText().strip():
             self.split_pane(Qt.Orientation.Horizontal)
@@ -2874,6 +3073,148 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if sender != "server":
             self.editor.set_remote_cursor(sender, line, col)
             self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
+
+    # ------------------------------------------------ project collab helpers
+    def _project_rel(self, path) -> str | None:
+        proj = getattr(self, "_collab_project", None)
+        if not proj or path is None or not self.project_sync.is_active():
+            return None
+        try:
+            return Path(path).resolve().relative_to(Path(proj["root"]).resolve()).as_posix()
+        except ValueError:
+            return None
+
+    def _project_disk_is_newer(self, server_text: str) -> bool:
+        """True when the room's stored text predates the latest shared version of this file."""
+        rel = self._project_rel(self.current_file)
+        if not rel or self.editor.document().isModified():
+            return False
+        meta = self.project_sync.remote.get(rel) or {}
+        if not meta.get("ts") or meta.get("ts", 0) <= self.collab.last_sync_ts:
+            return False
+        import hashlib
+        try:
+            disk = self.current_file.read_bytes()
+        except OSError:
+            return False
+        return hashlib.sha256(disk).hexdigest() == meta.get("sha") and disk.decode("utf-8", "replace") != server_text
+
+    def _collab_follow_current_file(self) -> None:
+        """In a shared project, keep the live document room on the file being edited."""
+        if getattr(self, "_following", False):
+            return
+        rel = self._project_rel(self.current_file)
+        if not rel or rel == self._collab_followed_rel and self.collab.is_connected():
+            return
+        from collab_project import TEXT_EXT
+        if Path(rel).suffix.lower() not in TEXT_EXT:
+            return
+        self._following = True
+        try:
+            proj = self._collab_project
+            self._collab_followed_rel = rel
+            self.project_sync.live_paths.add(rel)
+            room = f"{proj['id']}/{rel}"
+            server = proj["server"]
+            self.collab.path = rel
+            self.editor.clear_remote_cursors()
+            if CollabClient.is_ws_target(server):
+                self.collab.connect_to_target(f"{server}/{room}", room, self._collab_user(), self.editor.toPlainText())
+            else:
+                host, _, port = server.partition(":")
+                self.collab.connect_to_room(host, int(port) if port.isdigit() else 8765, room, self._collab_user(), self.editor.toPlainText())
+            self.project_sync.send_focus(rel, 1, 1)
+        finally:
+            self._following = False
+
+    def _on_project_file_updated(self, rel: str) -> None:
+        proj = getattr(self, "_collab_project", None)
+        if not proj:
+            return
+        path = Path(proj["root"]) / rel
+        for pane in self._all_editor_panes():
+            for i in range(pane.stack.count()):
+                ed = pane.stack.widget(i)
+                fp = getattr(ed, "_file_path", None)
+                if fp and Path(fp).resolve() == path.resolve() and not ed.document().isModified() and rel not in self.project_sync.live_paths:
+                    try:
+                        ed.setPlainText(path.read_text(encoding="utf-8"))
+                        ed.document().setModified(False)
+                    except (OSError, UnicodeDecodeError):
+                        pass
+        self.statusBar().showMessage(f"Collab: received {rel}", 3000)
+
+    def _visible_collaborators(self, users: list) -> list:
+        own = {self.collab.cid, self.project_sync.client.cid}
+        seen, out = set(), []
+        for u in users:
+            if u.get("cid") in own or (not u.get("cid") and u.get("name") == self.collab.username):
+                continue
+            key = u.get("cid") or u.get("name")
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(u)
+        return out
+
+    def _on_project_presence(self, users: list) -> None:
+        self._proj_users = self._visible_collaborators(users)
+        self._refresh_presence()
+
+    def _refresh_presence(self) -> None:
+        """Project-room users plus doc-room-only users (e.g. older agemacs clients)."""
+        proj = list(getattr(self, "_proj_users", []) if self.project_sync.is_active() else [])
+        keys = {u.get("cid") or u.get("name") for u in proj} | {u.get("name") for u in proj}
+        for u in getattr(self, "_doc_users", []):
+            if (u.get("cid") or u.get("name")) not in keys and u.get("name") not in keys:
+                proj.append(u)
+        self._collab_users = proj
+        self.presence_bar.set_users(proj)
+
+    def _on_collab_message(self, msg: dict) -> None:
+        if msg.get("type") != "presence":
+            return
+        users = self._visible_collaborators([u for u in msg.get("users", []) if isinstance(u, dict)])
+        names = {u.get("name") for u in users}
+        for gone in [n for n in list(self.editor._remote_cursors) if n not in names]:
+            self.editor._remote_cursors.pop(gone, None)
+        self.editor.viewport().update()
+        rel = self.collab.path or self.collab.room
+        for u in users:
+            u["path"] = rel  # doc-room users are always in this document
+        self._doc_users = users
+        self._refresh_presence()
+
+    def _jump_to_collaborator(self, user: dict) -> None:
+        name = str(user.get("name", ""))
+        line, col = int(user.get("line") or 1), int(user.get("col") or 1)
+        proj = getattr(self, "_collab_project", None)
+        rel = str(user.get("path") or "")
+        cur_rel = self._project_rel(self.current_file) if proj else (self.collab.path or "")
+        if proj and rel and rel != cur_rel:
+            target = Path(proj["root"]) / rel
+            if target.exists():
+                self.open_file(str(target), line=line)
+                return
+        live = self.editor._remote_cursors.get(name)
+        if live:
+            line, col = live
+        doc = self.editor.document()
+        block = doc.findBlockByNumber(max(0, min(line - 1, doc.blockCount() - 1)))
+        c = self.editor.textCursor()
+        c.setPosition(block.position() + max(0, min(col - 1, block.length() - 1)))
+        self.editor.setTextCursor(c)
+        self.editor.centerCursor()
+        self.editor.setFocus()
+        self.statusBar().showMessage(f"Jumped to {name} (Ln {line}, Col {col})", 3000)
+
+    def collab_disconnect_all(self) -> None:
+        self.project_sync.stop()
+        self._collab_project = None
+        self._collab_followed_rel = ""
+        self.collab.disconnect_room()
+        self._doc_users, self._proj_users = [], []
+        self.presence_bar.set_users([])
 
     def _prefs_path(self) -> Path:
         if getattr(sys, "frozen", False):
@@ -2918,7 +3259,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if data.get("collab_user"):
             self._last_collab_user = str(data["collab_user"])
         if data.get("collab_relay_url"):
-            self._collab_relay_url = str(data["collab_relay_url"])
+            self._collab_relay_url = CollabClient.normalize_target(str(data["collab_relay_url"]))
         if data.get("mode") in ("standard", "emacs", "vim"):
             self.editor.set_mode(data["mode"])
         if data.get("theme"):
