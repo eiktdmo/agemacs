@@ -887,9 +887,25 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                     ed._spell_hover_timer.stop()
         self.statusBar().showMessage(f"Spellcheck hover suggestions {'enabled' if checked else 'disabled'}", 2000)
 
-    def toggle_tex_log_panel(self, checked: bool) -> None:
+    def toggle_tex_log_panel(self, checked: bool, remember: bool = True) -> None:
         self.tex_log_list.setVisible(checked)
         self.act_tex_log.setChecked(checked)
+        if remember:
+            self._save_pref("show_compile_log", bool(checked))
+
+    def _save_pref(self, key: str, value) -> None:
+        """Persist one setting to settings.json without touching the others."""
+        p = self._prefs_path()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        data[key] = value
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except OSError:
+            pass
 
     def _sync_toolbar_context(self) -> None:
         """Adapt the TeX menu's run/compile items to the current file type."""
@@ -3234,6 +3250,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             "font_size": self.editor.font().pointSize(),
             "pdf_zoom": self._pdf_zoom,
             "keybindings": getattr(self, "_custom_keybindings", {}),
+            "show_compile_log": not self.tex_log_list.isHidden(),
         })
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -3277,6 +3294,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self._pdf_zoom = max(0.3, min(3.0, float(data["pdf_zoom"])))
             if hasattr(self.pdf_preview, "zoom_label"):
                 self.pdf_preview.zoom_label.setText(f"{int(round(self._pdf_zoom * 100))}%")
+        if isinstance(data.get("show_compile_log"), bool):
+            self.toggle_tex_log_panel(data["show_compile_log"], remember=False)
         if hasattr(self, "_keybinding_registry"):
             self._apply_all_keybindings()
         self._session_file = data.get("last_file")
