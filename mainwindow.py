@@ -127,9 +127,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self._collab_timer.setSingleShot(True)
         self._collab_timer.setInterval(120)
         self._collab_timer.timeout.connect(self._send_collab_update)
+        self._collab_cursor_timer = QTimer(self)
+        self._collab_cursor_timer.setSingleShot(True)
+        self._collab_cursor_timer.setInterval(100)
+        self._collab_cursor_timer.timeout.connect(self._send_collab_cursor)
         self.collab.remote_update.connect(self._on_collab_remote_update)
         self.collab.remote_delta.connect(self._on_collab_remote_delta)
-        self.collab.status_changed.connect(lambda m: self.statusBar().showMessage(m, 4000))
+        self.collab.remote_cursor.connect(self._on_collab_remote_cursor)
+        self.collab.status_changed.connect(self._on_collab_status_changed)
         self.file_watcher = QFileSystemWatcher(self)
         self.file_watcher.fileChanged.connect(self._on_external_file_changed)
 
@@ -551,6 +556,41 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         tools_menu.addAction(self.act_term)
         tools_menu.addAction(act_keybindings)
         tools_menu.addSeparator()
+        act_collab_share = QAction("1-Click &Share Document", self)
+        act_collab_share.setStatusTip("Start live/cloud sharing and copy invite URL/code to clipboard")
+        act_collab_share.triggered.connect(self.collab_one_click_share)
+        tools_menu.addAction(act_collab_share)
+        self.act_collab_share = act_collab_share
+
+        act_collab_join = QAction("1-Click &Join Session...", self)
+        act_collab_join.setStatusTip("Join a shared document using an invite URL (wss://) or code")
+        act_collab_join.triggered.connect(self.collab_one_click_join)
+        tools_menu.addAction(act_collab_join)
+        self.act_collab_join = act_collab_join
+
+        act_collab_relay = QAction("Set Cloud &Relay URL (wss://)...", self)
+        act_collab_relay.setStatusTip("Configure your 24/7 Cloudflare Worker URL for Tailscale-free collab")
+        act_collab_relay.triggered.connect(self.collab_set_relay_url)
+        tools_menu.addAction(act_collab_relay)
+
+        tools_menu.addSeparator()
+
+        act_collab_setup = QAction("Collab &Setup (Tailscale)...", self)
+        act_collab_setup.triggered.connect(self.collab_tailscale_setup)
+        tools_menu.addAction(act_collab_setup)
+
+        act_collab_quick = QAction("&Quick Connect Collab", self)
+        act_collab_quick.triggered.connect(self.collab_quick_connect)
+        tools_menu.addAction(act_collab_quick)
+
+        act_collab_host = QAction("&Host Collab Server...", self)
+        act_collab_host.triggered.connect(self.collab_host_server)
+        tools_menu.addAction(act_collab_host)
+
+        act_collab_stop = QAction("&Stop Collab Server", self)
+        act_collab_stop.triggered.connect(self.collab_stop_server)
+        tools_menu.addAction(act_collab_stop)
+
         act_collab_conn = QAction("&Connect to Collab Room...", self)
         act_collab_conn.triggered.connect(self.collab_connect_dialog)
         tools_menu.addAction(act_collab_conn)
@@ -563,6 +603,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
         # Help menu
         help_menu = menu_bar.addMenu("&Help")
+        act_guide = QAction("&User Guide && Workflows (README)...", self)
+        act_guide.setShortcut(QKeySequence("F1"))
+        act_guide.setStatusTip("Open full instructions for Collab, Figures/Folders, Git, and OS setup (F1)")
+        act_guide.triggered.connect(self.open_user_guide_dialog)
+        help_menu.addAction(act_guide)
+
         act_help_keys = QAction("&Keybindings Map...", self)
         act_help_keys.triggered.connect(self.open_keybindings_dialog)
         help_menu.addAction(act_help_keys)
@@ -768,6 +814,41 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         lines = [f"{'OK' if ok else 'MISSING'}  {name}: {detail}" for name, ok, detail in checks]
         QMessageBox.information(self, "Environment Doctor", "\n".join(lines))
 
+    def _find_readme_path(self) -> Path | None:
+        for cand in (
+            Path(__file__).resolve().parent / "README.md",
+            Path(sys.prefix) / "share" / "agemacs" / "README.md",
+            Path.home() / ".local" / "share" / "agemacs" / "README.md",
+        ):
+            if cand.is_file():
+                return cand
+        return None
+
+    def open_user_guide_dialog(self) -> None:
+        from PyQt6.QtWidgets import QTextBrowser
+        readme = self._find_readme_path()
+        if not readme:
+            QMessageBox.information(self, "User Guide", "README.md was not found in this installation.")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("AgyEditor (agemacs) — User Guide & Workflows")
+        dlg.resize(820, 620)
+        lay = QVBoxLayout(dlg)
+        browser = QTextBrowser(dlg)
+        browser.setOpenExternalLinks(True)
+        browser.setMarkdown(readme.read_text(encoding="utf-8", errors="replace"))
+        lay.addWidget(browser)
+        row = QHBoxLayout()
+        btn_tab = QPushButton("Open README.md in Editor Tab", dlg)
+        btn_tab.clicked.connect(lambda: (self.open_file(str(readme)), dlg.accept()))
+        btn_close = QPushButton("Close", dlg)
+        btn_close.clicked.connect(dlg.accept)
+        row.addWidget(btn_tab)
+        row.addStretch(1)
+        row.addWidget(btn_close)
+        lay.addLayout(row)
+        dlg.exec()
+
     def open_about_dialog(self) -> None:
         QMessageBox.about(
             self,
@@ -816,11 +897,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         tb.setObjectName("MainToolbar")
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        tb.setStyleSheet(
-            "QToolBar { spacing: 4px; padding: 2px 6px; border-bottom: 1px solid #30363d; }"
-            "QToolButton { padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
-            "QToolButton:checked { background: #1f6feb; color: #ffffff; }"
-        )
         self.main_toolbar = tb
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
 
@@ -828,6 +904,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             ("New", self.act_new),
             ("Open", self.act_open),
             ("Save", self.act_save),
+            None,
+            ("Share", self.act_collab_share),
+            ("Join", self.act_collab_join),
             None,
             ("Undo", self.act_undo),
             ("Redo", self.act_redo),
@@ -914,6 +993,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.mode_button.setToolTip("Click to cycle Standard / Emacs / Vim keybindings")
         self.mode_button.clicked.connect(self.editor.toggle_mode)
 
+        self.collab_button = QPushButton("Collab: Off")
+        self.collab_button.setFlat(True)
+        self.collab_button.setToolTip("Click for Collab connection info or Quick Connect")
+        self.collab_button.clicked.connect(self.show_collab_info_dialog)
+
+        sb.addPermanentWidget(self.collab_button)
         sb.addPermanentWidget(self.pos_label)
         sb.addPermanentWidget(self.visual_button)
         sb.addPermanentWidget(self.theme_button)
@@ -922,6 +1007,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def _connect_editor_signals(self, ed: CodeEditor) -> None:
         ed.cursorPositionChanged.connect(self._update_cursor_status)
         ed.cursorPositionChanged.connect(self._on_cursor_moved_for_sync)
+        ed.cursorPositionChanged.connect(self._schedule_collab_cursor)
         ed.modificationChanged.connect(self._update_title)
         ed.mode_changed.connect(self._on_mode_changed)
         ed.status_message.connect(self.statusBar().showMessage)
@@ -1448,32 +1534,95 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         }
         self.theme_button.setText(f"Theme: {labels[theme_name]}")
 
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
         if theme_name == "light":
+            if app is not None:
+                app.setStyleSheet("")
             self.setStyleSheet("")
+            if hasattr(self, "main_toolbar"):
+                self.main_toolbar.setStyleSheet(
+                    "QToolBar { background-color: #f6f8fa; color: #1f2328; border-bottom: 1px solid #d0d7de; spacing: 4px; padding: 2px 6px; }"
+                    "QToolBar::separator { background-color: #d0d7de; width: 1px; margin: 4px 4px; }"
+                    "QToolButton { background-color: transparent; color: #1f2328; padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
+                    "QToolButton:hover { background-color: #eaeef2; }"
+                    "QToolButton:pressed { background-color: #dde3e9; }"
+                    "QToolButton:checked { background-color: #1f6feb; color: #ffffff; }"
+                    "QToolButton:disabled { color: #8c959f; }"
+                )
             self.emacs_hint_bar.setStyleSheet(
                 "background-color: #eef2ff; color: #1e293b; border-top: 1px solid #cbd5e1; font-size: 11px;"
             )
-        elif theme_name == "dark":
-            self.setStyleSheet(
-                "QMainWindow, QMenuBar, QStatusBar { background-color: #181825; color: #cdd6f4; }"
-                "QMenuBar::item:selected, QMenu::item:selected { background-color: #313244; }"
-                "QMenu { background-color: #1e1e2e; color: #cdd6f4; border: 1px solid #45475a; }"
-                "QPushButton, QLabel { color: #cdd6f4; }"
-                "QLineEdit { background-color: #313244; color: #cdd6f4; border: 1px solid #45475a; padding: 2px; }"
-            )
-            self.emacs_hint_bar.setStyleSheet(
-                "background-color: #11111b; color: #a6e3a1; border-top: 1px solid #313244; font-size: 11px;"
-            )
-        else:  # high_contrast
-            self.setStyleSheet(
-                "QMainWindow, QMenuBar, QStatusBar { background-color: #000000; color: #ffffff; }"
-                "QMenuBar::item:selected, QMenu::item:selected { background-color: #005f87; }"
+        elif theme_name == "high_contrast":
+            hc_qss = (
+                "QMainWindow, QDialog, QMessageBox, QInputDialog, QWidget { background-color: #000000; color: #ffffff; }"
+                "QMenuBar, QStatusBar { background-color: #000000; color: #ffffff; }"
+                "QMenuBar::item { background: transparent; color: #ffffff; padding: 4px 8px; }"
+                "QMenuBar::item:selected, QMenu::item:selected { background-color: #005f87; color: #ffffff; }"
                 "QMenu { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; }"
-                "QPushButton, QLabel { color: #ffffff; }"
-                "QLineEdit { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; padding: 2px; }"
+                "QPushButton { background-color: #111111; color: #ffffff; border: 1px solid #00e5ff; padding: 4px 10px; border-radius: 3px; }"
+                "QPushButton:hover { background-color: #005f87; }"
+                "QLabel, QCheckBox, QRadioButton { color: #ffffff; background: transparent; }"
+                "QLineEdit, QTextEdit, QPlainTextEdit, QComboBox { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; selection-background-color: #005f87; selection-color: #ffffff; padding: 2px; }"
+                "QTreeView, QListWidget, QAbstractItemView { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; selection-background-color: #005f87; selection-color: #ffffff; }"
+                "QTreeView::item:selected, QListWidget::item:selected { background-color: #005f87; color: #ffffff; }"
+                "QTabBar::tab { background-color: #0a0a0a; color: #cccccc; padding: 4px 10px; border: 1px solid #00e5ff; }"
+                "QTabBar::tab:selected { background-color: #005f87; color: #ffffff; }"
+                "QHeaderView::section { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; padding: 3px; }"
+                "QToolTip { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; }"
             )
+            if app is not None:
+                app.setStyleSheet(hc_qss)
+            self.setStyleSheet(hc_qss)
+            if hasattr(self, "main_toolbar"):
+                self.main_toolbar.setStyleSheet(
+                    "QToolBar { background-color: #000000; color: #ffffff; border-bottom: 1px solid #00e5ff; spacing: 4px; padding: 2px 6px; }"
+                    "QToolBar::separator { background-color: #00e5ff; width: 1px; margin: 4px 4px; }"
+                    "QToolButton { background-color: transparent; color: #ffffff; padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
+                    "QToolButton:hover { background-color: #005f87; color: #ffffff; }"
+                    "QToolButton:pressed { background-color: #0077a8; }"
+                    "QToolButton:checked { background-color: #005f87; color: #ffffff; border: 1px solid #00e5ff; }"
+                    "QToolButton:disabled { color: #7f7f7f; }"
+                )
             self.emacs_hint_bar.setStyleSheet(
                 "background-color: #0a0a0a; color: #00e5ff; border-top: 1px solid #00e5ff; font-size: 11px; font-weight: bold;"
+            )
+        else:  # dark, dracula, nord, solarized_dark, gruvbox_dark
+            dark_qss = (
+                "QMainWindow, QDialog, QMessageBox, QInputDialog, QWidget { background-color: #181825; color: #cdd6f4; }"
+                "QMenuBar, QStatusBar { background-color: #181825; color: #cdd6f4; }"
+                "QMenuBar::item { background: transparent; color: #cdd6f4; padding: 4px 8px; }"
+                "QMenuBar::item:selected, QMenu::item:selected { background-color: #313244; color: #ffffff; }"
+                "QMenu { background-color: #1e1e2e; color: #cdd6f4; border: 1px solid #45475a; }"
+                "QMenu::item:disabled { color: #6c7086; }"
+                "QPushButton { background-color: #313244; color: #cdd6f4; border: 1px solid #45475a; padding: 4px 10px; border-radius: 3px; }"
+                "QPushButton:hover { background-color: #45475a; color: #ffffff; }"
+                "QLabel, QCheckBox, QRadioButton { color: #cdd6f4; background: transparent; }"
+                "QLineEdit, QTextEdit, QPlainTextEdit, QComboBox { background-color: #313244; color: #cdd6f4; border: 1px solid #45475a; selection-background-color: #585b70; selection-color: #ffffff; padding: 2px; }"
+                "QComboBox QAbstractItemView { background-color: #1e1e2e; color: #cdd6f4; selection-background-color: #45475a; selection-color: #ffffff; }"
+                "QTreeView, QListWidget, QAbstractItemView { background-color: #1e1e2e; color: #cdd6f4; border: 1px solid #313244; selection-background-color: #45475a; selection-color: #ffffff; }"
+                "QTreeView::item:selected, QListWidget::item:selected { background-color: #45475a; color: #ffffff; }"
+                "QTreeView::item:hover, QListWidget::item:hover { background-color: #313244; color: #ffffff; }"
+                "QTabBar::tab { background-color: #181825; color: #a6adc8; padding: 4px 10px; border: 1px solid #313244; }"
+                "QTabBar::tab:selected { background-color: #313244; color: #ffffff; }"
+                "QHeaderView::section { background-color: #181825; color: #cdd6f4; border: 1px solid #313244; padding: 3px; }"
+                "QToolTip { background-color: #1e1e2e; color: #cdd6f4; border: 1px solid #45475a; }"
+            )
+            if app is not None:
+                app.setStyleSheet(dark_qss)
+            self.setStyleSheet(dark_qss)
+            if hasattr(self, "main_toolbar"):
+                self.main_toolbar.setStyleSheet(
+                    "QToolBar { background-color: #181825; color: #cdd6f4; border-bottom: 1px solid #313244; spacing: 4px; padding: 2px 6px; }"
+                    "QToolBar::separator { background-color: #45475a; width: 1px; margin: 4px 4px; }"
+                    "QToolButton { background-color: transparent; color: #cdd6f4; padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
+                    "QToolButton:hover { background-color: #313244; color: #ffffff; }"
+                    "QToolButton:pressed { background-color: #45475a; }"
+                    "QToolButton:checked { background-color: #1f6feb; color: #ffffff; }"
+                    "QToolButton:disabled { color: #6c7086; }"
+                )
+            self.emacs_hint_bar.setStyleSheet(
+                "background-color: #11111b; color: #a6e3a1; border-top: 1px solid #313244; font-size: 11px;"
             )
 
     def _update_cursor_status(self) -> None:
@@ -1523,7 +1672,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.tex_compile_and_view()
         elif ext == ".py" and self.current_file:
             if self.save_file():
-                self._on_minibuffer_run(f"python3 {self.current_file.name}")
+                self._on_minibuffer_run(f'"{sys.executable}" "{self.current_file.name}"')
         elif ext in (".md", ".html", ".htm", ".csv", ".tsv", ".json", ".xyz"):
             self.toggle_markdown_preview(True)
         else:
@@ -2030,7 +2179,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             items.append((line_no, f"{msg}{hint}"))
         self._show_grammar_results("LanguageTool API Grammar Check", items)
 
-    def open_terminal_pane(self) -> None:
+    def open_terminal_pane(self) -> TerminalPane:
         cwd = str(self.current_file.parent) if self.current_file else str(Path.cwd())
         term = TerminalPane(cwd, self)
         visible_count = (
@@ -2073,6 +2222,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         elif not self.md_preview.isHidden():
             self._set_preview_half_window(self.md_preview)
         term.input.setFocus()
+        return term
 
     def run_command_minibuffer(self) -> None:
         self.minibuffer.ask("Run:", "", self._on_minibuffer_run)
@@ -2283,7 +2433,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         return True
 
     def save_file_as(self) -> bool:
-        path, _ = QFileDialog.getSaveFileName(self, "Save File As")
+        default_dir = ""
+        if self.current_file is not None:
+            default_dir = str(self.current_file)
+        elif self.collab.is_connected() and self.collab.room:
+            r = self.collab.room
+            default_dir = r if "." in r else f"{r}.tex"
+        elif "\\documentclass" in self.editor.toPlainText() or "\\begin{document}" in self.editor.toPlainText():
+            default_dir = "document.tex"
+        path, _ = QFileDialog.getSaveFileName(self, "Save File As", default_dir)
         if not path:
             return False
         self.current_file = Path(path)
@@ -2291,24 +2449,461 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.editor.highlighter.set_extension(self.current_file.suffix)
         return self.save_file()
 
+    def _find_tailscale_bin(self) -> str | None:
+        ts_bin = shutil.which("tailscale")
+        if ts_bin:
+            return ts_bin
+        if sys.platform == "win32":
+            for cand in (
+                Path(r"C:\Program Files\Tailscale\tailscale.exe"),
+                Path(r"C:\Program Files (x86)\Tailscale\tailscale.exe"),
+            ):
+                if cand.is_file():
+                    return str(cand)
+        elif sys.platform == "darwin":
+            cand = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+            if cand.is_file():
+                return str(cand)
+        return None
+
+    def _run_in_terminal_or_open(self, cmd: str, track_collab_term: bool = False) -> None:
+        if sys.platform == "win32":
+            subprocess.Popen(["cmd", "/k", cmd])
+            return
+        term = self.open_terminal_pane()
+        if track_collab_term:
+            self._collab_setup_term = term
+        QTimer.singleShot(300, lambda: term._write_bytes((cmd + "\n").encode("utf-8")))
+
+    def collab_tailscale_setup(self) -> None:
+        """Check Tailscale installation and login state; install or sign in if needed."""
+        ts_bin = self._find_tailscale_bin()
+        if not ts_bin:
+            reply = QMessageBox.question(
+                self,
+                "Install Tailscale",
+                "Tailscale is not installed on this computer.\n"
+                "Tailscale is required for encrypted, zero-config internet collaboration.\n\n"
+                "Do you want to install Tailscale now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            if sys.platform == "win32":
+                if shutil.which("winget"):
+                    self._run_in_terminal_or_open(
+                        "winget install -e --id Tailscale.Tailscale --accept-source-agreements --accept-package-agreements"
+                    )
+                    QMessageBox.information(
+                        self,
+                        "Installing Tailscale",
+                        "Tailscale installation started in the terminal below.\n"
+                        "Once finished, sign in via the Tailscale tray icon, then click Tools -> Quick Connect Collab.",
+                    )
+                else:
+                    from PyQt6.QtCore import QUrl
+                    from PyQt6.QtGui import QDesktopServices
+                    QDesktopServices.openUrl(QUrl("https://tailscale.com/download/windows"))
+            elif sys.platform == "darwin":
+                if shutil.which("brew"):
+                    self._run_in_terminal_or_open("brew install --cask tailscale && open -a Tailscale")
+                else:
+                    from PyQt6.QtCore import QUrl
+                    from PyQt6.QtGui import QDesktopServices
+                    QDesktopServices.openUrl(QUrl("https://tailscale.com/download/mac"))
+            else:
+                self._run_in_terminal_or_open(
+                    "echo 'Installing Tailscale and signing in (this pane closes once connected)...' && curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up && exit",
+                    track_collab_term=True,
+                )
+            return
+
+        ts_ip, _ = self._detect_collab_ips()
+        if ts_ip:
+            QMessageBox.information(
+                self,
+                "Tailscale Ready",
+                f"Tailscale is installed and connected!\n\nYour Tailscale IP: {ts_ip}\n\n"
+                "You can now use Tools -> Host Collab Server... or Tools -> Quick Connect Collab.",
+            )
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Sign in to Tailscale",
+            "Tailscale is installed, but not connected yet.\n\nDo you want to sign in / connect Tailscale now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        if sys.platform == "win32":
+            gui = Path(r"C:\Program Files\Tailscale\tailscale-ipn.exe")
+            if gui.is_file():
+                subprocess.Popen([str(gui)])
+            self._run_in_terminal_or_open(f'"{ts_bin}" up && exit')
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-a", "Tailscale"])
+        else:
+            self._run_in_terminal_or_open(
+                "echo 'Enter your password and open the login URL below. This pane closes once connected.' && sudo tailscale up && exit",
+                track_collab_term=True,
+            )
+
+    def _save_collab_prefs(self, host_port: str, room: str, user: str) -> None:
+        self._last_collab_host = host_port
+        self._last_collab_room = room
+        self._last_collab_user = user
+        try:
+            p = self._prefs_path()
+            data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+            data["collab_host"] = host_port
+            data["collab_room"] = room
+            data["collab_user"] = user
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    def _on_collab_status_changed(self, msg: str) -> None:
+        self.statusBar().showMessage(msg, 4000)
+        if not hasattr(self, "collab_button"):
+            return
+        if self.collab.is_connected():
+            setup_term = getattr(self, "_collab_setup_term", None)
+            if setup_term is not None:
+                try:
+                    setup_term._close_self()
+                except RuntimeError:
+                    pass
+                self._collab_setup_term = None
+            host_port = getattr(self, "_last_collab_host", "127.0.0.1:8765")
+            self.collab_button.setText(f"Collab: {self.collab.room} @ {host_port}")
+            self.collab_button.setStyleSheet("color: #2ea043; font-weight: bold;")
+            self.collab_button.setToolTip(
+                f"Connected as {self.collab.username}\nServer: {host_port}\nRoom: {self.collab.room}\nClick to view/copy connection info"
+            )
+        else:
+            self.collab_button.setText("Collab: Off")
+            self.collab_button.setStyleSheet("")
+            self.collab_button.setToolTip("Click for Collab connection info or Quick Connect")
+            if hasattr(self, "editor"):
+                self.editor.clear_remote_cursors()
+
+    def show_collab_info_dialog(self) -> None:
+        from PyQt6.QtWidgets import QApplication
+        connected = self.collab.is_connected()
+        if not connected:
+            self.collab_quick_connect()
+            return
+        host_port = getattr(self, "_last_collab_host", "127.0.0.1:8765")
+        if self.collab.is_ws_target(host_port):
+            share_text = host_port
+            info_lines = [
+                "Status: Connected (Cloud WebSocket)",
+                f"Invite URL: {host_port}",
+                f"Room: {self.collab.room}",
+                f"Your name: {self.collab.username}",
+            ]
+        else:
+            ts_ip, lan_ip = self._detect_collab_ips()
+            port = getattr(self, "_collab_port", 8765)
+            share_host = f"{ts_ip}:{port}" if ts_ip and host_port.startswith(("127.0.0.1", "localhost")) else host_port
+            info_lines = [
+                "Status: Connected",
+                f"Server (host:port): {host_port}",
+                f"Room: {self.collab.room}",
+                f"Your name: {self.collab.username}",
+            ]
+            if ts_ip:
+                info_lines.append(f"Your Tailscale IP: {ts_ip}:{port}")
+            if lan_ip:
+                info_lines.append(f"Your LAN IP: {lan_ip}:{port}")
+            share_text = f"{share_host}/{self.collab.room}"
+        box = QMessageBox(self)
+        box.setWindowTitle("Collab Connection Info")
+        box.setText("\n".join(info_lines))
+        copy_btn = box.addButton("Copy Share Info", QMessageBox.ButtonRole.ActionRole)
+        disc_btn = box.addButton("Disconnect", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() is copy_btn:
+            QApplication.clipboard().setText(share_text)
+            self.statusBar().showMessage("Copied collab share info to clipboard", 3000)
+        elif box.clickedButton() is disc_btn:
+            self.collab.disconnect_room()
+
+    def collab_set_relay_url(self) -> None:
+        cur = getattr(self, "_collab_relay_url", "")
+        url, ok = QInputDialog.getText(
+            self,
+            "Set Cloud Collab Relay URL",
+            "Enter your Cloudflare Worker / WebSocket relay URL\n(e.g. wss://agemacs-collab.yourname.workers.dev)\nLeave empty to use local Tailscale/LAN mode:",
+            text=cur,
+        )
+        if not ok:
+            return
+        cleaned = url.strip().rstrip("/")
+        if cleaned.lower().startswith("https://"):
+            cleaned = "wss://" + cleaned[8:]
+        elif cleaned.lower().startswith("http://"):
+            cleaned = "ws://" + cleaned[7:]
+        self._collab_relay_url = cleaned
+        try:
+            p = self._prefs_path()
+            data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+            data["collab_relay_url"] = cleaned
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except (OSError, json.JSONDecodeError):
+            pass
+        self.statusBar().showMessage(
+            f"Cloud relay set to {cleaned}" if cleaned else "Cleared cloud relay (using local/Tailscale mode)",
+            3500,
+        )
+
+    def _connect_collab_with(self, host_port: str, room: str, user: str) -> None:
+        self._save_collab_prefs(host_port, room, user)
+        self.collab.connect_to_target(host_port, room, user, self.editor.toPlainText())
+
+    def collab_one_click_share(self) -> None:
+        """Start collab session and copy a single invite code/URL in 1 click."""
+        from PyQt6.QtWidgets import QApplication
+        room = (self.current_file.name if self.current_file else "paper").replace("/", "_")
+        user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "host"
+        relay = getattr(self, "_collab_relay_url", "").strip().rstrip("/")
+        if relay:
+            invite = f"{relay}/{room}"
+            self._connect_collab_with(invite, room, user)
+            QApplication.clipboard().setText(invite)
+            self.statusBar().showMessage(f"Cloud share live! Invite copied: {invite}", 5000)
+            QMessageBox.information(
+                self,
+                "1-Click Cloud Share Live",
+                f"Session is live on your 24/7 Cloud Relay and invite URL is copied:\n\n"
+                f"  {invite}\n\n"
+                f"Send this URL to your collaborator — they just click 'Join' in agemacs (no Tailscale needed!).",
+            )
+            return
+
+        port = getattr(self, "_collab_port", 8765)
+        proc = getattr(self, "_collab_proc", None)
+        if proc is None or proc.poll() is not None:
+            srv_script = Path(__file__).resolve().parent / "collab_server.py"
+            if not srv_script.is_file():
+                QMessageBox.warning(self, "Collab Error", f"Server script not found:\n{srv_script}")
+                return
+            kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self._collab_proc = subprocess.Popen(
+                [sys.executable, str(srv_script), "--host", "0.0.0.0", "--port", str(port)],
+                **kwargs,
+            )
+            self._collab_port = port
+
+        room = (self.current_file.name if self.current_file else "paper").replace("/", "_")
+        user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "host"
+        # Connect host locally (preserve Tailscale/LAN IP for sharing)
+        self.collab.connect_to_room("127.0.0.1", port, room, user, self.editor.toPlainText())
+        self._last_collab_host = f"127.0.0.1:{port}"
+        self._last_collab_room = room
+        self._last_collab_user = user
+
+        ts_ip, lan_ip = self._detect_collab_ips()
+        if not ts_ip:
+            setup_ans = QMessageBox.question(
+                self,
+                "First-Time Internet Setup (Tailscale)",
+                "Tailscale is not connected yet, so this share would only work on the same Wi-Fi/LAN.\n\n"
+                "Do you want to set up / sign in to Tailscale now for internet sharing?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if setup_ans == QMessageBox.StandardButton.Yes:
+                self.collab_tailscale_setup()
+                return
+        share_ip = ts_ip or lan_ip or "127.0.0.1"
+        invite = f"{share_ip}:{port}/{room}"
+        QApplication.clipboard().setText(invite)
+        self.statusBar().showMessage(f"Sharing live! Invite copied: {invite}", 5000)
+
+        note = (
+            "Over-the-internet via Tailscale."
+            if ts_ip
+            else "Same Wi-Fi / LAN only (for internet, run Tools -> Collab Setup (Tailscale)...)."
+        )
+        QMessageBox.information(
+            self,
+            "1-Click Share Live",
+            f"Session is live and invite code is copied to your clipboard:\n\n"
+            f"  {invite}\n\n"
+            f"({note})\n"
+            f"Send this code to your collaborator — they just click 'Join' in agemacs.",
+        )
+
+    def collab_one_click_join(self) -> None:
+        """Join a shared session using a single invite URL/code, auto-filled from clipboard."""
+        from PyQt6.QtWidgets import QApplication
+        clip = (QApplication.clipboard().text() or "").strip()
+        is_clip_invite = (
+            self.collab.is_ws_target(clip) or (":" in clip and "/" in clip and " " not in clip)
+        )
+        default_invite = clip if is_clip_invite else (
+            getattr(self, "_last_collab_host", "")
+            if self.collab.is_ws_target(getattr(self, "_last_collab_host", ""))
+            else f"{getattr(self, '_last_collab_host', '')}/{getattr(self, '_last_collab_room', '')}".strip("/")
+        )
+        invite, ok = QInputDialog.getText(
+            self,
+            "1-Click Join Session",
+            "Paste Invite URL or Code (wss://... or host:port/room):",
+            text=default_invite,
+        )
+        if not ok or not invite.strip():
+            return
+        raw = invite.strip()
+        user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "guest"
+        if self.collab.is_ws_target(raw):
+            # Extract room name from URL path (e.g. wss://worker.dev/paper -> room='paper')
+            from urllib.parse import urlparse
+            parsed = urlparse(raw)
+            room = parsed.path.strip("/").split("/")[-1] if parsed.path.strip("/") else (
+                self.current_file.name if self.current_file else "paper"
+            )
+            self._connect_collab_with(raw, room, user)
+            return
+
+        if "/" in raw:
+            host_port, _, room = raw.partition("/")
+        else:
+            host_port, room = raw, (self.current_file.name if self.current_file else "paper")
+        host_only = host_port.strip().partition(":")[0]
+        if host_only.startswith("100.") and not self._detect_collab_ips()[0]:
+            self._save_collab_prefs(host_port.strip(), room.strip() or "paper", user)
+            ans = QMessageBox.question(
+                self,
+                "First-Time Setup Needed (Tailscale)",
+                "This invite uses a Tailscale address, and Tailscale is not connected on this computer yet.\n\n"
+                "Do you want to install / sign in to Tailscale now? (Your invite code is saved — click 'Quick Connect Collab' once signed in.)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                self.collab_tailscale_setup()
+                return
+        self._connect_collab_with(host_port.strip(), room.strip() or "paper", user)
+
+    def collab_quick_connect(self) -> None:
+        """One-click connect using saved collab address/room, or prompt if not saved yet."""
+        host_port = getattr(self, "_last_collab_host", "")
+        room = getattr(self, "_last_collab_room", "")
+        user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "author"
+        if host_port and room:
+            self._connect_collab_with(host_port, room, user)
+            return
+        self.collab_connect_dialog()
+
+    def _detect_collab_ips(self) -> tuple[str | None, str | None]:
+        """Return (tailscale_ipv4, lan_ipv4) if available."""
+        ts_ip = None
+        ts_bin = self._find_tailscale_bin()
+        if ts_bin:
+            try:
+                out = subprocess.check_output(
+                    [ts_bin, "ip", "-4"], stderr=subprocess.DEVNULL, text=True, timeout=2
+                ).strip()
+                if out:
+                    ts_ip = out.splitlines()[0].strip()
+            except Exception:
+                pass
+        lan_ip = None
+        try:
+            import socket
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                lan_ip = s.getsockname()[0]
+        except Exception:
+            pass
+        return ts_ip, lan_ip
+
+    def collab_host_server(self) -> None:
+        proc = getattr(self, "_collab_proc", None)
+        if proc is not None and proc.poll() is None:
+            ts_ip, lan_ip = self._detect_collab_ips()
+            port = getattr(self, "_collab_port", 8765)
+            lines = [f"Collab server is already running on port {port}."]
+            if ts_ip:
+                lines.append(f"Tailscale address to share: {ts_ip}:{port}")
+            if lan_ip:
+                lines.append(f"Local LAN address: {lan_ip}:{port}")
+            QMessageBox.information(self, "Collab Server Running", "\n".join(lines))
+            return
+
+        port, ok = QInputDialog.getInt(self, "Host Collab Server", "TCP Port:", 8765, 1024, 65535)
+        if not ok:
+            return
+        srv_script = Path(__file__).resolve().parent / "collab_server.py"
+        if not srv_script.is_file():
+            QMessageBox.warning(self, "Collab Error", f"Server script not found:\n{srv_script}")
+            return
+        kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self._collab_proc = subprocess.Popen(
+            [sys.executable, str(srv_script), "--host", "0.0.0.0", "--port", str(port)],
+            **kwargs,
+        )
+        self._collab_port = port
+        ts_ip, lan_ip = self._detect_collab_ips()
+        lines = [f"Collab server started on port {port}."]
+        if ts_ip:
+            lines.append(f"\nShare this Tailscale address with collaborators:\n  {ts_ip}:{port}")
+        else:
+            lines.append("\n(Tailscale is not connected yet — run Tools -> Collab Setup (Tailscale)... if collaborating over the internet.)")
+        if lan_ip:
+            lines.append(f"\nSame-Wi-Fi / LAN address:\n  {lan_ip}:{port}")
+        lines.append(f"\nConnect yourself to 127.0.0.1:{port} now?")
+        ans = QMessageBox.question(
+            self,
+            "Collab Server Started",
+            "\n".join(lines),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        self.statusBar().showMessage(f"Collab server listening on port {port}", 4000)
+        if ans == QMessageBox.StandardButton.Yes:
+            self._last_collab_host = f"127.0.0.1:{port}"
+            self.collab_connect_dialog()
+
+    def collab_stop_server(self) -> None:
+        proc = getattr(self, "_collab_proc", None)
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            self._collab_proc = None
+            self.statusBar().showMessage("Collab server stopped", 3000)
+        else:
+            self.statusBar().showMessage("No local collab server is running", 3000)
+
     def collab_connect_dialog(self) -> None:
-        host_port, ok1 = QInputDialog.getText(self, "Collab Host", "Server (host:port):", text="127.0.0.1:8765")
+        default_host = getattr(self, "_last_collab_host", "127.0.0.1:8765") or "127.0.0.1:8765"
+        host_port, ok1 = QInputDialog.getText(self, "Collab Host", "Server (host:port):", text=default_host)
         if not ok1 or not host_port.strip():
             return
-        host, _, port_s = host_port.strip().partition(":")
-        port = int(port_s) if port_s.isdigit() else 8765
-        room, ok2 = QInputDialog.getText(self, "Collab Room", "Room name:", text=self.current_file.name if self.current_file else "paper")
+        default_room = getattr(self, "_last_collab_room", "") or (self.current_file.name if self.current_file else "paper")
+        room, ok2 = QInputDialog.getText(self, "Collab Room", "Room name:", text=default_room)
         if not ok2 or not room.strip():
             return
-        user, ok3 = QInputDialog.getText(self, "Collab Name", "Your name:", text=os.environ.get("USER", "author"))
+        default_user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "author"
+        user, ok3 = QInputDialog.getText(self, "Collab Name", "Your name:", text=default_user)
         if not ok3 or not user.strip():
             return
-        self.collab.connect_to_room(host, port, room.strip(), user.strip(), self.editor.toPlainText())
+        self._connect_collab_with(host_port.strip(), room.strip(), user.strip())
 
     def _on_local_contents_change(self, pos: int, removed: int, added: int) -> None:
         if self._applying_remote:
             return
-        if self.collab.socket.state() != self.collab.socket.SocketState.ConnectedState:
+        if not self.collab.is_connected():
             return
         added_text = self.editor.toPlainText()[pos : pos + added] if added > 0 else ""
         c = self.editor.textCursor()
@@ -2334,6 +2929,18 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self._applying_remote = False
         self.editor.set_remote_cursor(sender, line, col)
         self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
+
+    def _schedule_collab_cursor(self) -> None:
+        if not self._applying_remote and self.collab.is_connected():
+            self._collab_cursor_timer.start()
+
+    def _send_collab_cursor(self) -> None:
+        if self.collab.is_connected():
+            c = self.editor.textCursor()
+            self.collab.send_cursor(c.blockNumber() + 1, c.positionInBlock() + 1)
+
+    def _on_collab_remote_cursor(self, sender: str, line: int, col: int) -> None:
+        self.editor.set_remote_cursor(sender, line, col)
 
     def _schedule_collab_update(self) -> None:
         if not self._applying_remote:
@@ -2402,6 +3009,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             return
         if isinstance(data.get("keybindings"), dict):
             self._custom_keybindings = {str(k): str(v) for k, v in data["keybindings"].items()}
+        if data.get("collab_host"):
+            self._last_collab_host = str(data["collab_host"])
+        if data.get("collab_room"):
+            self._last_collab_room = str(data["collab_room"])
+        if data.get("collab_user"):
+            self._last_collab_user = str(data["collab_user"])
+        if data.get("collab_relay_url"):
+            self._collab_relay_url = str(data["collab_relay_url"])
         if data.get("mode") in ("standard", "emacs", "vim"):
             self.editor.set_mode(data["mode"])
         if data.get("theme"):
@@ -2453,6 +3068,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
     def closeEvent(self, event) -> None:
         if self._confirm_discard():
+            self.collab_stop_server()
             try:
                 p = self._prefs_path()
                 data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}

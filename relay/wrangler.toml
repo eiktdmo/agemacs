@@ -1,0 +1,12 @@
+name = "agemacs-collab"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "COLLAB_ROOM", class_name = "CollabRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CollabRoom"]

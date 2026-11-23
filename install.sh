@@ -22,6 +22,14 @@ chmod +x "$DIR/agemacs" "$DIR/editor.py" "$DIR/agemacs.command"
 mkdir -p "$HOME/.local/bin"
 ln -sf "$DIR/agemacs" "$HOME/.local/bin/agemacs"
 
+if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
+    for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+        if [ -f "$rc" ] && ! grep -q '\.local/bin' "$rc"; then
+            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$rc"
+        fi
+    done
+fi
+
 if [ -d "$HOME/.local/share/applications" ]; then
     cat > "$HOME/.local/share/applications/agemacs.desktop" <<EOF
 [Desktop Entry]

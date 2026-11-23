@@ -105,7 +105,12 @@ class TexToolsMixin:
 
     def tex_compile_and_view(self, _from_auto: bool = False) -> None:
         target = self._resolve_tex_root()
-        if not target or target.suffix.lower() != ".tex":
+        if target is None and not _from_auto:
+            txt = self.editor.toPlainText()
+            if self.collab.is_connected() or "\\documentclass" in txt or "\\begin{document}" in txt:
+                if self.save_file_as():
+                    target = self._resolve_tex_root()
+        if not target or (target.suffix.lower() != ".tex" and "\\documentclass" not in self.editor.toPlainText()):
             self.statusBar().showMessage("Open or save a .tex file first", 2500)
             return
         if not _from_auto and not self.save_file():
@@ -115,6 +120,15 @@ class TexToolsMixin:
             return
         cwd = str(target.parent)
         engine = getattr(self, "_tex_engine", "pdflatex")
+        if not shutil.which(engine):
+            QMessageBox.warning(
+                self,
+                "LaTeX Not Found",
+                f"'{engine}' was not found on this system.\n\n"
+                "On Ubuntu / Debian / WSL, install it with:\n"
+                "  sudo apt update && sudo apt install -y texlive-latex-base texlive-latex-extra poppler-utils",
+            )
+            return
         self.statusBar().showMessage(f"Compiling {target.name} ({engine})...", 0)
         if hasattr(self, "emacs_modeline"):
             self.emacs_modeline.setText(f"-UUU:----F1  {target.name}   [Compiling...]")

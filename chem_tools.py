@@ -277,7 +277,7 @@ def parse_chem_output(text: str) -> dict:
     latex_tbl = (
         "\\begin{table}[h]\n\\centering\n\\begin{tabular}{lr}\n\\hline\n"
         "Property & Value \\\\\n\\hline\n"
-        + "\n".join(f"{k.replace('_', '\\_')} & {v} \\\\" for k, v in rows)
+        + "\n".join(f"{k} & {v} \\\\".replace("_", "\\_") for k, v in rows)
         + "\n\\hline\n\\end{tabular}\n\\end{table}\n"
     )
     md_tbl = (
@@ -364,7 +364,7 @@ def build_relative_energy_table(entries: list[tuple[str, str]], temp_k: float = 
     latex_tbl = (
         "\\begin{table}[h]\n\\centering\n\\begin{tabular}{lrrrrl}\n\\hline\n"
         "Species & E (Eh) & $\\Delta E$ (kcal/mol) & $\\Delta E$ (kJ/mol) & Pop. & Type \\\\\n\\hline\n"
-        + "\n".join(f"{n.replace('_', '\\_')} & {e} & {dk} & {dj} & {p} & {t} \\\\" for n, e, dk, dj, p, t in rows)
+        + "\n".join(f"{n} & {e} & {dk} & {dj} & {p} & {t} \\\\".replace("_", "\\_") for n, e, dk, dj, p, t in rows)
         + "\n\\hline\n\\end{tabular}\n\\end{table}\n"
     )
     md_tbl = (
@@ -450,13 +450,11 @@ def find_agymolden_command() -> list[str] | None:
         here.parent / "agymolden",
         here.parent.parent / "newagy",
         here.parent.parent / "agymolden",
-        home / "Insync" / "Desktop" / "newagy",
-        home / "Desktop" / "newagy",
-        home / "Desktop" / "agymolden",
+        home / "Programs" / "agymolden",
+        home / "Programs" / "newagy",
         home / "newagy",
         home / "agymolden",
         Path("/opt/agymolden"),
-        Path("/home/andres/Insync/Desktop/newagy"),
     ]
     for d in candidates:
         if d is None or not d.is_dir():

@@ -240,7 +240,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         t = THEMES[theme_name]
         self.setStyleSheet(
             f"QPlainTextEdit {{ background-color: {t['bg']}; color: {t['fg']}; "
-            f"selection-background-color: {t['sel_bg']}; border: none; }}"
+            f"selection-background-color: {t['sel_bg']}; selection-color: {t['fg']}; border: none; }}"
         )
         self.highlight_current_line()
         self.line_number_area.update()
@@ -291,9 +291,18 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
     def set_remote_cursor(self, sender: str, line: int, col: int) -> None:
         self._remote_cursors[sender] = (line, col)
         self.highlight_current_line()
+        self.viewport().update()
+
+    def clear_remote_cursors(self) -> None:
+        self._remote_cursors.clear()
+        self.highlight_current_line()
+        self.viewport().update()
+
+    def _remote_cursor_color(self, sender: str) -> QColor:
+        palette = ("#e06c75", "#61afef", "#98c379", "#c678dd", "#e5c07b", "#56b6c2")
+        return QColor(palette[sum(ord(ch) for ch in sender) % len(palette)])
 
     def _remote_cursor_selections(self) -> list[QTextEdit.ExtraSelection]:
-        palette = ("#e06c75", "#61afef", "#98c379", "#c678dd", "#e5c07b", "#56b6c2")
         res: list[QTextEdit.ExtraSelection] = []
         for sender, (line, col) in self._remote_cursors.items():
             block = self.document().findBlockByNumber(max(0, line - 1))
@@ -301,16 +310,51 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                 continue
             pos = block.position() + min(max(0, col - 1), len(block.text()))
             sel = QTextEdit.ExtraSelection()
-            color = palette[sum(ord(ch) for ch in sender) % len(palette)]
-            sel.format.setBackground(QColor(color))
-            sel.format.setForeground(QColor("#ffffff"))
+            color = self._remote_cursor_color(sender)
+            tint = QColor(color)
+            tint.setAlpha(45)
+            sel.format.setBackground(tint)
+            sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
             c = self.textCursor()
             c.setPosition(pos)
-            if pos < block.position() + len(block.text()):
-                c.setPosition(pos + 1, QTextCursor.MoveMode.KeepAnchor)
+            c.clearSelection()
             sel.cursor = c
             res.append(sel)
         return res
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self._remote_cursors:
+            return
+        painter = QPainter(self.viewport())
+        badge_font = QFont(self.font())
+        badge_font.setPointSize(max(8, badge_font.pointSize() - 3))
+        badge_font.setBold(True)
+        painter.setFont(badge_font)
+        fm = painter.fontMetrics()
+        vp_w = self.viewport().width()
+        for sender, (line, col) in list(self._remote_cursors.items()):
+            block = self.document().findBlockByNumber(max(0, line - 1))
+            if not block.isValid():
+                continue
+            pos = block.position() + min(max(0, col - 1), len(block.text()))
+            c = self.textCursor()
+            c.setPosition(pos)
+            rect = self.cursorRect(c)
+            if rect.bottom() < 0 or rect.top() > self.viewport().height():
+                continue
+            color = self._remote_cursor_color(sender)
+            # Draw 2px vertical cursor bar (always visible, including at end of line)
+            painter.fillRect(rect.left(), rect.top(), 2, max(12, rect.height()), color)
+            # Draw Overleaf-style floating name badge
+            label = sender[:14]
+            tw = fm.horizontalAdvance(label) + 8
+            th = fm.height() + 2
+            bx = max(2, min(rect.left(), vp_w - tw - 2))
+            by = rect.top() - th if rect.top() >= th else rect.bottom()
+            painter.fillRect(bx, by, tw, th, color)
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(bx + 4, by + fm.ascent() + 1, label)
 
     def _matching_brace_selections(self) -> list[QTextEdit.ExtraSelection]:
         doc = self.document()

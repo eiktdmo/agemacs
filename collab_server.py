@@ -51,6 +51,12 @@ class CollabServer:
                         if peer is not writer:
                             peer.write(payload)
                             await peer.drain()
+                elif mtype == "cursor":
+                    payload = (json.dumps(msg) + "\n").encode("utf-8")
+                    for peer in list(self.rooms.get(room, ())):
+                        if peer is not writer:
+                            peer.write(payload)
+                            await peer.drain()
         except (ConnectionResetError, asyncio.CancelledError):
             pass
         finally:

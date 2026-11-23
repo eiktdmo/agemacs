@@ -67,7 +67,7 @@ Lightweight, cross-platform PyQt6 scientific text editor with **Emacs / Vim / St
 
 `agemacs` and `AgyMolden` communicate via local IPC sockets (`agemacs_companion_ipc` and `agymolden_companion_ipc`) so switching back and forth reuses your open windows without spawning duplicates:
 
-- **Automatic discovery**: Place `agemacs` and `newagy` (`agymolden`) as sibling folders (e.g., `~/Desktop/agyprojects/agemacs` and `~/Desktop/newagy`, or `~/agemacs` and `~/agymolden`), or add both to `PATH`.
+- **Automatic discovery**: Place `agemacs` and `agymolden` (`newagy`) as sibling folders (e.g., `~/Programs/agemacs` and `~/Programs/agymolden`, or `~/agemacs` and `~/agymolden`), or add both to `PATH`.
 - **Custom directory override**: If installed in custom locations on classroom machines, set environment variables:
   - `AGYMOLDEN_DIR=/path/to/newagy`
   - `AGEMACS_DIR=/path/to/agemacs`
@@ -108,3 +108,112 @@ python3 doctor.py          # Check Python, PyQt6, LaTeX/PDF tools, Spellcheck, a
 python3 doctor.py --fix    # Automatically install missing PyQt6
 python3 test_agemacs.py    # Run all 13 offscreen automated safeguard test suites
 ```
+
+---
+
+## 5. Real-Time & Asynchronous Collaboration (Overleaf Replacement)
+
+`agemacs` supports **Overleaf-style multi-user cursors** (colored vertical carets + floating name badges) and both **synchronous** (live) and **asynchronous** (24/7 cloud-saved) editing.
+
+### A. 1-Click Cloud Relay (`wss://` via Cloudflare Workers — $0/month, No VPN)
+1. **One-time deploy** *(requires a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and Node.js)*:
+   ```bash
+   cd relay
+   npx wrangler login
+   npx wrangler deploy
+   ```
+   Copy the printed URL (e.g., `https://agemacs-collab.<your-subdomain>.workers.dev`).
+2. **Save in `agemacs`** *(one time)*: **Tools → Set Cloud Relay URL (wss://)...** → paste the URL.
+3. **Host**: Open your `.tex` file (save with a unique filename first if creating a second document) and click **`Share`** in the toolbar. Your invite URL (e.g., `wss://.../paper.tex`) is copied to your clipboard.
+4. **Collaborator (Windows / macOS / Linux / WSL)**: Copy the invite URL, click **`Join`** in the toolbar, and press **Enter**.
+5. **Asynchronous workflow**:
+   - Collaborators can edit anytime even when the host is offline; Cloudflare Durable Objects persist the latest text 24/7.
+   - When you return later, open the file and click **Tools → Quick Connect Collab** (or **`Share`** on that file) to pull the latest cloud edits. If you have unsaved local edits, `agemacs` opens the cloud version side-by-side in a right pane so nothing is overwritten.
+
+### B. Local Wi-Fi / Tailscale Mode (No Cloud Account Needed)
+- **Tools → Collab Setup (Tailscale)...**: Automatically checks/installs Tailscale and opens login.
+- **Share / Join** (without a Cloud Relay URL): Starts `collab_server.py` locally and generates a `<tailscale-or-lan-ip>:8765/<room>` invite code.
+
+---
+
+## 6. Handling Multi-File Projects with Figures & Folders
+
+Organize larger LaTeX papers cleanly in subfolders:
+```text
+my-paper/
+├── main.tex
+├── references.bib
+├── sections/
+│   ├── intro.tex
+│   └── methods.tex
+└── figures/
+    ├── scheme1.pdf
+    └── spectrum.png
+```
+
+- **Relative paths**: Reference figures and sub-files relative to `main.tex`:
+  ```latex
+  \includegraphics[width=0.8\linewidth]{figures/scheme1.pdf}
+  \input{sections/intro.tex}
+  ```
+- **Compile from any sub-file**: Add this magic comment as line 1 of `sections/intro.tex` (and other sub-files):
+  ```latex
+  % !TEX root = ../main.tex
+  ```
+  Pressing `Ctrl+Enter` (or **Compile**) inside `sections/intro.tex` automatically compiles `main.tex`.
+- **Browse files & figures**: Click **`Files`** in the toolbar to toggle the project directory tree.
+- **Sharing figures & folders with collaborators**:
+  - `Share` / `Join` syncs the active `.tex` document text. To share `figures/`, `.bib`, and folder structure across computers, keep the project folder in **GitHub** (Section 7) or a shared **Google Drive / Dropbox / OneDrive** folder, and use **`Share` / `Join`** for live `.tex` editing.
+
+---
+
+## 7. Version Control (Git & GitHub)
+
+Use Git inside `agemacs`'s embedded terminal (`F12`) to keep full Overleaf-style revision history for your papers and sync folders/figures across computers.
+
+### A. Initialize Git in a LaTeX Project
+1. Press `F12` in `agemacs` to open the embedded terminal inside your project folder.
+2. Create a `.gitignore` so generated LaTeX build files aren't committed:
+   ```bash
+   cat > .gitignore <<'EOF'
+   *.aux
+   *.log
+   *.out
+   *.pdf
+   *.synctex.gz
+   *.toc
+   *.bbl
+   *.blg
+   *.fls
+   *.fdb_latexmk
+   EOF
+   ```
+3. Initialize and push to a GitHub repository:
+   ```bash
+   git init
+   git add .
+   git commit -m "Initial paper draft"
+   git branch -M main
+   git remote add origin https://github.com/<your-user>/<your-paper>.git
+   git push -u origin main
+   ```
+
+### B. Daily Sync Workflow
+- **Before editing (pull collaborator changes & figures):**
+  ```bash
+  git pull origin main
+  ```
+- **After editing (save a version checkpoint):**
+  ```bash
+  git status
+  git add -A
+  git commit -m "Update methods section and Fig 2"
+  git push origin main
+  ```
+
+### C. Building the Cross-Platform Shareable Bundle (`< 1 MB`)
+To package `agemacs` itself for sharing with Windows, macOS, Linux, or WSL users without GitHub:
+```bash
+./scripts/make_oneclick_bundle.sh
+```
+This creates `Agemacs_OneClick_Bundle.zip` (~540 KB), which users extract and launch with `Run_Windows.bat` or `Run_Mac_or_Linux.sh`.
