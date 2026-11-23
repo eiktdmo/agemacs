@@ -562,15 +562,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.act_collab_join = act_collab_join
 
         act_collab_relay = QAction("Set Cloud &Relay URL (wss://)...", self)
-        act_collab_relay.setStatusTip("Configure your 24/7 Cloudflare Worker URL for Tailscale-free collab")
+        act_collab_relay.setStatusTip("Set up / configure your free 24/7 Cloudflare Worker relay for internet collab")
         act_collab_relay.triggered.connect(self.collab_set_relay_url)
         tools_menu.addAction(act_collab_relay)
 
         tools_menu.addSeparator()
-
-        act_collab_setup = QAction("Collab &Setup (Tailscale)...", self)
-        act_collab_setup.triggered.connect(self.collab_tailscale_setup)
-        tools_menu.addAction(act_collab_setup)
 
         act_collab_quick = QAction("&Quick Connect Collab", self)
         act_collab_quick.triggered.connect(self.collab_quick_connect)
@@ -2345,23 +2341,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.editor.highlighter.set_extension(self.current_file.suffix)
         return self.save_file()
 
-    def _find_tailscale_bin(self) -> str | None:
-        ts_bin = shutil.which("tailscale")
-        if ts_bin:
-            return ts_bin
-        if sys.platform == "win32":
-            for cand in (
-                Path(r"C:\Program Files\Tailscale\tailscale.exe"),
-                Path(r"C:\Program Files (x86)\Tailscale\tailscale.exe"),
-            ):
-                if cand.is_file():
-                    return str(cand)
-        elif sys.platform == "darwin":
-            cand = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
-            if cand.is_file():
-                return str(cand)
-        return None
-
     def _run_in_terminal_or_open(self, cmd: str, track_collab_term: bool = False) -> None:
         if sys.platform == "win32":
             subprocess.Popen(["cmd", "/k", cmd])
@@ -2370,80 +2349,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if track_collab_term:
             self._collab_setup_term = term
         QTimer.singleShot(300, lambda: term._write_bytes((cmd + "\n").encode("utf-8")))
-
-    def collab_tailscale_setup(self) -> None:
-        """Check Tailscale installation and login state; install or sign in if needed."""
-        ts_bin = self._find_tailscale_bin()
-        if not ts_bin:
-            reply = QMessageBox.question(
-                self,
-                "Install Tailscale",
-                "Tailscale is not installed on this computer.\n"
-                "Tailscale is required for encrypted, zero-config internet collaboration.\n\n"
-                "Do you want to install Tailscale now?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                return
-            if sys.platform == "win32":
-                if shutil.which("winget"):
-                    self._run_in_terminal_or_open(
-                        "winget install -e --id Tailscale.Tailscale --accept-source-agreements --accept-package-agreements"
-                    )
-                    QMessageBox.information(
-                        self,
-                        "Installing Tailscale",
-                        "Tailscale installation started in the terminal below.\n"
-                        "Once finished, sign in via the Tailscale tray icon, then click Tools -> Quick Connect Collab.",
-                    )
-                else:
-                    from PyQt6.QtCore import QUrl
-                    from PyQt6.QtGui import QDesktopServices
-                    QDesktopServices.openUrl(QUrl("https://tailscale.com/download/windows"))
-            elif sys.platform == "darwin":
-                if shutil.which("brew"):
-                    self._run_in_terminal_or_open("brew install --cask tailscale && open -a Tailscale")
-                else:
-                    from PyQt6.QtCore import QUrl
-                    from PyQt6.QtGui import QDesktopServices
-                    QDesktopServices.openUrl(QUrl("https://tailscale.com/download/mac"))
-            else:
-                self._run_in_terminal_or_open(
-                    "echo 'Installing Tailscale and signing in (this pane closes once connected)...' && curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up && exit",
-                    track_collab_term=True,
-                )
-            return
-
-        ts_ip, _ = self._detect_collab_ips()
-        if ts_ip:
-            QMessageBox.information(
-                self,
-                "Tailscale Ready",
-                f"Tailscale is installed and connected!\n\nYour Tailscale IP: {ts_ip}\n\n"
-                "You can now use Tools -> Host Collab Server... or Tools -> Quick Connect Collab.",
-            )
-            return
-
-        reply = QMessageBox.question(
-            self,
-            "Sign in to Tailscale",
-            "Tailscale is installed, but not connected yet.\n\nDo you want to sign in / connect Tailscale now?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-        if sys.platform == "win32":
-            gui = Path(r"C:\Program Files\Tailscale\tailscale-ipn.exe")
-            if gui.is_file():
-                subprocess.Popen([str(gui)])
-            self._run_in_terminal_or_open(f'"{ts_bin}" up && exit')
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-a", "Tailscale"])
-        else:
-            self._run_in_terminal_or_open(
-                "echo 'Enter your password and open the login URL below. This pane closes once connected.' && sudo tailscale up && exit",
-                track_collab_term=True,
-            )
 
     def _save_collab_prefs(self, host_port: str, room: str, user: str) -> None:
         self._last_collab_host = host_port
@@ -2501,17 +2406,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 f"Your name: {self.collab.username}",
             ]
         else:
-            ts_ip, lan_ip = self._detect_collab_ips()
+            lan_ip = self._detect_lan_ip()
             port = getattr(self, "_collab_port", 8765)
-            share_host = f"{ts_ip}:{port}" if ts_ip and host_port.startswith(("127.0.0.1", "localhost")) else host_port
+            share_host = f"{lan_ip}:{port}" if lan_ip and host_port.startswith(("127.0.0.1", "localhost")) else host_port
             info_lines = [
                 "Status: Connected",
                 f"Server (host:port): {host_port}",
                 f"Room: {self.collab.room}",
                 f"Your name: {self.collab.username}",
             ]
-            if ts_ip:
-                info_lines.append(f"Your Tailscale IP: {ts_ip}:{port}")
             if lan_ip:
                 info_lines.append(f"Your LAN IP: {lan_ip}:{port}")
             share_text = f"{share_host}/{self.collab.room}"
@@ -2528,17 +2431,149 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         elif box.clickedButton() is disc_btn:
             self.collab.disconnect_room()
 
-    def collab_set_relay_url(self) -> None:
-        cur = getattr(self, "_collab_relay_url", "")
-        url, ok = QInputDialog.getText(
-            self,
-            "Set Cloud Collab Relay URL",
-            "Enter your Cloudflare Worker / WebSocket relay URL\n(e.g. wss://agemacs-collab.yourname.workers.dev)\nLeave empty to use local Tailscale/LAN mode:",
-            text=cur,
+    def _relay_dir(self) -> Path | None:
+        """Folder holding the Cloudflare Worker (worker.js + wrangler.toml), if shipped."""
+        roots = [Path(__file__).resolve().parent]
+        if getattr(sys, "_MEIPASS", None):
+            roots.insert(0, Path(sys._MEIPASS))
+        for root in roots:
+            cand = root / "relay"
+            if (cand / "wrangler.toml").is_file() and (cand / "worker.js").is_file():
+                return cand
+        return None
+
+    def _relay_setup_command(self, relay_dir: Path | None) -> str:
+        """Shell command that deploys the relay with wrangler on this OS."""
+        where = str(relay_dir) if relay_dir else "<agemacs folder>/relay"
+        if sys.platform == "win32":
+            return (
+                f'where npx >nul 2>nul && cd /d "{where}" && npx --yes wrangler login && npx --yes wrangler deploy '
+                "|| echo Setup did not finish. Node.js is required: winget install OpenJS.NodeJS.LTS, then reopen agemacs."
+            )
+        return (
+            "command -v npx >/dev/null || { echo 'Node.js is required: install it first (see the setup dialog).'; false; } && "
+            f'cd "{where}" && npx --yes wrangler login && npx --yes wrangler deploy'
         )
-        if not ok:
+
+    def collab_set_relay_url(self) -> None:
+        """Explain the one-time Cloudflare relay setup for every OS and store the relay URL."""
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        from PyQt6.QtWidgets import (
+            QApplication,
+            QDialog,
+            QDialogButtonBox,
+            QHBoxLayout,
+            QLabel,
+            QLineEdit,
+            QPushButton,
+            QTextBrowser,
+            QVBoxLayout,
+        )
+
+        relay_dir = self._relay_dir()
+        generic = "&lt;agemacs folder&gt;/relay"
+        here = str(relay_dir) if relay_dir else generic
+        cur_key = "win32" if sys.platform == "win32" else ("darwin" if sys.platform == "darwin" else "linux")
+        # Real path only for this computer's OS; other OS sections use a generic placeholder.
+        path_for = {k: (here if k == cur_key else generic) for k in ("win32", "darwin", "linux")}
+        path_for["win32"] = path_for["win32"].replace("/", "\\")
+        os_sections = {
+            "win32": (
+                "Windows",
+                "<ol>"
+                "<li>Install Node.js (LTS): <code>winget install OpenJS.NodeJS.LTS</code> in PowerShell, "
+                "or the installer from nodejs.org. Restart agemacs afterwards.</li>"
+                f"<li>In PowerShell or Command Prompt:<br><code>cd \"{path_for['win32']}\"</code><br>"
+                "<code>npx wrangler login</code><br><code>npx wrangler deploy</code></li>"
+                "</ol>",
+            ),
+            "darwin": (
+                "macOS",
+                "<ol>"
+                "<li>Install Node.js (LTS): <code>brew install node</code>, or the installer from nodejs.org.</li>"
+                f"<li>In Terminal:<br><code>cd \"{path_for['darwin']}\"</code><br>"
+                "<code>npx wrangler login</code><br><code>npx wrangler deploy</code></li>"
+                "</ol>",
+            ),
+            "linux": (
+                "Linux",
+                "<ol>"
+                "<li>Install Node.js: Fedora <code>sudo dnf install nodejs</code>; "
+                "Debian/Ubuntu <code>sudo apt install nodejs npm</code>; Arch <code>sudo pacman -S nodejs npm</code>. "
+                "If your distribution's Node.js is old and wrangler refuses to run, install the current LTS from nodejs.org.</li>"
+                f"<li>In a terminal (or agemacs's own, F12):<br><code>cd \"{path_for['linux']}\"</code><br>"
+                "<code>npx wrangler login</code><br><code>npx wrangler deploy</code></li>"
+                "</ol>",
+            ),
+        }
+        order = [cur_key] + [k for k in ("win32", "darwin", "linux") if k != cur_key]
+        missing = (
+            ""
+            if relay_dir
+            else "<p><b>Note:</b> the <code>relay</code> folder was not found next to this agemacs installation. "
+            "Get it from the agemacs repository (folder <code>relay/</code>, files <code>worker.js</code> and "
+            "<code>wrangler.toml</code>) and run the commands inside it.</p>"
+        )
+        html = (
+            "<p>Internet collaboration goes through <b>your own</b> free Cloudflare Worker relay. "
+            "It keeps the latest text 24/7, so collaborators can edit even when you are offline. "
+            "One-time setup, a few minutes; it needs a free Cloudflare account and Node.js.</p>"
+            + missing
+            + "".join(
+                f"<h4>{os_sections[k][0]}{' (this computer)' if k == cur_key else ''}</h4>{os_sections[k][1]}"
+                for k in order
+            )
+            + "<h4>All systems</h4><ol>"
+            "<li><code>npx wrangler login</code> opens your browser to sign in to Cloudflare.</li>"
+            "<li><code>npx wrangler deploy</code> prints a URL like "
+            "<code>https://agemacs-collab.&lt;your-subdomain&gt;.workers.dev</code>.</li>"
+            "<li>Paste that URL below and press Save (https:// is converted to wss:// automatically).</li>"
+            "<li>Share it: every collaborator also pastes the same relay URL here, or just joins with the invite "
+            "from Tools &rarr; 1-Click Share Document.</li>"
+            "</ol><p>Leave the field empty to use same Wi-Fi / LAN sharing only.</p>"
+        )
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Set Up Cloud Collab Relay")
+        dlg.resize(640, 620)
+        lay = QVBoxLayout(dlg)
+        info = QTextBrowser(dlg)
+        info.setOpenExternalLinks(True)
+        info.setHtml(html)
+        lay.addWidget(info, 1)
+
+        btn_row = QHBoxLayout()
+        run_btn = QPushButton("Run Setup in Terminal", dlg)
+        run_btn.setToolTip("Runs wrangler login + deploy for this OS")
+        run_btn.setEnabled(relay_dir is not None)
+        copy_btn = QPushButton("Copy Commands", dlg)
+        cf_btn = QPushButton("Cloudflare Sign-up", dlg)
+        node_btn = QPushButton("Node.js Download", dlg)
+        for b in (run_btn, copy_btn, cf_btn, node_btn):
+            btn_row.addWidget(b)
+        lay.addLayout(btn_row)
+
+        lay.addWidget(QLabel("Relay URL (wss://...  or  https://...workers.dev):", dlg))
+        url_edit = QLineEdit(getattr(self, "_collab_relay_url", ""), dlg)
+        url_edit.setPlaceholderText("wss://agemacs-collab.your-subdomain.workers.dev")
+        lay.addWidget(url_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, dlg)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+
+        cmd = self._relay_setup_command(relay_dir)
+        run_btn.clicked.connect(lambda: self._run_in_terminal_or_open(cmd))
+        copy_btn.clicked.connect(
+            lambda: (QApplication.clipboard().setText(cmd), self.statusBar().showMessage("Relay setup commands copied", 3000))
+        )
+        cf_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://dash.cloudflare.com/sign-up")))
+        node_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://nodejs.org/en/download")))
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        cleaned = url.strip().rstrip("/")
+        cleaned = url_edit.text().strip().rstrip("/")
         if cleaned.lower().startswith("https://"):
             cleaned = "wss://" + cleaned[8:]
         elif cleaned.lower().startswith("http://"):
@@ -2553,10 +2588,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         except (OSError, json.JSONDecodeError):
             pass
         self.statusBar().showMessage(
-            f"Cloud relay set to {cleaned}" if cleaned else "Cleared cloud relay (using local/Tailscale mode)",
+            f"Cloud relay set to {cleaned}" if cleaned else "Cleared cloud relay (using same Wi-Fi / LAN mode)",
             3500,
         )
-
     def _connect_collab_with(self, host_port: str, room: str, user: str) -> None:
         self._save_collab_prefs(host_port, room, user)
         self.collab.connect_to_target(host_port, room, user, self.editor.toPlainText())
@@ -2577,8 +2611,27 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 "1-Click Cloud Share Live",
                 f"Session is live on your 24/7 Cloud Relay and invite URL is copied:\n\n"
                 f"  {invite}\n\n"
-                f"Send this URL to your collaborator — they just click 'Join' in agemacs (no Tailscale needed!).",
+                f"Send this URL to your collaborator — they paste it into Tools -> 1-Click Join Session.",
             )
+            return
+
+        box = QMessageBox(self)
+        box.setWindowTitle("Share Document")
+        box.setText(
+            "No cloud relay is configured yet.\n\n"
+            "Internet sharing uses your own free Cloudflare relay (one-time setup, a few minutes).\n"
+            "Without it, sharing only works with people on the same Wi-Fi / LAN."
+        )
+        setup_btn = box.addButton("Set Up Cloud Relay...", QMessageBox.ButtonRole.AcceptRole)
+        lan_btn = box.addButton("Share on LAN Only", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is setup_btn:
+            self.collab_set_relay_url()
+            if getattr(self, "_collab_relay_url", "").strip():
+                self.collab_one_click_share()
+            return
+        if box.clickedButton() is not lan_btn:
             return
 
         port = getattr(self, "_collab_port", 8765)
@@ -2599,34 +2652,19 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
         room = (self.current_file.name if self.current_file else "paper").replace("/", "_")
         user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "host"
-        # Connect host locally (preserve Tailscale/LAN IP for sharing)
+        # Connect host locally (the LAN IP is what collaborators use)
         self.collab.connect_to_room("127.0.0.1", port, room, user, self.editor.toPlainText())
         self._last_collab_host = f"127.0.0.1:{port}"
         self._last_collab_room = room
         self._last_collab_user = user
 
-        ts_ip, lan_ip = self._detect_collab_ips()
-        if not ts_ip:
-            setup_ans = QMessageBox.question(
-                self,
-                "First-Time Internet Setup (Tailscale)",
-                "Tailscale is not connected yet, so this share would only work on the same Wi-Fi/LAN.\n\n"
-                "Do you want to set up / sign in to Tailscale now for internet sharing?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if setup_ans == QMessageBox.StandardButton.Yes:
-                self.collab_tailscale_setup()
-                return
-        share_ip = ts_ip or lan_ip or "127.0.0.1"
+        lan_ip = self._detect_lan_ip()
+        share_ip = lan_ip or "127.0.0.1"
         invite = f"{share_ip}:{port}/{room}"
         QApplication.clipboard().setText(invite)
         self.statusBar().showMessage(f"Sharing live! Invite copied: {invite}", 5000)
 
-        note = (
-            "Over-the-internet via Tailscale."
-            if ts_ip
-            else "Same Wi-Fi / LAN only (for internet, run Tools -> Collab Setup (Tailscale)...)."
-        )
+        note = "Same Wi-Fi / LAN only (for internet sharing, set up Tools -> Set Cloud Relay URL)."
         QMessageBox.information(
             self,
             "1-Click Share Live",
@@ -2672,19 +2710,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             host_port, _, room = raw.partition("/")
         else:
             host_port, room = raw, (self.current_file.name if self.current_file else "paper")
-        host_only = host_port.strip().partition(":")[0]
-        if host_only.startswith("100.") and not self._detect_collab_ips()[0]:
-            self._save_collab_prefs(host_port.strip(), room.strip() or "paper", user)
-            ans = QMessageBox.question(
-                self,
-                "First-Time Setup Needed (Tailscale)",
-                "This invite uses a Tailscale address, and Tailscale is not connected on this computer yet.\n\n"
-                "Do you want to install / sign in to Tailscale now? (Your invite code is saved — click 'Quick Connect Collab' once signed in.)",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if ans == QMessageBox.StandardButton.Yes:
-                self.collab_tailscale_setup()
-                return
         self._connect_collab_with(host_port.strip(), room.strip() or "paper", user)
 
     def collab_quick_connect(self) -> None:
@@ -2697,37 +2722,21 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             return
         self.collab_connect_dialog()
 
-    def _detect_collab_ips(self) -> tuple[str | None, str | None]:
-        """Return (tailscale_ipv4, lan_ipv4) if available."""
-        ts_ip = None
-        ts_bin = self._find_tailscale_bin()
-        if ts_bin:
-            try:
-                out = subprocess.check_output(
-                    [ts_bin, "ip", "-4"], stderr=subprocess.DEVNULL, text=True, timeout=2
-                ).strip()
-                if out:
-                    ts_ip = out.splitlines()[0].strip()
-            except Exception:
-                pass
-        lan_ip = None
+    def _detect_lan_ip(self) -> str | None:
+        """Return this machine's LAN IPv4 address, if any."""
         try:
             import socket
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("8.8.8.8", 80))
-                lan_ip = s.getsockname()[0]
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect(("8.8.8.8", 80))
+                return sock.getsockname()[0]
         except Exception:
-            pass
-        return ts_ip, lan_ip
-
+            return None
     def collab_host_server(self) -> None:
         proc = getattr(self, "_collab_proc", None)
         if proc is not None and proc.poll() is None:
-            ts_ip, lan_ip = self._detect_collab_ips()
+            lan_ip = self._detect_lan_ip()
             port = getattr(self, "_collab_port", 8765)
             lines = [f"Collab server is already running on port {port}."]
-            if ts_ip:
-                lines.append(f"Tailscale address to share: {ts_ip}:{port}")
             if lan_ip:
                 lines.append(f"Local LAN address: {lan_ip}:{port}")
             QMessageBox.information(self, "Collab Server Running", "\n".join(lines))
@@ -2748,12 +2757,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             **kwargs,
         )
         self._collab_port = port
-        ts_ip, lan_ip = self._detect_collab_ips()
+        lan_ip = self._detect_lan_ip()
         lines = [f"Collab server started on port {port}."]
-        if ts_ip:
-            lines.append(f"\nShare this Tailscale address with collaborators:\n  {ts_ip}:{port}")
-        else:
-            lines.append("\n(Tailscale is not connected yet — run Tools -> Collab Setup (Tailscale)... if collaborating over the internet.)")
+        lines.append("\n(LAN only. For internet collaboration use Tools -> Set Cloud Relay URL.)")
         if lan_ip:
             lines.append(f"\nSame-Wi-Fi / LAN address:\n  {lan_ip}:{port}")
         lines.append(f"\nConnect yourself to 127.0.0.1:{port} now?")

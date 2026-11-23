@@ -5,7 +5,7 @@ a = Analysis(
     ['editor.py'],
     pathex=[],
     binaries=[],
-    datas=[('words_en.txt.gz', '.'), ('words_es.txt.gz', '.'), ('words_pt.txt.gz', '.')],
+    datas=[('words_en.txt.gz', '.'), ('words_es.txt.gz', '.'), ('words_pt.txt.gz', '.'), ('relay/worker.js', 'relay'), ('relay/wrangler.toml', 'relay')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

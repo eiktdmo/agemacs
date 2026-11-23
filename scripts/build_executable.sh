@@ -40,6 +40,8 @@ echo "==> Building standalone executable with PyInstaller..."
     --add-data "words_en.txt.gz:." \
     --add-data "words_es.txt.gz:." \
     --add-data "words_pt.txt.gz:." \
+    --add-data "relay/worker.js:relay" \
+    --add-data "relay/wrangler.toml:relay" \
     editor.py
 
 echo "==> Build complete!"

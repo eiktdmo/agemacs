@@ -116,23 +116,30 @@ python3 test_agemacs.py    # Run all 13 offscreen automated safeguard test suite
 `agemacs` supports **Overleaf-style multi-user cursors** (colored vertical carets + floating name badges) and both **synchronous** (live) and **asynchronous** (24/7 cloud-saved) editing.
 
 ### A. 1-Click Cloud Relay (`wss://` via Cloudflare Workers — $0/month, No VPN)
-1. **One-time deploy** *(requires a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and Node.js)*:
-   ```bash
-   cd relay
-   npx wrangler login
-   npx wrangler deploy
-   ```
-   Copy the printed URL (e.g., `https://agemacs-collab.<your-subdomain>.workers.dev`).
-2. **Save in `agemacs`** *(one time)*: **Tools → Set Cloud Relay URL (wss://)...** → paste the URL.
+1. **One-time deploy** *(requires a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and [Node.js](https://nodejs.org/en/download))*.
+   The easiest way: **Tools → Set Cloud Relay URL (wss://)...** shows these steps for your OS and has a **Run Setup in Terminal** button.
+   - **Install Node.js**
+     - Windows: `winget install OpenJS.NodeJS.LTS` (or the nodejs.org installer), then reopen agemacs.
+     - macOS: `brew install node` (or the nodejs.org installer).
+     - Linux: Fedora `sudo dnf install nodejs`, Debian/Ubuntu `sudo apt install nodejs npm`, Arch `sudo pacman -S nodejs npm` (if your distribution's Node.js is too old for wrangler, use the current LTS from nodejs.org).
+   - **Deploy the relay** (same commands on every OS, from the `relay` folder of agemacs):
+     ```bash
+     cd relay
+     npx wrangler login
+     npx wrangler deploy
+     ```
+     Copy the printed URL (e.g., `https://agemacs-collab.<your-subdomain>.workers.dev`).
+2. **Save in `agemacs`** *(one time)*: **Tools → Set Cloud Relay URL (wss://)...** → paste the URL → **Save** (`https://` is converted to `wss://`).
 3. **Host**: Open your `.tex` file (save with a unique filename first if creating a second document) and click **Tools → 1-Click Share Document**. Your invite URL (e.g., `wss://.../paper.tex`) is copied to your clipboard.
 4. **Collaborator (Windows / macOS / Linux / WSL)**: Copy the invite URL, click **Tools → 1-Click Join Session...**, and press **Enter**.
 5. **Asynchronous workflow**:
    - Collaborators can edit anytime even when the host is offline; Cloudflare Durable Objects persist the latest text 24/7.
    - When you return later, open the file and click **Tools → Quick Connect Collab** (or **Tools → 1-Click Share Document** on that file) to pull the latest cloud edits. If you have unsaved local edits, `agemacs` opens the cloud version side-by-side in a right pane so nothing is overwritten.
 
-### B. Local Wi-Fi / Tailscale Mode (No Cloud Account Needed)
-- **Tools → Collab Setup (Tailscale)...**: Automatically checks/installs Tailscale and opens login.
-- **Share / Join** (without a Cloud Relay URL): Starts `collab_server.py` locally and generates a `<tailscale-or-lan-ip>:8765/<room>` invite code.
+### B. Same Wi-Fi / LAN Mode (No Cloud Account Needed)
+- **Tools → 1-Click Share Document** without a relay URL offers **Share on LAN Only**: it starts `collab_server.py` locally and copies a `<lan-ip>:8765/<room>` invite code.
+- Collaborators on the same network join with **Tools → 1-Click Join Session...**.
+- Your firewall must allow incoming TCP port 8765 (e.g. Fedora: `sudo firewall-cmd --add-port=8765/tcp --permanent && sudo firewall-cmd --reload`; Windows asks on first use).
 
 ---
 
