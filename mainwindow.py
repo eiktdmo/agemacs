@@ -898,7 +898,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.main_toolbar = tb
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+        mb = self.menuBar()
+        if mb.isNativeMenuBar() and sys.platform == "darwin":
+            # macOS global menu bar cannot host widgets: keep a regular toolbar row.
+            self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+        else:
+            # Single top row: menus on the left, quick-action buttons on the right.
+            tb.setStyleSheet("QToolBar { border: none; }")
+            mb.setCornerWidget(tb, Qt.Corner.TopRightCorner)
+            self._tb_in_menubar = True
 
         items = [
             ("New", self.act_new),
@@ -938,6 +946,83 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                     act.toggled.connect(btn_act.setChecked)
                 btn_act.triggered.connect(act.trigger)
                 self._tb_actions[text] = btn_act
+
+        if getattr(self, "_tb_in_menubar", False):
+            self._setup_toolbar_overflow(tb)
+
+    def _setup_toolbar_overflow(self, tb: QToolBar) -> None:
+        """Buttons that do not fit beside the menus go into a "»" dropdown."""
+        from PyQt6.QtCore import QObject
+        from PyQt6.QtWidgets import QMenu, QToolButton
+
+        self._tb_hidden: list[QAction] = []
+        menu = QMenu(self)
+        btn = QToolButton(tb)
+        btn.setText("»")
+        btn.setToolTip("More actions")
+        btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        btn.setMenu(menu)
+        self._tb_overflow_act = tb.addWidget(btn)
+        self._tb_overflow_act.setVisible(False)
+
+        def fill_menu() -> None:
+            menu.clear()
+            for a in self._tb_hidden:
+                if a.isSeparator():
+                    if menu.actions() and not menu.actions()[-1].isSeparator():
+                        menu.addSeparator()
+                    continue
+                proxy = menu.addAction(a.text())
+                proxy.setEnabled(a.isEnabled())
+                proxy.setCheckable(a.isCheckable())
+                proxy.setChecked(a.isChecked())
+                proxy.setToolTip(a.toolTip())
+                proxy.triggered.connect(a.trigger)
+
+        menu.aboutToShow.connect(fill_menu)
+
+        class _Fit(QObject):
+            def eventFilter(_self, obj, ev) -> bool:  # noqa: N805
+                if ev.type() == QEvent.Type.Resize:
+                    QTimer.singleShot(0, self._fit_toolbar_in_menubar)
+                return False
+
+        self._tb_fit_filter = _Fit(self)
+        self.menuBar().installEventFilter(self._tb_fit_filter)
+
+    def _fit_toolbar_in_menubar(self) -> None:
+        tb = getattr(self, "main_toolbar", None)
+        if tb is None or not getattr(self, "_tb_in_menubar", False):
+            return
+        mb = self.menuBar()
+        fm = mb.fontMetrics()
+        menus_w = sum(fm.horizontalAdvance(a.text().replace("&", "")) + 22 for a in mb.actions() if a.isVisible())
+        avail = mb.width() - menus_w - 12
+        acts = [a for a in tb.actions() if a is not self._tb_overflow_act]
+        for a in acts:
+            a.setVisible(True)
+        widths = []
+        for a in acts:
+            w = tb.widgetForAction(a)
+            widths.append(9 if a.isSeparator() else (w.sizeHint().width() if w else 60) + 4)
+        more_w = 32
+        self._tb_hidden = []
+        if sum(widths) + 16 > avail:
+            used, cut = 16 + more_w, len(acts)
+            for i, w in enumerate(widths):
+                if used + w > avail:
+                    cut = i
+                    break
+                used += w
+            while cut > 0 and acts[cut - 1].isSeparator():
+                cut -= 1
+            self._tb_hidden = acts[cut:]
+            for a in self._tb_hidden:
+                a.setVisible(False)
+        self._tb_overflow_act.setVisible(bool(self._tb_hidden))
+        tb.adjustSize()
+        mb.setCornerWidget(tb, Qt.Corner.TopRightCorner)  # relayout the menu bar
+        tb.show() if self.act_toolbar.isChecked() and mb.isVisible() else None
 
     def _sync_toolbar_context(self) -> None:
         tb_map = getattr(self, "_tb_actions", {})
@@ -1542,7 +1627,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.setStyleSheet("")
             if hasattr(self, "main_toolbar"):
                 self.main_toolbar.setStyleSheet(
-                    "QToolBar { background-color: #f6f8fa; color: #1f2328; border-bottom: 1px solid #d0d7de; spacing: 4px; padding: 2px 6px; }"
+                    "QToolBar { background-color: #f6f8fa; color: #1f2328; border: none; spacing: 4px; padding: 2px 6px; }"
                     "QToolBar::separator { background-color: #d0d7de; width: 1px; margin: 4px 4px; }"
                     "QToolButton { background-color: transparent; color: #1f2328; padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
                     "QToolButton:hover { background-color: #eaeef2; }"
@@ -1576,7 +1661,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.setStyleSheet(hc_qss)
             if hasattr(self, "main_toolbar"):
                 self.main_toolbar.setStyleSheet(
-                    "QToolBar { background-color: #000000; color: #ffffff; border-bottom: 1px solid #00e5ff; spacing: 4px; padding: 2px 6px; }"
+                    "QToolBar { background-color: #000000; color: #ffffff; border: none; spacing: 4px; padding: 2px 6px; }"
                     "QToolBar::separator { background-color: #00e5ff; width: 1px; margin: 4px 4px; }"
                     "QToolButton { background-color: transparent; color: #ffffff; padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
                     "QToolButton:hover { background-color: #005f87; color: #ffffff; }"
@@ -1613,7 +1698,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.setStyleSheet(dark_qss)
             if hasattr(self, "main_toolbar"):
                 self.main_toolbar.setStyleSheet(
-                    "QToolBar { background-color: #181825; color: #cdd6f4; border-bottom: 1px solid #313244; spacing: 4px; padding: 2px 6px; }"
+                    "QToolBar { background-color: #181825; color: #cdd6f4; border: none; spacing: 4px; padding: 2px 6px; }"
                     "QToolBar::separator { background-color: #45475a; width: 1px; margin: 4px 4px; }"
                     "QToolButton { background-color: transparent; color: #cdd6f4; padding: 3px 8px; border-radius: 3px; font-size: 11px; }"
                     "QToolButton:hover { background-color: #313244; color: #ffffff; }"
