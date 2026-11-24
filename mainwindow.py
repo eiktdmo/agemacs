@@ -1163,10 +1163,21 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         """Size self.splitter so the source pane and visual preview pane each occupy half of the window."""
         if not hasattr(self, "splitter"):
             return
-        total = max(800, self.splitter.width() or self.width())
+        total = self.splitter.width() or self.width() or 800
         tree_w = self.file_tree.width() or 200 if not self.file_tree.isHidden() else 0
         out_w = self.outline_list.width() or 200 if not self.outline_list.isHidden() else 0
-        rem = max(400, total - tree_w - out_w)
+        min_half = max(
+            self.editor_splitter.minimumWidth(),
+            self.editor_splitter.minimumSizeHint().width(),
+            preview_widget.minimumWidth(),
+            preview_widget.minimumSizeHint().width(),
+        )
+        max_side = max(0, total - 2 * min_half)
+        if tree_w + out_w > max_side:
+            scale = max_side / (tree_w + out_w)
+            tree_w = int(tree_w * scale)
+            out_w = max_side - tree_w
+        rem = max(100, total - tree_w - out_w)
         half = rem // 2
         sizes: list[int] = []
         for i in range(self.splitter.count()):
