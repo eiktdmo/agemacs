@@ -2138,7 +2138,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         # 1. Optional external lightweight linters (vale or proselint)
         if shutil.which("vale") and self.current_file and self.current_file.exists():
             try:
-                res = subprocess.run(["vale", "--output=JSON", str(self.current_file)], capture_output=True, text=True, timeout=15)
+                res = subprocess.run(["vale", "--output=JSON", str(self.current_file)], capture_output=True, text=True, errors="replace", timeout=15)
             except (OSError, subprocess.TimeoutExpired):
                 res = None
             if res is not None:
@@ -2151,7 +2151,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                     pass
         elif shutil.which("proselint") and self.current_file and self.current_file.exists():
             try:
-                res = subprocess.run(["proselint", str(self.current_file)], capture_output=True, text=True, timeout=15)
+                res = subprocess.run(["proselint", str(self.current_file)], capture_output=True, text=True, errors="replace", timeout=15)
                 for line in res.stdout.splitlines():
                     m = re.match(r".*?:(\d+):\d+:\s*(.+)", line)
                     if m:
@@ -2261,7 +2261,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def _on_minibuffer_run(self, cmd: str) -> None:
         cwd = str(self.current_file.parent) if self.current_file else str(Path.cwd())
         try:
-            res = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=15)
+            res = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=15)
             output = (res.stdout or "") + (res.stderr or "")
             if not output.strip():
                 self.statusBar().showMessage(f"Command exited ({res.returncode}): {cmd}", 3000)

@@ -71,7 +71,7 @@ class TexToolsMixin:
                         cwd=tmpdir,
                         env=env,
                         capture_output=True,
-                        text=True,
+                        text=True, errors="replace",
                         timeout=60,
                     )
                     self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
@@ -143,7 +143,7 @@ class TexToolsMixin:
                         [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
                         cwd=cwd,
                         capture_output=True,
-                        text=True,
+                        text=True, errors="replace",
                         timeout=60,
                     )
                     self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
@@ -208,7 +208,7 @@ class TexToolsMixin:
                     [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
                 ):
                     try:
-                        res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+                        res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=60)
                     except (OSError, subprocess.TimeoutExpired) as exc:
                         self_w.done.emit(1, str(exc))
                         return
@@ -367,7 +367,7 @@ class TexToolsMixin:
             res = subprocess.run(
                 ["synctex", "edit", "-o", f"{best_page}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}"],
                 capture_output=True,
-                text=True,
+                text=True, errors="replace",
                 timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -394,7 +394,7 @@ class TexToolsMixin:
             res = subprocess.run(
                 ["synctex", "view", "-i", f"{line}:{col}:{self.current_file.resolve()}", "-o", str(pdf_path)],
                 capture_output=True,
-                text=True,
+                text=True, errors="replace",
                 timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -430,7 +430,7 @@ class TexToolsMixin:
                     res = subprocess.run(
                         ["synctex", "edit", "-o", f"{page_num}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}"],
                         capture_output=True,
-                        text=True,
+                        text=True, errors="replace",
                         timeout=10,
                     )
                 except (OSError, subprocess.TimeoutExpired):
@@ -484,7 +484,7 @@ class TexToolsMixin:
         text = re.sub(r"\\[a-zA-Z@]+\*?(\[[^\]]*\])?(\{[^}]*\})?", " ", text)
         args = [checker, "-l"] if "hunspell" in checker else [checker, "list"]
         try:
-            res = subprocess.run(args, input=text, capture_output=True, text=True, timeout=15)
+            res = subprocess.run(args, input=text, capture_output=True, text=True, errors="replace", timeout=15)
         except (OSError, subprocess.TimeoutExpired) as exc:
             self.statusBar().showMessage(f"Spellcheck failed: {exc}", 3000)
             return
