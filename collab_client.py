@@ -1,4 +1,5 @@
 import json
+import uuid
 from PyQt6.QtCore import QObject, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QAbstractSocket, QTcpSocket
 from PyQt6.QtWebSockets import QWebSocket
@@ -11,9 +12,12 @@ class CollabClient(QObject):
     remote_delta = pyqtSignal(int, int, str, str, int, int)  # pos, removed, added, sender, line, col
     remote_cursor = pyqtSignal(str, int, int)  # sender, line, col
     status_changed = pyqtSignal(str)
+    message = pyqtSignal(dict)  # protocol-2 messages: hello, presence, file_*, ...
+    PROTO = 2
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.last_sync_ts = 0  # relay timestamp (ms) of the room text in the last "sync"
         self.socket = QTcpSocket(self)
         self.socket.connected.connect(self._on_connected)
         self.socket.disconnected.connect(self._on_disconnected)
@@ -31,6 +35,9 @@ class CollabClient(QObject):
         self.room = "default"
         self.username = "user"
         self._initial_text = ""
+        self.cid = uuid.uuid4().hex[:12]  # distinguishes two users with the same name
+        self.path = ""                    # project-relative path of the shared document
+        self.server_proto = 0             # 0 until the server says hello (old relays never do)
 
     def is_connected(self) -> bool:
         if self._use_ws:
@@ -42,8 +49,22 @@ class CollabClient(QObject):
         low = target.strip().lower()
         return low.startswith(("ws://", "wss://", "http://", "https://"))
 
-    def connect_to_target(self, target: str, room: str, username: str, initial_text: str) -> None:
+    @staticmethod
+    def normalize_target(target: str) -> str:
+        """Add wss:// to relay addresses typed without a scheme (e.g. name.workers.dev/room)."""
         raw = target.strip()
+        if not raw or CollabClient.is_ws_target(raw):
+            return raw
+        host = raw.split("/", 1)[0]
+        hostname, _, port = host.partition(":")
+        is_ip = hostname.replace(".", "").isdigit() or hostname in ("localhost",)
+        if "." in hostname and not is_ip and not port:
+            return "wss://" + raw
+        return raw
+
+    def connect_to_target(self, target: str, room: str, username: str, initial_text: str) -> None:
+        raw = self.normalize_target(target)
+        self.server_proto = 0
         if self.is_ws_target(raw):
             if raw.lower().startswith("https://"):
                 raw = "wss://" + raw[8:]
@@ -64,6 +85,7 @@ class CollabClient(QObject):
 
     def connect_to_room(self, host: str, port: int, room: str, username: str, initial_text: str) -> None:
         self._use_ws = False
+        self.server_proto = 0
         self.room = room
         self.username = username
         self._initial_text = initial_text
@@ -77,6 +99,11 @@ class CollabClient(QObject):
             self.ws.close()
         else:
             self.socket.disconnectFromHost()
+
+    def send_json(self, obj: dict) -> None:
+        obj.setdefault("room", self.room)
+        obj.setdefault("sender", self.username)
+        self._send_json(obj)
 
     def _send_json(self, obj: dict) -> None:
         if not self.is_connected():
@@ -133,6 +160,9 @@ class CollabClient(QObject):
             "room": self.room,
             "sender": self.username,
             "text": self._initial_text,
+            "cid": self.cid,
+            "path": self.path,
+            "proto": self.PROTO,
         })
         self.status_changed.emit(f"Collab: Connected to '{self.room}' as {self.username}")
 
@@ -144,7 +174,19 @@ class CollabClient(QObject):
         except json.JSONDecodeError:
             return
         mtype = msg.get("type")
+        if mtype == "hello":
+            try:
+                self.server_proto = int(msg.get("proto", 0))
+            except (TypeError, ValueError):
+                self.server_proto = 0
+        if mtype not in ("sync", "delta", "update", "cursor"):
+            self.message.emit(msg)
+            return
         if mtype == "sync":
+            try:
+                self.last_sync_ts = int(msg.get("ts") or 0)
+            except (TypeError, ValueError):
+                self.last_sync_ts = 0
             self.remote_update.emit(msg.get("text", ""), "server", 1, 1)
         elif mtype == "delta":
             self.remote_delta.emit(

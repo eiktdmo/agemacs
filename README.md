@@ -116,23 +116,31 @@ python3 test_agemacs.py    # Run all 13 offscreen automated safeguard test suite
 `agemacs` supports **Overleaf-style multi-user cursors** (colored vertical carets + floating name badges) and both **synchronous** (live) and **asynchronous** (24/7 cloud-saved) editing.
 
 ### A. 1-Click Cloud Relay (`wss://` via Cloudflare Workers — $0/month, No VPN)
-1. **One-time deploy** *(requires a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and Node.js)*:
-   ```bash
-   cd relay
-   npx wrangler login
-   npx wrangler deploy
-   ```
-   Copy the printed URL (e.g., `https://agemacs-collab.<your-subdomain>.workers.dev`).
-2. **Save in `agemacs`** *(one time)*: **Tools → Set Cloud Relay URL (wss://)...** → paste the URL.
-3. **Host**: Open your `.tex` file (save with a unique filename first if creating a second document) and click **`Share`** in the toolbar. Your invite URL (e.g., `wss://.../paper.tex`) is copied to your clipboard.
-4. **Collaborator (Windows / macOS / Linux / WSL)**: Copy the invite URL, click **`Join`** in the toolbar, and press **Enter**.
-5. **Asynchronous workflow**:
+1. **One-time deploy** *(requires a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and [Node.js](https://nodejs.org/en/download))*.
+   The easiest way: **Tools → Set Cloud Relay URL (wss://)...** shows these steps for your OS and has a **Run Setup in Terminal** button.
+   - **Install Node.js**
+     - Windows: `winget install OpenJS.NodeJS.LTS` (or the nodejs.org installer), then reopen agemacs.
+     - macOS: `brew install node` (or the nodejs.org installer).
+     - Linux: Fedora `sudo dnf install nodejs`, Debian/Ubuntu `sudo apt install nodejs npm`, Arch `sudo pacman -S nodejs npm` (if your distribution's Node.js is too old for wrangler, use the current LTS from nodejs.org).
+   - **Deploy the relay** (same commands on every OS, from the `relay` folder of agemacs):
+     ```bash
+     cd relay
+     npx wrangler login
+     npx wrangler deploy
+     ```
+     Copy the printed URL (e.g., `https://agemacs-collab.<your-subdomain>.workers.dev`).
+2. **Save in `agemacs`** *(one time)*: **Tools → Set Cloud Relay URL (wss://)...** → paste the URL → **Save** (`https://` is converted to `wss://`).
+3. **Host**: Open your `.tex` file and click **Tools → 1-Click Share Document**. If the folder holds other project files, agemacs offers **Share Folder** (recommended) or **Only This Document**. The invite URL (e.g., `wss://.../paper-3fa9c1/main.tex`) is copied to your clipboard.
+4. **Collaborator (Windows / macOS / Linux / WSL)**: Copy the invite URL, click **Tools → 1-Click Join Session...**, and press **Enter**. For a shared folder, agemacs downloads the project (default `~/agemacs-shared/<project>`), opens the document, and you can compile right away.
+5. **Who is here**: coloured initials appear in the status bar for each collaborator. Hover to see their file and line; **click to jump to their cursor** (opening their file if needed).
+6. **Asynchronous workflow**:
    - Collaborators can edit anytime even when the host is offline; Cloudflare Durable Objects persist the latest text 24/7.
-   - When you return later, open the file and click **Tools → Quick Connect Collab** (or **`Share`** on that file) to pull the latest cloud edits. If you have unsaved local edits, `agemacs` opens the cloud version side-by-side in a right pane so nothing is overwritten.
+   - When you return later, open the file and click **Tools → Quick Connect Collab** (or **Tools → 1-Click Share Document** on that file) to pull the latest cloud edits. If you have unsaved local edits, `agemacs` opens the cloud version side-by-side in a right pane so nothing is overwritten.
 
-### B. Local Wi-Fi / Tailscale Mode (No Cloud Account Needed)
-- **Tools → Collab Setup (Tailscale)...**: Automatically checks/installs Tailscale and opens login.
-- **Share / Join** (without a Cloud Relay URL): Starts `collab_server.py` locally and generates a `<tailscale-or-lan-ip>:8765/<room>` invite code.
+### B. Same Wi-Fi / LAN Mode (No Cloud Account Needed)
+- **Tools → 1-Click Share Document** without a relay URL offers **Share on LAN Only**: it starts `collab_server.py` locally and copies a `<lan-ip>:8765/<room>` invite code.
+- Collaborators on the same network join with **Tools → 1-Click Join Session...**. Folder sharing and presence work the same as with the relay (while the host's agemacs is open).
+- Your firewall must allow incoming TCP port 8765 (e.g. Fedora: `sudo firewall-cmd --add-port=8765/tcp --permanent && sudo firewall-cmd --reload`; Windows asks on first use).
 
 ---
 
@@ -161,9 +169,13 @@ my-paper/
   % !TEX root = ../main.tex
   ```
   Pressing `Ctrl+Enter` (or **Compile**) inside `sections/intro.tex` automatically compiles `main.tex`.
-- **Browse files & figures**: Click **`Files`** in the toolbar to toggle the project directory tree.
-- **Sharing figures & folders with collaborators**:
-  - `Share` / `Join` syncs the active `.tex` document text. To share `figures/`, `.bib`, and folder structure across computers, keep the project folder in **GitHub** (Section 7) or a shared **Google Drive / Dropbox / OneDrive** folder, and use **`Share` / `Join`** for live `.tex` editing.
+- **Browse files & figures**: Use **View → Toggle Project File Tree** to toggle the project directory tree.
+- **Sharing figures & folders with collaborators**: choose **Share Folder** in **1-Click Share Document**.
+  - Shared: `.tex`, `.bib`, `.bst`, `.cls`, `.sty`, figures (`.png .jpg .pdf .eps .svg ...`), data (`.csv .dat .txt ...`) and subfolders, on Windows, macOS and Linux alike. Not shared: build files (`.aux`, `.log`, `.synctex.gz`, the compiled `main.pdf`), hidden folders. Limits: 25 MB per file, 150 MB per project.
+  - The document you have open is edited live; every other file syncs both ways when saved (and every ~15 s). If the same file changed on both sides, nothing is overwritten: the other person's copy is saved next to yours as `name.<user>-conflict.ext`.
+  - The project id is kept in `.agemacs-collab.json` in the project folder, so sharing again later reuses the same invite. Switching to another `.tex` of the project moves the live session to that file.
+  - Older agemacs versions can still join a single document's live session, but not the folder sync.
+- **Upgrading an existing relay**: folder sharing and presence need the updated relay. Redeploy once with **Tools → Set Cloud Relay URL → Run Setup in Terminal** (or `cd relay && npx wrangler deploy`); the URL does not change.
 
 ---
 
