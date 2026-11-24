@@ -2378,22 +2378,75 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if line is not None:
             self.editor.goto_line(line)
         self._add_recent_file(str(p.resolve()))
-        if self.file_watcher.files():
-            self.file_watcher.removePaths(self.file_watcher.files())
-        if p.exists():
+        if p.exists() and str(p) not in self.file_watcher.files():
             self.file_watcher.addPath(str(p))
+            self._remember_disk(p)
         self.editor.setFocus()
         self.statusBar().showMessage(f"Opened {p.name}", 2500)
 
+    # ------------------------------------------------ external-change safety
+    @staticmethod
+    def _disk_sig(p: Path) -> str | None:
+        import hashlib
+        try:
+            return hashlib.sha256(p.read_bytes()).hexdigest()
+        except OSError:
+            return None
+
+    def _remember_disk(self, p: Path) -> None:
+        """Record the on-disk version this editor last loaded or wrote."""
+        if not hasattr(self, "_disk_known"):
+            self._disk_known = {}
+        sig = self._disk_sig(p)
+        if sig:
+            self._disk_known[str(Path(p).resolve())] = sig
+
+    def _disk_changed_externally(self, p: Path) -> bool:
+        known = getattr(self, "_disk_known", {}).get(str(Path(p).resolve()))
+        cur = self._disk_sig(p)
+        return bool(known and cur and cur != known)
+
+    def _rearm_watch(self, path: str, tries: int = 10) -> None:
+        """Editors/agents often save by writing a temp file and renaming it over the
+        original; Qt then stops watching the path. Watch it again."""
+        if path in self.file_watcher.files():
+            return
+        if Path(path).exists():
+            self.file_watcher.addPath(path)
+        elif tries > 0:
+            QTimer.singleShot(150, lambda: self._rearm_watch(path, tries - 1))
+
+    def _reload_from_disk(self, p: Path) -> None:
+        new_text = p.read_text(encoding="utf-8")
+        pos = self.editor.textCursor().position()
+        vpos = self.editor.verticalScrollBar().value()
+        self.editor.setPlainText(new_text)
+        c = self.editor.textCursor()
+        c.setPosition(min(pos, len(new_text)))
+        self.editor.setTextCursor(c)
+        self.editor.verticalScrollBar().setValue(vpos)
+        self.editor.document().setModified(False)
+        self._remember_disk(p)
+        if self.collab.is_connected():
+            self._send_collab_update()  # collaborators get the disk version, not stale text
+
     def _on_external_file_changed(self, path: str) -> None:
+        self._rearm_watch(path)
         if getattr(self, "_saving_self", False):
             return
         p = Path(path)
-        if not p.exists() or self.editor.document().isModified():
+        if not p.exists() or self.current_file is None or Path(path).resolve() != self.current_file.resolve():
+            return
+        if self.editor.document().isModified():
+            if self._disk_changed_externally(p):
+                self.statusBar().showMessage(
+                    f"{p.name} was changed on disk by another program; you will be asked before saving over it.", 10000
+                )
             return
         try:
             new_text = p.read_text(encoding="utf-8")
             if new_text == self.editor.toPlainText():
+                self._remember_disk(p)
                 return
             pos = self.editor.textCursor().position()
             vpos = self.editor.verticalScrollBar().value()
@@ -2403,6 +2456,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.editor.setTextCursor(c)
             self.editor.verticalScrollBar().setValue(vpos)
             self.editor.document().setModified(False)
+            self._remember_disk(p)
+            if self.collab.is_connected():
+                self._send_collab_update()
             self.statusBar().showMessage(f"Auto-reloaded {p.name}", 2000)
         except OSError:
             pass
@@ -2448,6 +2504,40 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def save_file(self) -> bool:
         if self.current_file is None:
             return self.save_file_as()
+        if self.current_file.exists() and self._disk_changed_externally(self.current_file):
+            name = self.current_file.name
+            if not self.editor.document().isModified():
+                # Nothing of ours to save: take the newer disk version instead of reverting it.
+                try:
+                    self._reload_from_disk(self.current_file)
+                except (OSError, UnicodeDecodeError):
+                    pass
+                self.statusBar().showMessage(f"{name} changed on disk; loaded the newer version", 4000)
+                return True
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle("File Changed on Disk")
+            box.setText(
+                f"{name} was changed on disk by another program since agemacs loaded it.\n\n"
+                "Saving now would overwrite those changes."
+            )
+            keep_btn = box.addButton("Load Disk Version (keep mine as a copy)", QMessageBox.ButtonRole.AcceptRole)
+            over_btn = box.addButton("Overwrite Disk", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(keep_btn)
+            box.exec()
+            if box.clickedButton() is keep_btn:
+                copy = self.current_file.with_name(f"{self.current_file.stem}.agemacs-unsaved{self.current_file.suffix}")
+                try:
+                    copy.write_text(self.editor.toPlainText(), encoding="utf-8")
+                    self._reload_from_disk(self.current_file)
+                except (OSError, UnicodeDecodeError) as exc:
+                    QMessageBox.critical(self, "Error", f"Could not reload:\n{exc}")
+                    return False
+                self.statusBar().showMessage(f"Loaded disk version; your edits are in {copy.name}", 8000)
+                return True
+            if box.clickedButton() is not over_btn:
+                return False
         self._saving_self = True
         try:
             self.current_file.write_text(self.editor.toPlainText(), encoding="utf-8")
@@ -2456,6 +2546,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             QMessageBox.critical(self, "Error", f"Could not save file:\n{exc}")
             return False
         QTimer.singleShot(300, lambda: setattr(self, "_saving_self", False))
+        self._remember_disk(self.current_file)
         self.editor.document().setModified(False)
         self._update_title()
         self.statusBar().showMessage(f"Saved {self.current_file.name}", 2500)
