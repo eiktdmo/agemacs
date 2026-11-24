@@ -144,6 +144,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self._collab_project = None
         self._pending_project_open = None
         self._collab_followed_rel = ""
+        self._active_collab_invite: str = ""
         self.file_watcher = QFileSystemWatcher(self)
         self.file_watcher.fileChanged.connect(self._on_external_file_changed)
 
@@ -555,48 +556,67 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
         # Tools menu (Terminal, Shell, Collab)
         tools_menu = menu_bar.addMenu("&Tools")
-        tools_menu.addAction(act_run_cmd)
+        self.tools_menu = tools_menu
         tools_menu.addAction(self.act_term)
-        tools_menu.addAction(act_keybindings)
+        tools_menu.addAction(act_run_cmd)
         tools_menu.addSeparator()
-        act_collab_share = QAction("1-Click &Share Document", self)
-        act_collab_share.setStatusTip("Start live/cloud sharing and copy invite URL/code to clipboard")
+
+        act_collab_share = QAction("&Share Document / Project...", self)
+        act_collab_share.setStatusTip("Share this document or project folder and copy the invite link")
         act_collab_share.triggered.connect(self.collab_one_click_share)
         tools_menu.addAction(act_collab_share)
         self.act_collab_share = act_collab_share
 
-        act_collab_join = QAction("1-Click &Join Session...", self)
-        act_collab_join.setStatusTip("Join a shared document using an invite URL (wss://) or code")
+        act_collab_join = QAction("&Join Shared Session...", self)
+        act_collab_join.setStatusTip("Join a shared document or project using an invite link")
         act_collab_join.triggered.connect(self.collab_one_click_join)
         tools_menu.addAction(act_collab_join)
         self.act_collab_join = act_collab_join
 
-        act_collab_relay = QAction("Set Cloud &Relay URL (wss://)...", self)
-        act_collab_relay.setStatusTip("Set up / configure your free 24/7 Cloudflare Worker relay for internet collab")
-        act_collab_relay.triggered.connect(self.collab_set_relay_url)
-        tools_menu.addAction(act_collab_relay)
+        act_collab_copy = QAction("&Copy Invite Link", self)
+        act_collab_copy.setStatusTip("Copy the active collaboration invite link to the clipboard")
+        act_collab_copy.setEnabled(False)
+        act_collab_copy.triggered.connect(self.collab_copy_invite)
+        tools_menu.addAction(act_collab_copy)
+        self.act_collab_copy_invite = act_collab_copy
 
-        tools_menu.addSeparator()
-
-        act_collab_quick = QAction("&Quick Connect Collab", self)
-        act_collab_quick.triggered.connect(self.collab_quick_connect)
-        tools_menu.addAction(act_collab_quick)
-
-        act_collab_host = QAction("&Host Collab Server...", self)
-        act_collab_host.triggered.connect(self.collab_host_server)
-        tools_menu.addAction(act_collab_host)
-
-        act_collab_stop = QAction("&Stop Collab Server", self)
-        act_collab_stop.triggered.connect(self.collab_stop_server)
-        tools_menu.addAction(act_collab_stop)
-
-        act_collab_conn = QAction("&Connect to Collab Room...", self)
-        act_collab_conn.triggered.connect(self.collab_connect_dialog)
-        tools_menu.addAction(act_collab_conn)
-
-        act_collab_disc = QAction("&Disconnect Collab", self)
+        act_collab_disc = QAction("&Disconnect Session", self)
+        act_collab_disc.setEnabled(False)
         act_collab_disc.triggered.connect(self.collab_disconnect_all)
         tools_menu.addAction(act_collab_disc)
+        self.act_collab_disc = act_collab_disc
+
+        tools_menu.addSeparator()
+        self.collab_adv_menu = tools_menu.addMenu("&Advanced Collaboration")
+
+        act_collab_relay = QAction("Cloud Sharing &Setup (LAN only)...", self)
+        act_collab_relay.setStatusTip("Configure your free 24/7 Cloudflare Worker relay for internet collab")
+        act_collab_relay.triggered.connect(self.collab_set_relay_url)
+        self.collab_adv_menu.addAction(act_collab_relay)
+        self.act_collab_relay = act_collab_relay
+
+        act_collab_quick = QAction("&Reconnect Last Session", self)
+        act_collab_quick.triggered.connect(self.collab_quick_connect)
+        self.collab_adv_menu.addAction(act_collab_quick)
+        self.act_collab_quick = act_collab_quick
+
+        self.collab_adv_menu.addSeparator()
+
+        act_collab_host = QAction("&Host Manual LAN Server...", self)
+        act_collab_host.triggered.connect(self.collab_host_server)
+        self.collab_adv_menu.addAction(act_collab_host)
+        self.act_collab_host = act_collab_host
+
+        act_collab_stop = QAction("S&top LAN Server", self)
+        act_collab_stop.setEnabled(False)
+        act_collab_stop.triggered.connect(self.collab_stop_server)
+        self.collab_adv_menu.addAction(act_collab_stop)
+        self.act_collab_stop = act_collab_stop
+
+        act_collab_conn = QAction("&Connect Manually (host:port)...", self)
+        act_collab_conn.triggered.connect(self.collab_connect_dialog)
+        self.collab_adv_menu.addAction(act_collab_conn)
+        self.act_collab_conn = act_collab_conn
 
         self._setup_chem_menu(menu_bar)
 
@@ -1204,7 +1224,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         new_ed.set_mode(cur_ed.mode)
         new_ed.set_theme(self._theme)
         new_ed.set_editor_font(cur_ed.font())
-        new_ed.highlighter = AgyHighlighter(new_ed.document())
+        new_ed.highlighter = AgyHighlighter(new_ed.document(), theme_name=self._theme)
         self._connect_editor_signals(new_ed)
 
         new_pane = EditorPane()
@@ -1484,10 +1504,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.set_theme(next_theme)
 
     def set_theme(self, theme_name: str) -> None:
+        if theme_name not in THEMES:
+            theme_name = "dark"
         self._theme = theme_name
         self.editor.set_theme(theme_name)
+        if hasattr(self.editor, "highlighter"):
+            self.editor.highlighter.set_theme(theme_name)
         for p in self.panes:
             p.set_theme(theme_name)
+            if hasattr(p, "highlighter"):
+                p.highlighter.set_theme(theme_name)
+        for pane in self._all_editor_panes() if hasattr(self, "panes") else []:
+            for i in range(pane.stack.count()):
+                ed = pane.stack.widget(i)
+                if hasattr(ed, "set_theme"):
+                    ed.set_theme(theme_name)
+                if hasattr(ed, "highlighter"):
+                    ed.highlighter.set_theme(theme_name)
         labels = {
             "light": "Light",
             "dark": "Dark",
@@ -1502,12 +1535,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         from PyQt6.QtWidgets import QApplication
         app = QApplication.instance()
         light = theme_name == "light"
-        self._apply_chrome_theme(light)
+        t = THEMES[theme_name]
+        self._apply_chrome_theme(light, theme=t)
+        if hasattr(self, "pdf_preview") and hasattr(self.pdf_preview, "apply_theme"):
+            self.pdf_preview.apply_theme(t, light=light)
         if light:
             # GitHub-light-like palette: white surfaces, soft gray chrome, one blue accent.
             light_qss = (
                 "QMainWindow, QDialog, QMessageBox, QInputDialog, QWidget { background-color: #ffffff; color: #1f2328; }"
-                "QMenuBar, QStatusBar { background-color: #f6f8fa; color: #1f2328; border-color: #d0d7de; }"
+                "QMenuBar, QStatusBar, QToolBar { background-color: #f6f8fa; color: #1f2328; border-color: #d0d7de; }"
                 "QStatusBar { border-top: 1px solid #d0d7de; }"
                 "QMenuBar { border-bottom: 1px solid #d0d7de; }"
                 "QMenuBar::item { background: transparent; color: #1f2328; padding: 4px 8px; }"
@@ -1544,12 +1580,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         elif theme_name == "high_contrast":
             hc_qss = (
                 "QMainWindow, QDialog, QMessageBox, QInputDialog, QWidget { background-color: #000000; color: #ffffff; }"
-                "QMenuBar, QStatusBar { background-color: #000000; color: #ffffff; }"
+                "QMenuBar, QStatusBar, QToolBar { background-color: #000000; color: #ffffff; }"
                 "QMenuBar::item { background: transparent; color: #ffffff; padding: 4px 8px; }"
                 "QMenuBar::item:selected, QMenu::item:selected { background-color: #005f87; color: #ffffff; }"
                 "QMenu { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; }"
-                "QPushButton { background-color: #111111; color: #ffffff; border: 1px solid #00e5ff; padding: 4px 10px; border-radius: 3px; }"
-                "QPushButton:hover { background-color: #005f87; }"
+                "QPushButton, QToolButton { background-color: #111111; color: #ffffff; border: 1px solid #00e5ff; padding: 4px 10px; border-radius: 3px; }"
+                "QPushButton:hover, QToolButton:hover { background-color: #005f87; }"
                 "QLabel, QCheckBox, QRadioButton { color: #ffffff; background: transparent; }"
                 "QLineEdit, QTextEdit, QPlainTextEdit, QComboBox { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; selection-background-color: #005f87; selection-color: #ffffff; padding: 2px; }"
                 "QTreeView, QListWidget, QAbstractItemView { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; selection-background-color: #005f87; selection-color: #ffffff; }"
@@ -1566,40 +1602,49 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 "background-color: #0a0a0a; color: #00e5ff; border-top: 1px solid #00e5ff; font-size: 11px; font-weight: bold;"
             )
         else:  # dark, dracula, nord, solarized_dark, gruvbox_dark
+            bg, fg, g_bg, g_fg, l_hl, sel, acc = (
+                t["bg"], t["fg"], t["gutter_bg"], t["gutter_fg"], t["line_hl"], t["sel_bg"], t["gutter_active"],
+            )
             dark_qss = (
-                "QMainWindow, QDialog, QMessageBox, QInputDialog, QWidget { background-color: #181825; color: #cdd6f4; }"
-                "QMenuBar, QStatusBar { background-color: #181825; color: #cdd6f4; }"
-                "QMenuBar::item { background: transparent; color: #cdd6f4; padding: 4px 8px; }"
-                "QMenuBar::item:selected, QMenu::item:selected { background-color: #313244; color: #ffffff; }"
-                "QMenu { background-color: #1e1e2e; color: #cdd6f4; border: 1px solid #45475a; }"
-                "QMenu::item:disabled { color: #6c7086; }"
-                "QPushButton { background-color: #313244; color: #cdd6f4; border: 1px solid #45475a; padding: 4px 10px; border-radius: 3px; }"
-                "QPushButton:hover { background-color: #45475a; color: #ffffff; }"
-                "QLabel, QCheckBox, QRadioButton { color: #cdd6f4; background: transparent; }"
-                "QLineEdit, QTextEdit, QPlainTextEdit, QComboBox { background-color: #313244; color: #cdd6f4; border: 1px solid #45475a; selection-background-color: #585b70; selection-color: #ffffff; padding: 2px; }"
-                "QComboBox QAbstractItemView { background-color: #1e1e2e; color: #cdd6f4; selection-background-color: #45475a; selection-color: #ffffff; }"
-                "QTreeView, QListWidget, QAbstractItemView { background-color: #1e1e2e; color: #cdd6f4; border: 1px solid #313244; selection-background-color: #45475a; selection-color: #ffffff; }"
-                "QTreeView::item:selected, QListWidget::item:selected { background-color: #45475a; color: #ffffff; }"
-                "QTreeView::item:hover, QListWidget::item:hover { background-color: #313244; color: #ffffff; }"
-                "QTabBar::tab { background-color: #181825; color: #a6adc8; padding: 4px 10px; border: 1px solid #313244; }"
-                "QTabBar::tab:selected { background-color: #313244; color: #ffffff; }"
-                "QHeaderView::section { background-color: #181825; color: #cdd6f4; border: 1px solid #313244; padding: 3px; }"
-                "QToolTip { background-color: #1e1e2e; color: #cdd6f4; border: 1px solid #45475a; }"
+                f"QMainWindow, QDialog, QMessageBox, QInputDialog, QWidget {{ background-color: {g_bg}; color: {fg}; }}"
+                f"QMenuBar, QStatusBar, QToolBar {{ background-color: {g_bg}; color: {fg}; border-color: {sel}; }}"
+                f"QMenuBar::item {{ background: transparent; color: {fg}; padding: 4px 8px; }}"
+                f"QMenuBar::item:selected, QMenu::item:selected {{ background-color: {sel}; color: {fg}; }}"
+                f"QMenu {{ background-color: {bg}; color: {fg}; border: 1px solid {sel}; }}"
+                f"QMenu::item:disabled {{ color: {g_fg}; }}"
+                f"QPushButton, QToolButton {{ background-color: {l_hl}; color: {fg}; border: 1px solid {sel}; padding: 4px 10px; border-radius: 3px; }}"
+                f"QPushButton:hover, QToolButton:hover {{ background-color: {sel}; color: {fg}; }}"
+                f"QLabel, QCheckBox, QRadioButton {{ color: {fg}; background: transparent; }}"
+                f"QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background-color: {l_hl}; color: {fg}; border: 1px solid {sel}; selection-background-color: {sel}; selection-color: {fg}; padding: 2px; }}"
+                f"QComboBox QAbstractItemView {{ background-color: {bg}; color: {fg}; selection-background-color: {sel}; selection-color: {fg}; }}"
+                f"QTreeView, QListWidget, QAbstractItemView {{ background-color: {bg}; color: {fg}; border: 1px solid {l_hl}; selection-background-color: {sel}; selection-color: {fg}; }}"
+                f"QTreeView::item:selected, QListWidget::item:selected {{ background-color: {sel}; color: {fg}; }}"
+                f"QTreeView::item:hover, QListWidget::item:hover {{ background-color: {l_hl}; color: {fg}; }}"
+                f"QTabBar::tab {{ background-color: {g_bg}; color: {g_fg}; padding: 4px 10px; border: 1px solid {l_hl}; }}"
+                f"QTabBar::tab:selected {{ background-color: {l_hl}; color: {fg}; }}"
+                f"QHeaderView::section {{ background-color: {g_bg}; color: {fg}; border: 1px solid {l_hl}; padding: 3px; }}"
+                f"QSplitter::handle {{ background-color: {sel}; }}"
+                f"QToolTip {{ background-color: {bg}; color: {fg}; border: 1px solid {sel}; }}"
             )
             if app is not None:
                 app.setStyleSheet(dark_qss)
             self.setStyleSheet(dark_qss)
             self.emacs_hint_bar.setStyleSheet(
-                "background-color: #11111b; color: #a6e3a1; border-top: 1px solid #313244; font-size: 11px;"
+                f"background-color: {g_bg}; color: {acc}; border-top: 1px solid {sel}; font-size: 11px;"
             )
 
-    def _apply_chrome_theme(self, light: bool) -> None:
+    def _apply_chrome_theme(self, light: bool, theme: dict | None = None) -> None:
         """Pane headers, tabs, modeline and terminals follow the light/dark choice."""
         from editor_widgets import set_chrome_theme
         from terminal_pane import set_terminal_theme
-        set_chrome_theme(light)
+        set_chrome_theme(light, theme=theme)
         set_terminal_theme(light)
-        bg, fg, border = ("#f6f8fa", "#1f2328", "#d0d7de") if light else ("#30363d", "#f0f6fc", "#484f58")
+        if light:
+            bg, fg, border = "#f6f8fa", "#1f2328", "#d0d7de"
+        elif theme is not None:
+            bg, fg, border = theme["line_hl"], theme["fg"], theme["sel_bg"]
+        else:
+            bg, fg, border = "#30363d", "#f0f6fc", "#484f58"
         self.emacs_modeline.setStyleSheet(
             f"background-color: {bg}; color: {fg}; padding: 2px 8px; "
             f"font-family: monospace; font-size: 12px; border-top: 1px solid {border};"
@@ -1644,7 +1689,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         new_ed.set_mode(self.editor.mode)
         new_ed.set_theme(self._theme)
         new_ed.set_editor_font(self.editor.font())
-        new_ed.highlighter = AgyHighlighter(new_ed.document())
+        new_ed.highlighter = AgyHighlighter(new_ed.document(), theme_name=self._theme)
         self._connect_editor_signals(new_ed)
         pane.add_editor(new_ed, "Untitled")
         self.editor = new_ed
@@ -2016,7 +2061,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         new_ed.set_mode(self.editor.mode)
         new_ed.set_theme(self._theme)
         new_ed.set_editor_font(self.editor.font())
-        new_ed.highlighter = AgyHighlighter(new_ed.document())
+        new_ed.highlighter = AgyHighlighter(new_ed.document(), theme_name=self._theme)
         self._connect_editor_signals(new_ed)
         pane.add_editor(new_ed, "Untitled")
         self.editor = new_ed
@@ -2299,7 +2344,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             new_ed.set_mode(self.editor.mode)
             new_ed.set_theme(self._theme)
             new_ed.set_editor_font(self.editor.font())
-            new_ed.highlighter = AgyHighlighter(new_ed.document())
+            new_ed.highlighter = AgyHighlighter(new_ed.document(), theme_name=self._theme)
             self._connect_editor_signals(new_ed)
             pane.add_editor(new_ed, p.name)
             self.editor = new_ed
@@ -2488,6 +2533,34 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.collab_button.setToolTip("Click for Collab connection info or Quick Connect")
             if hasattr(self, "editor"):
                 self.editor.clear_remote_cursors()
+        self._sync_collab_menu_state()
+
+    def _sync_collab_menu_state(self) -> None:
+        if not hasattr(self, "act_collab_disc"):
+            return
+        connected = self.collab.is_connected() or self.project_sync.is_active()
+        lan_running = bool(getattr(self, "_collab_proc", None) and self._collab_proc.poll() is None)
+        invite = getattr(self, "_active_collab_invite", "").strip()
+        relay = getattr(self, "_collab_relay_url", "").strip()
+        last_room = getattr(self, "_last_collab_room", "").strip()
+        self.act_collab_copy_invite.setEnabled(bool(invite) and connected)
+        self.act_collab_disc.setEnabled(connected)
+        self.act_collab_stop.setEnabled(lan_running)
+        self.act_collab_relay.setText(
+            "Cloud Sharing &Setup (Configured)..." if relay else "Cloud Sharing &Setup (LAN only)..."
+        )
+        self.act_collab_quick.setText(
+            f"&Reconnect Last Session ({last_room})" if last_room else "&Reconnect Last Session"
+        )
+
+    def collab_copy_invite(self) -> None:
+        from PyQt6.QtWidgets import QApplication
+        invite = getattr(self, "_active_collab_invite", "").strip()
+        if invite:
+            QApplication.clipboard().setText(invite)
+            self.statusBar().showMessage(f"Invite link copied: {invite}", 3500)
+        else:
+            self.statusBar().showMessage("No active invite link to copy", 2500)
 
     def show_collab_info_dialog(self) -> None:
         from PyQt6.QtWidgets import QApplication
@@ -2554,8 +2627,29 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             f'cd "{where}" && npx --yes wrangler login && npx --yes wrangler deploy'
         )
 
+    def _probe_relay_url(self, raw_url: str) -> tuple[bool, str]:
+        """Ping a Cloudflare Worker relay URL and return (reachable, status_detail)."""
+        cleaned = CollabClient.normalize_target(raw_url.strip().rstrip("/"))
+        if not cleaned:
+            return False, "Enter a relay URL first."
+        if cleaned.lower().startswith("wss://"):
+            http_url = "https://" + cleaned[6:]
+        elif cleaned.lower().startswith("ws://"):
+            http_url = "http://" + cleaned[5:]
+        elif cleaned.lower().startswith(("http://", "https://")):
+            http_url = cleaned
+        else:
+            http_url = "https://" + cleaned
+        import urllib.request
+        try:
+            with urllib.request.urlopen(http_url, timeout=4) as resp:
+                body = resp.read(160).decode("utf-8", errors="replace").strip()
+                return (resp.status == 200), (body or f"HTTP {resp.status}")
+        except Exception as exc:
+            return False, str(exc)
+
     def collab_set_relay_url(self) -> None:
-        """Explain the one-time Cloudflare relay setup for every OS and store the relay URL."""
+        """Explain the one-time Cloudflare relay setup for this OS and store/test the relay URL."""
         from PyQt6.QtCore import QUrl
         from PyQt6.QtGui import QDesktopServices
         from PyQt6.QtWidgets import (
@@ -2571,71 +2665,58 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         )
 
         relay_dir = self._relay_dir()
-        generic = "&lt;agemacs folder&gt;/relay"
-        here = str(relay_dir) if relay_dir else generic
+        here = str(relay_dir) if relay_dir else "<agemacs folder>/relay"
         cur_key = "win32" if sys.platform == "win32" else ("darwin" if sys.platform == "darwin" else "linux")
-        # Real path only for this computer's OS; other OS sections use a generic placeholder.
-        path_for = {k: (here if k == cur_key else generic) for k in ("win32", "darwin", "linux")}
-        path_for["win32"] = path_for["win32"].replace("/", "\\")
-        os_sections = {
-            "win32": (
-                "Windows",
+        if cur_key == "win32":
+            here_win = here.replace("/", "\\")
+            os_label = "Windows"
+            os_html = (
                 "<ol>"
-                "<li>Install Node.js (LTS): <code>winget install OpenJS.NodeJS.LTS</code> in PowerShell, "
-                "or the installer from nodejs.org. Restart agemacs afterwards.</li>"
-                f"<li>In PowerShell or Command Prompt:<br><code>cd \"{path_for['win32']}\"</code><br>"
+                "<li>Install Node.js (LTS): <code>winget install OpenJS.NodeJS.LTS</code> in PowerShell "
+                "(or nodejs.org), then restart agemacs.</li>"
+                f"<li>Run in PowerShell:<br><code>cd \"{here_win}\"</code><br>"
                 "<code>npx wrangler login</code><br><code>npx wrangler deploy</code></li>"
-                "</ol>",
-            ),
-            "darwin": (
-                "macOS",
+                "</ol>"
+            )
+        elif cur_key == "darwin":
+            os_label = "macOS"
+            os_html = (
                 "<ol>"
-                "<li>Install Node.js (LTS): <code>brew install node</code>, or the installer from nodejs.org.</li>"
-                f"<li>In Terminal:<br><code>cd \"{path_for['darwin']}\"</code><br>"
+                "<li>Install Node.js (LTS): <code>brew install node</code> (or nodejs.org).</li>"
+                f"<li>Run in Terminal:<br><code>cd \"{here}\"</code><br>"
                 "<code>npx wrangler login</code><br><code>npx wrangler deploy</code></li>"
-                "</ol>",
-            ),
-            "linux": (
-                "Linux",
+                "</ol>"
+            )
+        else:
+            os_label = "Linux"
+            os_html = (
                 "<ol>"
-                "<li>Install Node.js: Fedora <code>sudo dnf install nodejs</code>; "
-                "Debian/Ubuntu <code>sudo apt install nodejs npm</code>; Arch <code>sudo pacman -S nodejs npm</code>. "
-                "If your distribution's Node.js is old and wrangler refuses to run, install the current LTS from nodejs.org.</li>"
-                f"<li>In a terminal (or agemacs's own, F12):<br><code>cd \"{path_for['linux']}\"</code><br>"
+                "<li>Install Node.js (Fedora: <code>sudo dnf install nodejs</code>, "
+                "Debian/Ubuntu: <code>sudo apt install nodejs npm</code>, or LTS from nodejs.org).</li>"
+                f"<li>Run in Terminal (<code>F12</code>):<br><code>cd \"{here}\"</code><br>"
                 "<code>npx wrangler login</code><br><code>npx wrangler deploy</code></li>"
-                "</ol>",
-            ),
-        }
-        order = [cur_key] + [k for k in ("win32", "darwin", "linux") if k != cur_key]
+                "</ol>"
+            )
+
         missing = (
             ""
             if relay_dir
             else "<p><b>Note:</b> the <code>relay</code> folder was not found next to this agemacs installation. "
-            "Get it from the agemacs repository (folder <code>relay/</code>, files <code>worker.js</code> and "
-            "<code>wrangler.toml</code>) and run the commands inside it.</p>"
+            "Run the commands inside the <code>relay/</code> folder from the agemacs repository.</p>"
         )
         html = (
-            "<p>Internet collaboration goes through <b>your own</b> free Cloudflare Worker relay. "
-            "It keeps the latest text 24/7, so collaborators can edit even when you are offline. "
-            "One-time setup, a few minutes; it needs a free Cloudflare account and Node.js.</p>"
+            "<p>Share over the internet 24/7 using <b>your own</b> free Cloudflare Worker relay "
+            "(one-time setup, $0/month; collaborators only need the invite link).</p>"
             + missing
-            + "".join(
-                f"<h4>{os_sections[k][0]}{' (this computer)' if k == cur_key else ''}</h4>{os_sections[k][1]}"
-                for k in order
-            )
-            + "<h4>All systems</h4><ol>"
-            "<li><code>npx wrangler login</code> opens your browser to sign in to Cloudflare.</li>"
-            "<li><code>npx wrangler deploy</code> prints a URL like "
-            "<code>https://agemacs-collab.&lt;your-subdomain&gt;.workers.dev</code>.</li>"
-            "<li>Paste that URL below and press Save (https:// is converted to wss:// automatically).</li>"
-            "<li>Share it: every collaborator also pastes the same relay URL here, or just joins with the invite "
-            "from Tools &rarr; 1-Click Share Document.</li>"
-            "</ol><p>Leave the field empty to use same Wi-Fi / LAN sharing only.</p>"
+            + f"<h4>Setup on {os_label}</h4>"
+            + os_html
+            + "<p>Paste the printed <code>workers.dev</code> URL below, click <b>Test Relay</b>, and Save. "
+            "Leave empty to share on same Wi-Fi / LAN only.</p>"
         )
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("Set Up Cloud Collab Relay")
-        dlg.resize(640, 620)
+        dlg.setWindowTitle("Cloud Sharing Setup")
+        dlg.resize(560, 440)
         lay = QVBoxLayout(dlg)
         info = QTextBrowser(dlg)
         info.setOpenExternalLinks(True)
@@ -2653,10 +2734,30 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             btn_row.addWidget(b)
         lay.addLayout(btn_row)
 
-        lay.addWidget(QLabel("Relay URL (wss://...  or  https://...workers.dev):", dlg))
+        lay.addWidget(QLabel("Relay URL (wss://... or https://...workers.dev):", dlg))
+        url_row = QHBoxLayout()
         url_edit = QLineEdit(getattr(self, "_collab_relay_url", ""), dlg)
         url_edit.setPlaceholderText("wss://agemacs-collab.your-subdomain.workers.dev")
-        lay.addWidget(url_edit)
+        test_btn = QPushButton("Test Relay", dlg)
+        url_row.addWidget(url_edit, 1)
+        url_row.addWidget(test_btn)
+        lay.addLayout(url_row)
+
+        test_lbl = QLabel("", dlg)
+        test_lbl.setWordWrap(True)
+        lay.addWidget(test_lbl)
+
+        def _on_test() -> None:
+            ok, detail = self._probe_relay_url(url_edit.text())
+            if ok:
+                test_lbl.setStyleSheet("color: #2ea043; font-weight: bold;")
+                test_lbl.setText(f"Relay reachable: {detail}")
+            else:
+                test_lbl.setStyleSheet("color: #f85149;")
+                test_lbl.setText(f"Could not reach relay: {detail}")
+
+        test_btn.clicked.connect(_on_test)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, dlg)
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
@@ -2686,6 +2787,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             p.write_text(json.dumps(data, indent=2), encoding="utf-8")
         except (OSError, json.JSONDecodeError):
             pass
+        self._sync_collab_menu_state()
         self.statusBar().showMessage(
             f"Cloud relay set to {cleaned}" if cleaned else "Cleared cloud relay (using same Wi-Fi / LAN mode)",
             3500,
@@ -2712,6 +2814,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             [sys.executable, str(srv_script), "--host", "0.0.0.0", "--port", str(port)], **kwargs
         )
         self._collab_port = port
+        self._sync_collab_menu_state()
         return True
 
     def _ask_share_project(self) -> bool | None:
@@ -2810,6 +2913,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         else:
             self.collab.connect_to_room("127.0.0.1", lan_port, room, user, self.editor.toPlainText())
             self._save_collab_prefs(doc_target, room, user)
+        self._active_collab_invite = invite
+        self._sync_collab_menu_state()
         QApplication.clipboard().setText(invite)
         self.statusBar().showMessage(f"Sharing live! Invite copied: {invite}", 5000)
         where = "your 24/7 Cloud Relay" if relay else "this Wi-Fi / LAN only (open TCP port 8765 in your firewall)"
@@ -2818,12 +2923,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self,
             "Sharing Live",
             f"Sharing {what} through {where}.\nInvite copied to your clipboard:\n\n  {invite}\n\n"
-            "Send it to your collaborator: they paste it into Tools -> 1-Click Join Session.",
+            "Send it to your collaborator: they paste it into Tools -> Join Shared Session...",
         )
 
     def collab_one_click_join(self) -> None:
-        """Join a shared document or project using a single invite URL/code."""
-        from PyQt6.QtWidgets import QApplication
+        """Join a shared document or project using a single invite URL/code and display name."""
+        from PyQt6.QtWidgets import QApplication, QDialogButtonBox
         clip = (QApplication.clipboard().text() or "").strip()
         clip_norm = CollabClient.normalize_target(clip)
         is_clip_invite = " " not in clip and (CollabClient.is_ws_target(clip_norm) or (":" in clip and "/" in clip))
@@ -2832,18 +2937,36 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             last_host if CollabClient.is_ws_target(CollabClient.normalize_target(last_host))
             else f"{last_host}/{getattr(self, '_last_collab_room', '')}".strip("/")
         )
-        invite, ok = QInputDialog.getText(
-            self, "1-Click Join Session",
-            "Paste the invite URL or code (wss://... or host:port/room):", text=default_invite,
-        )
-        if not ok or not invite.strip():
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Join Shared Session")
+        dlg.resize(460, 170)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel("Invite URL or Code (wss://... or host:port/room):", dlg))
+        inv_edit = QLineEdit(default_invite, dlg)
+        inv_edit.setPlaceholderText("wss://agemacs-collab.your-subdomain.workers.dev/paper-1a2b3c/main.tex")
+        lay.addWidget(inv_edit)
+        lay.addWidget(QLabel("Your Display Name:", dlg))
+        name_edit = QLineEdit(self._collab_user("guest"), dlg)
+        lay.addWidget(name_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dlg)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Join")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        self.join_invite(invite.strip())
+        invite = inv_edit.text().strip()
+        if not invite:
+            return
+        chosen_name = name_edit.text().strip() or self._collab_user("guest")
+        self.join_invite(invite, user=chosen_name)
 
-    def join_invite(self, raw: str) -> None:
+    def join_invite(self, raw: str, user: str | None = None) -> None:
         from urllib.parse import unquote, urlparse
-        user = self._collab_user("guest")
+        user = user.strip() if user and user.strip() else self._collab_user("guest")
+        self._last_collab_user = user
         raw = CollabClient.normalize_target(raw)
+        self._active_collab_invite = raw
         if CollabClient.is_ws_target(raw):
             parsed = urlparse(raw)
             room = unquote(parsed.path.strip("/"))
@@ -3003,6 +3126,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.statusBar().showMessage("Collab server stopped", 3000)
         else:
             self.statusBar().showMessage("No local collab server is running", 3000)
+        self._sync_collab_menu_state()
 
     def collab_connect_dialog(self) -> None:
         default_host = getattr(self, "_last_collab_host", "127.0.0.1:8765") or "127.0.0.1:8765"
@@ -3239,13 +3363,20 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.project_sync.stop()
         self._collab_project = None
         self._collab_followed_rel = ""
+        self._active_collab_invite = ""
         self.collab.disconnect_room()
         self._doc_users, self._proj_users = [], []
         self.presence_bar.set_users([])
+        self._sync_collab_menu_state()
 
     def _prefs_path(self) -> Path:
-        if getattr(sys, "frozen", False):
-            return Path.home() / ".config" / "agemacs" / "settings.json"
+        if os.name == "nt":
+            base = Path(os.environ.get("APPDATA") or (Path.home() / ".config"))
+        else:
+            base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+        return base / "agemacs" / "settings.json"
+
+    def _legacy_prefs_path(self) -> Path:
         return Path(__file__).resolve().parent / "settings.json"
 
     def save_preferences(self) -> None:
@@ -3273,7 +3404,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def load_preferences(self) -> None:
         p = self._prefs_path()
         if not p.exists():
-            return
+            legacy = self._legacy_prefs_path()
+            if legacy.exists():
+                p = legacy
+            else:
+                return
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -3313,6 +3448,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self._session_line = data.get("last_line")
         self._recent_files = data.get("recent_files", [])
         self._refresh_recent_menu()
+        self._sync_collab_menu_state()
 
     def _confirm_discard(self) -> bool:
         if not self.editor.document().isModified():

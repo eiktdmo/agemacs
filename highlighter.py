@@ -229,6 +229,31 @@ def find_misspelled_spans(text: str) -> list[tuple[int, int, str]]:
     return out
 
 
+_SYNTAX_PALETTES = {
+    "dark": {
+        "comment": "#6a9955",
+        "keyword": "#569cd6",
+        "string": "#ce9178",
+        "number": "#b5cea8",
+        "accent": "#c586c0",
+    },
+    "light": {
+        "comment": "#57606a",
+        "keyword": "#cf222e",
+        "string": "#0a3069",
+        "number": "#116329",
+        "accent": "#8250df",
+    },
+    "high_contrast": {
+        "comment": "#7ee787",
+        "keyword": "#00e5ff",
+        "string": "#ffab70",
+        "number": "#f2cc60",
+        "accent": "#ff7b72",
+    },
+}
+
+
 def _fmt(color: str, bold: bool = False, italic: bool = False) -> QTextCharFormat:
     f = QTextCharFormat()
     f.setForeground(QColor(color))
@@ -242,12 +267,27 @@ def _fmt(color: str, bold: bool = False, italic: bool = False) -> QTextCharForma
 class AgyHighlighter(QSyntaxHighlighter):
     """Lightweight regex-based syntax highlighter + live spellchecker."""
 
-    def __init__(self, document, ext: str = ""):
+    def __init__(self, document, ext: str = "", theme_name: str = "dark"):
         super().__init__(document)
         self.rules: list[tuple[QRegularExpression, QTextCharFormat]] = []
         self.spellcheck_enabled: bool = True
         self._ext: str = ""
+        self._theme_mode: str = self._resolve_theme_mode(theme_name)
         self.set_extension(ext)
+
+    @staticmethod
+    def _resolve_theme_mode(theme_name: str) -> str:
+        if theme_name == "light":
+            return "light"
+        if theme_name == "high_contrast":
+            return "high_contrast"
+        return "dark"
+
+    def set_theme(self, theme_name: str) -> None:
+        new_mode = self._resolve_theme_mode(theme_name)
+        if new_mode != self._theme_mode:
+            self._theme_mode = new_mode
+            self.set_extension(self._ext)
 
     def set_extension(self, ext: str) -> None:
         ext = ext.lower()
@@ -255,11 +295,12 @@ class AgyHighlighter(QSyntaxHighlighter):
         self.rules.clear()
         self.spellcheck_enabled = ext in ("", ".tex", ".md", ".markdown", ".txt", ".rst")
 
-        comment_fmt = _fmt("#6a9955", italic=True)
-        keyword_fmt = _fmt("#569cd6", bold=True)
-        string_fmt = _fmt("#ce9178")
-        number_fmt = _fmt("#b5cea8")
-        accent_fmt = _fmt("#c586c0", bold=True)
+        pal = _SYNTAX_PALETTES[self._theme_mode]
+        comment_fmt = _fmt(pal["comment"], italic=True)
+        keyword_fmt = _fmt(pal["keyword"], bold=True)
+        string_fmt = _fmt(pal["string"])
+        number_fmt = _fmt(pal["number"])
+        accent_fmt = _fmt(pal["accent"], bold=True)
 
         if ext == ".py":
             kws = (

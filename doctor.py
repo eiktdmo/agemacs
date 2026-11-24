@@ -9,24 +9,32 @@ import sys
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check AgyEditor dependencies")
-    parser.add_argument("--fix", action="store_true", help="Automatically install missing Python packages (PyQt6)")
+    parser.add_argument("--fix", action="store_true", help="Automatically install missing Python packages (PyQt6, pyte, pypdfium2)")
     args = parser.parse_args()
 
     print(f"[OK] Python {sys.version.split()[0]}")
 
-    try:
-        import PyQt6  # noqa: F401
-        print("[OK] PyQt6 installed")
-    except ImportError:
-        if args.fix:
-            print("[FIX] Installing PyQt6...")
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "PyQt6>=6.4"])
-        else:
-            print("[MISSING] PyQt6 -> run: python3 doctor.py --fix")
+    py_deps = (
+        ("PyQt6", "PyQt6>=6.4", "GUI framework"),
+        ("pyte", "pyte>=0.8", "Embedded VT100 terminal"),
+        ("pypdfium2", "pypdfium2>=4.0", "In-app PDF rendering (no Poppler required)"),
+    )
+    missing_pkgs: list[str] = []
+    for mod, spec, purpose in py_deps:
+        try:
+            __import__(mod)
+            print(f"[OK] {mod} installed ({purpose})")
+        except ImportError:
+            missing_pkgs.append(spec)
+            if not args.fix:
+                print(f"[MISSING] {mod} ({purpose}) -> run: python3 doctor.py --fix")
+    if args.fix and missing_pkgs:
+        print(f"[FIX] Installing {' '.join(missing_pkgs)}...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", *missing_pkgs])
 
     for tool, purpose in (
         ("pdflatex", "LaTeX compilation"),
-        ("pdftoppm", "In-app PDF & equation preview"),
+        ("pdftoppm", "In-app PDF & equation preview fallback"),
         ("synctex", "Source <-> PDF jump"),
     ):
         if shutil.which(tool):

@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QInputDialog,
     QLabel,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QVBoxLayout,

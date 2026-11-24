@@ -1,9 +1,9 @@
 @echo off
 set "DIR=%~dp0"
 echo Installing AgyEditor (agemacs)...
-python -c "import PyQt6" 2>nul
+python -c "import PyQt6, pyte, pypdfium2" 2>nul
 if errorlevel 1 (
-    echo Installing PyQt6 into local .venv...
+    echo Installing dependencies (PyQt6, pyte, pypdfium2) into local .venv...
     python -m venv "%DIR%.venv" 2>nul
     if exist "%DIR%.venv\Scripts\pip.exe" (
         "%DIR%.venv\Scripts\pip.exe" install -r "%DIR%requirements.txt"

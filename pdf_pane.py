@@ -58,18 +58,39 @@ def _render_pdf_in_memory(pdf_path: Path, dpi: int) -> list[QImage] | None:
     except ImportError:
         pdfium = None
     if pdfium is not None:
-        images: list[QImage] = []
-        doc = pdfium.PdfDocument(str(pdf_path))
+        doc = None
         try:
+            images: list[QImage] = []
+            doc = pdfium.PdfDocument(str(pdf_path))
             for i in range(len(doc)):
                 page = doc[i]
-                bmp = page.render(scale=scale)
+                bmp = page.render(scale=scale, rev_byteorder=True)
+                if hasattr(bmp, "buffer"):
+                    fmt_map = {
+                        1: QImage.Format.Format_Grayscale8,
+                        3: QImage.Format.Format_RGB888,
+                        4: QImage.Format.Format_RGBA8888,
+                    }
+                    qfmt = fmt_map.get(getattr(bmp, "n_channels", 3))
+                    if qfmt is not None:
+                        images.append(
+                            QImage(
+                                bytes(bmp.buffer),
+                                bmp.width,
+                                bmp.height,
+                                bmp.stride,
+                                qfmt,
+                            ).copy()
+                        )
+                        continue
                 pil_img = bmp.to_pil().convert("RGBA")
                 raw = pil_img.tobytes("raw", "RGBA")
                 images.append(QImage(raw, pil_img.width, pil_img.height, QImage.Format.Format_RGBA8888).copy())
             return images
+        except Exception:
+            pass
         finally:
-            if hasattr(doc, "close"):
+            if doc is not None and hasattr(doc, "close"):
                 doc.close()
 
     try:
@@ -145,13 +166,7 @@ class PdfViewerPane(QScrollArea):
         self._toolbar_height = 34
         self._toolbar_widget = QWidget(self)
         self._toolbar_widget.setFixedHeight(self._toolbar_height)
-        self._toolbar_widget.setStyleSheet(
-            "QWidget { background: #1e222a; border-bottom: 1px solid #30363d; }"
-            "QPushButton { background: #2d333b; color: #e6edf3; border: 1px solid #444c56;"
-            " border-radius: 3px; padding: 2px 6px; font-size: 11px; }"
-            "QPushButton:hover { background: #373e47; }"
-            "QLabel { color: #adbac7; font-size: 11px; border: none; }"
-        )
+        self.apply_theme(None, light=False)
         toolbar = QHBoxLayout(self._toolbar_widget)
         toolbar.setContentsMargins(8, 4, 8, 4)
         toolbar.setSpacing(6)
@@ -183,6 +198,31 @@ class PdfViewerPane(QScrollArea):
         self._resize_timer.setSingleShot(True)
         self._resize_timer.timeout.connect(self.render_pages)
         self.verticalScrollBar().valueChanged.connect(self._render_visible_pages)
+
+    def apply_theme(self, theme: dict | None = None, light: bool = False) -> None:
+        """Style the PDF toolbar to match the active editor theme."""
+        if theme is not None:
+            bg = theme["gutter_bg"]
+            fg = theme["fg"]
+            btn_bg = theme["line_hl"]
+            btn_hover = theme["sel_bg"]
+            border = theme["gutter_fg"]
+            muted = theme["gutter_fg"] if not light else fg
+        elif light:
+            bg, fg, btn_bg, btn_hover, border, muted = (
+                "#f6f8fa", "#1f2328", "#ffffff", "#ddf4ff", "#d0d7de", "#57606a",
+            )
+        else:
+            bg, fg, btn_bg, btn_hover, border, muted = (
+                "#1e222a", "#e6edf3", "#2d333b", "#373e47", "#444c56", "#adbac7",
+            )
+        self._toolbar_widget.setStyleSheet(
+            f"QWidget {{ background: {bg}; border-bottom: 1px solid {border}; }}"
+            f"QPushButton {{ background: {btn_bg}; color: {fg}; border: 1px solid {border};"
+            " border-radius: 3px; padding: 2px 6px; font-size: 11px; }"
+            f"QPushButton:hover {{ background: {btn_hover}; }}"
+            f"QLabel {{ color: {muted}; font-size: 11px; border: none; }}"
+        )
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

@@ -81,8 +81,11 @@ fi
 
 source agemacs_env/bin/activate
 
+WHL_SIG="$(basename "$WHL_FILE"):$(stat -c %Y "$WHL_FILE" 2>/dev/null || stat -f %m "$WHL_FILE" 2>/dev/null || echo 0)"
+STAMP_FILE="agemacs_env/.installed_whl"
+
 if [ "$NEED_INSTALL" -eq 1 ]; then
-    echo "[2/2] Installing AgyEditor (PyQt6)..."
+    echo "[2/2] Installing AgyEditor (PyQt6, pyte, pypdfium2)..."
     if command -v uv &>/dev/null; then
         uv pip install --python agemacs_env/bin/python "$WHL_FILE" || pip install "$WHL_FILE"
     else
@@ -93,12 +96,17 @@ if [ "$NEED_INSTALL" -eq 1 ]; then
             exit 1
         fi
     fi
+    echo "$WHL_SIG" > "$STAMP_FILE"
     echo "Installation complete!"
 else
-    if command -v uv &>/dev/null; then
-        uv pip install --python agemacs_env/bin/python --no-deps --reinstall "$WHL_FILE" >/dev/null 2>&1 || true
-    else
-        pip install --no-deps --upgrade --force-reinstall "$WHL_FILE" >/dev/null 2>&1 || true
+    PREV_SIG="$(cat "$STAMP_FILE" 2>/dev/null || true)"
+    if [ "$WHL_SIG" != "$PREV_SIG" ]; then
+        if command -v uv &>/dev/null; then
+            uv pip install --python agemacs_env/bin/python --no-deps --reinstall "$WHL_FILE" >/dev/null 2>&1 || true
+        else
+            pip install --no-deps --upgrade --force-reinstall "$WHL_FILE" >/dev/null 2>&1 || true
+        fi
+        echo "$WHL_SIG" > "$STAMP_FILE"
     fi
 fi
 

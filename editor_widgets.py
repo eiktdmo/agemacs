@@ -33,9 +33,23 @@ _CHROME_THEMES = {
 CHROME = dict(_CHROME_THEMES["dark"])
 
 
-def set_chrome_theme(light: bool) -> None:
+def set_chrome_theme(light: bool, theme: dict | None = None) -> None:
     CHROME.clear()
-    CHROME.update(_CHROME_THEMES["light" if light else "dark"])
+    if light:
+        CHROME.update(_CHROME_THEMES["light"])
+    elif theme is not None:
+        CHROME.update({
+            "hdr_active": theme["line_hl"],
+            "hdr": theme["gutter_bg"],
+            "accent": theme["gutter_active"],
+            "border": theme["sel_bg"],
+            "title_active": theme["fg"],
+            "title": theme["gutter_fg"],
+            "tab_sel": theme["sel_bg"],
+            "muted": theme["gutter_fg"],
+        })
+    else:
+        CHROME.update(_CHROME_THEMES["dark"])
 
 
 def _tab_qss() -> str:

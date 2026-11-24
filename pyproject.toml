@@ -21,6 +21,7 @@ classifiers = [
 dependencies = [
     "PyQt6>=6.4",
     "pyte>=0.8",
+    "pypdfium2>=4.0",
 ]
 
 [project.scripts]
@@ -35,6 +36,7 @@ py-modules = [
     "highlighter",
     "terminal_pane",
     "collab_client",
+    "collab_project",
     "collab_server",
     "doctor",
     "keybindings",

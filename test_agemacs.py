@@ -748,6 +748,139 @@ def run_tests() -> None:
         finally:
             win.close = orig_close
 
+        # 31. Audit safeguards: packaging, missing-LaTeX guard, theme cohesion, user-config prefs, doctor deps
+        # 31a. pyproject.toml py-modules includes every runtime top-level .py module (esp. collab_project)
+        import re
+        repo_root = Path(__file__).resolve().parent
+        pyproject_txt = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        try:
+            import tomllib
+            pyproject_data = tomllib.loads(pyproject_txt)
+            py_modules = set(pyproject_data["tool"]["setuptools"]["py-modules"])
+            deps = pyproject_data["project"]["dependencies"]
+        except ImportError:
+            m_mods = re.search(r"py-modules\s*=\s*\[(.*?)\]", pyproject_txt, re.DOTALL)
+            m_deps = re.search(r"dependencies\s*=\s*\[(.*?)\]", pyproject_txt, re.DOTALL)
+            py_modules = set(re.findall(r'"([^"]+)"', m_mods.group(1))) if m_mods else set()
+            deps = re.findall(r'"([^"]+)"', m_deps.group(1)) if m_deps else []
+        assert "collab_project" in py_modules
+        runtime_mods = {
+            p.stem for p in repo_root.glob("*.py")
+            if p.name != "test_agemacs.py"
+        }
+        missing_from_pkg = runtime_mods - py_modules
+        assert not missing_from_pkg, f"Modules missing from pyproject.toml py-modules: {missing_from_pkg}"
+        assert "pypdfium2>=4.0" in deps
+
+        # 31b. tex_compile_and_view gracefully warns (no NameError) when pdflatex is missing
+        import shutil
+        from PyQt6.QtWidgets import QMessageBox
+        tex_tmp = Path(tmpd) / "missing_tex.tex"
+        tex_tmp.write_text("\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n", encoding="utf-8")
+        win.open_file(str(tex_tmp))
+        warned = []
+        orig_which = shutil.which
+        orig_warn = QMessageBox.warning
+        shutil.which = lambda _cmd: None
+        QMessageBox.warning = staticmethod(lambda _p, title, text: warned.append((title, text)) or QMessageBox.StandardButton.Ok)
+        try:
+            win.tex_compile_and_view()
+            assert warned and "Not Found" in warned[0][0]
+        finally:
+            shutil.which = orig_which
+            QMessageBox.warning = orig_warn
+
+        # 31c. Theme-aware syntax highlighting, CommandPaletteDialog, PdfViewerPane, and all 7 themes
+        from command_palette import CommandPaletteDialog
+        win.set_theme("dark")
+        dark_kw = next(f.foreground().color().name() for _, f in win.editor.highlighter.rules)
+        win.set_theme("light")
+        light_kw = next(f.foreground().color().name() for _, f in win.editor.highlighter.rules)
+        assert dark_kw != light_kw
+
+        pal_light = CommandPaletteDialog([("Test", "", "Cat", lambda: None)], win)
+        assert "#ffffff" in pal_light.styleSheet()
+        pal_light.close()
+        pal_light.deleteLater()
+        app.processEvents()
+
+        for th in ("light", "dark", "high_contrast", "dracula", "nord", "solarized_dark", "gruvbox_dark"):
+            win.set_theme(th)
+            assert win._theme == th
+            assert "QPushButton" in win.pdf_preview._toolbar_widget.styleSheet()
+        win.set_theme("dark")
+
+        # 31d. _prefs_path() resolves outside repo root & load_preferences falls back to legacy settings.json
+        real_prefs = MainWindow._prefs_path(win)
+        assert real_prefs.parent != repo_root
+        assert real_prefs.name == "settings.json"
+
+        cfg_prefs = Path(tmpd) / "xdg_cfg" / "agemacs" / "settings.json"
+        leg_prefs = Path(tmpd) / "legacy_settings.json"
+        leg_prefs.write_text('{"font_size": 17, "theme": "nord"}', encoding="utf-8")
+        orig_pp, orig_lp = win._prefs_path, win._legacy_prefs_path
+        win._prefs_path = lambda: cfg_prefs
+        win._legacy_prefs_path = lambda: leg_prefs
+        try:
+            win.load_preferences()
+            assert win._theme == "nord"
+            assert win.editor.font().pointSize() == 17
+        finally:
+            win._prefs_path = orig_pp
+            win._legacy_prefs_path = orig_lp
+            win.set_theme("dark")
+
+        # 31e. doctor.py checks pyte and pypdfium2
+        doctor_src = (repo_root / "doctor.py").read_text(encoding="utf-8")
+        assert '"pyte"' in doctor_src and '"pypdfium2"' in doctor_src
+
+        # 32. Streamlined Tools menu, dynamic collab state, Copy Invite Link, Join display name & Relay probe
+        top_texts = [a.text().replace("&", "") for a in win.tools_menu.actions() if not a.isSeparator()]
+        assert "Share Document / Project..." in top_texts
+        assert "Join Shared Session..." in top_texts
+        assert "Copy Invite Link" in top_texts
+        assert "Disconnect Session" in top_texts
+        assert "Advanced Collaboration" in top_texts
+        assert "Keybindings Map..." not in top_texts
+        assert not win.act_collab_copy_invite.isEnabled()
+        assert not win.act_collab_disc.isEnabled()
+        assert not win.act_collab_stop.isEnabled()
+
+        # 32b. _sync_collab_menu_state + collab_copy_invite
+        orig_is_conn = win.collab.is_connected
+        win.collab.is_connected = lambda: True
+        win._active_collab_invite = "wss://example.workers.dev/proj-123/main.tex"
+        win._collab_relay_url = "wss://example.workers.dev"
+        win._last_collab_room = "main.tex"
+        win._sync_collab_menu_state()
+        assert win.act_collab_copy_invite.isEnabled()
+        assert win.act_collab_disc.isEnabled()
+        assert "Configured" in win.act_collab_relay.text()
+        assert "main.tex" in win.act_collab_quick.text()
+        win.collab_copy_invite()
+        assert app.clipboard().text() == "wss://example.workers.dev/proj-123/main.tex"
+        win.collab.is_connected = orig_is_conn
+        win.collab_disconnect_all()
+        assert not win.act_collab_copy_invite.isEnabled()
+
+        # 32c. join_invite accepts explicit user display name
+        orig_conn_room = win.collab.connect_to_room
+        captured_join = []
+        win.collab.connect_to_room = lambda h, p, r, u, t: captured_join.append((h, p, r, u))
+        try:
+            win.join_invite("127.0.0.1:8765/paper", user="Dr. Ada")
+            assert captured_join and captured_join[0][3] == "Dr. Ada"
+            assert win._last_collab_user == "Dr. Ada"
+        finally:
+            win.collab.connect_to_room = orig_conn_room
+            win._active_collab_invite = ""
+            win._collab_relay_url = ""
+            win._sync_collab_menu_state()
+
+        # 32d. _probe_relay_url handles empty input cleanly
+        ok_probe, msg_probe = win._probe_relay_url("")
+        assert ok_probe is False and "Enter" in msg_probe
+
     print("ALL SAFEGUARD TESTS PASSED")
 
 

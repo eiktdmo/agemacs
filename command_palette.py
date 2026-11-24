@@ -84,12 +84,17 @@ class CommandPaletteDialog(QDialog):
         *,
         title: str = "Command Palette",
         placeholder: str = "Type a command (e.g., compile, pdf, fold, chem)...",
+        theme: dict | None = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.resize(520, 360)
         self._commands = commands
+
+        if theme is None and parent is not None and hasattr(parent, "_theme"):
+            from codeeditor import THEMES
+            theme = THEMES.get(parent._theme)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -105,14 +110,26 @@ class CommandPaletteDialog(QDialog):
         self.list_widget.itemActivated.connect(self._execute_item)
         layout.addWidget(self.list_widget)
 
+        if theme is not None:
+            dlg_bg = theme["gutter_bg"]
+            inp_bg = theme["bg"]
+            fg = theme["fg"]
+            border = theme["gutter_fg"]
+            sel_bg = theme["sel_bg"]
+            sel_fg = fg
+        else:
+            dlg_bg, inp_bg, fg, border, sel_bg, sel_fg = (
+                "#161b22", "#0d1117", "#e6edf3", "#30363d", "#1f6feb", "#ffffff",
+            )
+
         self.setStyleSheet(
-            "QDialog { background: #161b22; border: 1px solid #30363d; border-radius: 6px; }"
-            "QLineEdit { background: #0d1117; color: #e6edf3; border: 1px solid #30363d;"
+            f"QDialog {{ background: {dlg_bg}; border: 1px solid {border}; border-radius: 6px; }}"
+            f"QLineEdit {{ background: {inp_bg}; color: {fg}; border: 1px solid {border};"
             " padding: 6px 8px; border-radius: 4px; font-size: 13px; }"
-            "QListWidget { background: #0d1117; color: #e6edf3; border: 1px solid #21262d;"
+            f"QListWidget {{ background: {inp_bg}; color: {fg}; border: 1px solid {border};"
             " border-radius: 4px; font-size: 12px; }"
             "QListWidget::item { padding: 5px 8px; }"
-            "QListWidget::item:selected { background: #1f6feb; color: #ffffff; }"
+            f"QListWidget::item:selected {{ background: {sel_bg}; color: {sel_fg}; }}"
         )
 
         self._refresh("")

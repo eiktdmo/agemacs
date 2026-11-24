@@ -3,12 +3,12 @@ set -e
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "Installing AgyEditor (agemacs)..."
-if python3 -c "import PyQt6" 2>/dev/null; then
-    echo "[OK] PyQt6 available in active python3"
-elif [ -x /usr/bin/python3 ] && /usr/bin/python3 -c "import PyQt6" 2>/dev/null; then
-    echo "[OK] PyQt6 available in /usr/bin/python3"
+if python3 -c "import PyQt6, pyte, pypdfium2" 2>/dev/null; then
+    echo "[OK] PyQt6, pyte, and pypdfium2 available in active python3"
+elif [ -x /usr/bin/python3 ] && /usr/bin/python3 -c "import PyQt6, pyte, pypdfium2" 2>/dev/null; then
+    echo "[OK] PyQt6, pyte, and pypdfium2 available in /usr/bin/python3"
 else
-    echo "Installing PyQt6 into local .venv..."
+    echo "Installing dependencies (PyQt6, pyte, pypdfium2) into local .venv..."
     if python3 -m venv "$DIR/.venv" 2>/dev/null; then
         "$DIR/.venv/bin/pip" install --upgrade pip >/dev/null 2>&1 || true
         "$DIR/.venv/bin/pip" install -r "$DIR/requirements.txt"
@@ -42,5 +42,9 @@ Categories=Utility;TextEditor;Development;Science;Chemistry;
 EOF
 fi
 
-python3 "$DIR/doctor.py" || true
+if [ -x "$DIR/.venv/bin/python" ]; then
+    "$DIR/.venv/bin/python" "$DIR/doctor.py" || true
+else
+    python3 "$DIR/doctor.py" || true
+fi
 echo "Done! Run 'agemacs' from any terminal (ensure ~/.local/bin is in your PATH)."
