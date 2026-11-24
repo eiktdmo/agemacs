@@ -422,9 +422,9 @@ def find_chem_outline_items(text: str) -> list[tuple[int, str]]:
         st = line.strip()
         if not st:
             continue
-        if "FINAL SINGLE POINT ENERGY" in st or "SCF Done:" in st:
+        if "FINAL SINGLE POINT ENERGY" in st or "SCF Done:" in st or "converged SCF energy" in st or "TOTAL ENERGY" in st:
             items.append((idx, f"E: {st[:48]} (L{idx})"))
-        elif "THE OPTIMIZATION HAS CONVERGED" in st or "Normal termination" in st or "ORCA TERMINATED NORMALLY" in st:
+        elif "THE OPTIMIZATION HAS CONVERGED" in st or "Normal termination" in st or "ORCA TERMINATED NORMALLY" in st or "END OF LOWDIN" in st.upper():
             items.append((idx, f"OK: {st[:44]} (L{idx})"))
         elif "Error termination" in st or "ABORTING THE RUN" in st:
             items.append((idx, f"ERR: {st[:44]} (L{idx})"))
@@ -567,6 +567,11 @@ class ChemToolsMixin:
         act_send_molden = QAction("&Send Selection to AgyMolden", self)
         act_send_molden.triggered.connect(self.send_selection_to_agymolden)
         chem_menu.addAction(act_send_molden)
+
+        self.act_qm_nav = QAction("Toggle &QM Output Navigator", self)
+        self.act_qm_nav.setCheckable(True)
+        self.act_qm_nav.triggered.connect(self.toggle_qm_navigator)
+        chem_menu.addAction(self.act_qm_nav)
 
         act_summary = QAction("Output &Summary && LaTeX Table...", self)
         act_summary.triggered.connect(self.chem_output_summary)

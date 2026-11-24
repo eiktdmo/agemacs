@@ -45,6 +45,7 @@ from editor_widgets import EditorPane, FindBar, Minibuffer
 from highlighter import AgyHighlighter
 from pdf_pane import PdfViewerPane, _PdfPageLabel
 from preview_pane import LivePreviewMixin
+from qm_navigator import QMNavigatorPane, detect_qm_program
 from terminal_pane import TerminalPane
 from tex_tools import TexToolsMixin
 
@@ -82,6 +83,18 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.outline_list.itemClicked.connect(self._on_outline_clicked)
         self.outline_list.hide()
         self.splitter.addWidget(self.outline_list)
+
+        self.qm_nav = QMNavigatorPane(self)
+        self.qm_nav.jump_requested.connect(
+            lambda ln: (self.editor.goto_line(ln), self.editor.centerCursor(), self.editor.setFocus())
+        )
+        self.qm_nav.open_sibling_requested.connect(lambda p: self.open_file(p))
+        self.qm_nav.open_agymolden_requested.connect(self.open_in_agymolden)
+        self.qm_nav.summary_requested.connect(self.chem_output_summary)
+        self.qm_nav.extract_xyz_requested.connect(self.chem_extract_geometry)
+        self.qm_nav.hide()
+        self._qm_nav_user_hidden: bool = False
+        self.splitter.addWidget(self.qm_nav)
 
         self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.editor = CodeEditor()
@@ -1061,7 +1074,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             p.update_header(is_active=(p is active))
 
     def _sync_preview_for_current_file(self) -> None:
-        """Keep the PDF and Markdown preview panes synchronized with the active file."""
+        """Keep the PDF, Markdown, and QM Navigator panes synchronized with the active file."""
+        self._refresh_qm_navigator(auto_toggle=True)
         if hasattr(self, "md_preview") and not self.md_preview.isHidden():
             self._render_preview()
         if not hasattr(self, "pdf_preview") or self.pdf_preview.isHidden():
@@ -1081,6 +1095,37 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if pdf_path is not None and pdf_path.exists():
             if getattr(self, "_current_pdf_path", None) != pdf_path:
                 self._show_pdf_in_pane(pdf_path, consolidate=False)
+
+    def toggle_qm_navigator(self, checked: bool) -> None:
+        self._qm_nav_user_hidden = not checked
+        self.qm_nav.setVisible(checked)
+        if hasattr(self, "act_qm_nav"):
+            self.act_qm_nav.setChecked(checked)
+        if checked:
+            self._refresh_qm_navigator(auto_toggle=False)
+
+    def _refresh_qm_navigator(self, auto_toggle: bool = False) -> None:
+        if not hasattr(self, "qm_nav"):
+            return
+        fp = self.current_file
+        ext = fp.suffix.lower() if fp else ""
+        text = self.editor.toPlainText()
+        is_qm_ext = ext in (".out", ".log", ".lowdin")
+        prog = detect_qm_program(text, ext) if (is_qm_ext or ext == "") else None
+        is_qm_output = bool(prog and (is_qm_ext or len(text) > 120))
+        if auto_toggle:
+            if is_qm_output and not self._qm_nav_user_hidden:
+                if hasattr(self, "outline_list") and not self.outline_list.isHidden():
+                    self.outline_list.hide()
+                self.qm_nav.setVisible(True)
+                if hasattr(self, "act_qm_nav"):
+                    self.act_qm_nav.setChecked(True)
+            elif not is_qm_output and not self.qm_nav.isHidden():
+                self.qm_nav.setVisible(False)
+                if hasattr(self, "act_qm_nav"):
+                    self.act_qm_nav.setChecked(False)
+        if not self.qm_nav.isHidden():
+            self.qm_nav.load_text(text, fp)
 
     def _on_app_focus_changed(self, _old, new) -> None:
         if isinstance(new, CodeEditor):
@@ -1186,6 +1231,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         total = self.splitter.width() or self.width() or 800
         tree_w = self.file_tree.width() or 200 if not self.file_tree.isHidden() else 0
         out_w = self.outline_list.width() or 200 if not self.outline_list.isHidden() else 0
+        nav_w = self.qm_nav.width() or 230 if hasattr(self, "qm_nav") and not self.qm_nav.isHidden() else 0
+        out_w += nav_w
         min_half = max(
             self.editor_splitter.minimumWidth(),
             self.editor_splitter.minimumSizeHint().width(),
@@ -1205,7 +1252,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             if w is self.file_tree:
                 sizes.append(tree_w)
             elif w is self.outline_list:
-                sizes.append(out_w)
+                sizes.append(out_w - nav_w if not self.outline_list.isHidden() else 0)
+            elif hasattr(self, "qm_nav") and w is self.qm_nav:
+                sizes.append(nav_w if not self.qm_nav.isHidden() else 0)
             elif w is self.editor_splitter:
                 sizes.append(half)
             elif w is preview_widget and not preview_widget.isHidden():
@@ -1539,6 +1588,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self._apply_chrome_theme(light, theme=t)
         if hasattr(self, "pdf_preview") and hasattr(self.pdf_preview, "apply_theme"):
             self.pdf_preview.apply_theme(t, light=light)
+        if hasattr(self, "qm_nav") and hasattr(self.qm_nav, "apply_theme"):
+            self.qm_nav.apply_theme(t, light=light)
         if light:
             # GitHub-light-like palette: white surfaces, soft gray chrome, one blue accent.
             light_qss = (

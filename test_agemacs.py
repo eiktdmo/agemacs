@@ -881,6 +881,66 @@ def run_tests() -> None:
         ok_probe, msg_probe = win._probe_relay_url("")
         assert ok_probe is False and "Enter" in msg_probe
 
+        # 33. QM Output Navigator (openLOWDIN, ORCA, PySCF/newBRORSEN, Gaussian)
+        from qm_navigator import detect_qm_program, index_qm_output
+        samples = {
+            "ORCA": (
+                "O   R   C   A\nGEOMETRY OPTIMIZATION CYCLE   1\nTOTAL SCF ENERGY\n"
+                "RI-MP2 CORRELATION ENERGY: -0.251234\nORBITAL ENERGIES\n"
+                "FINAL SINGLE POINT ENERGY -76.3456789\nVIBRATIONAL FREQUENCIES\n"
+                "***imaginary mode***\nTHE OPTIMIZATION HAS CONVERGED\n****ORCA TERMINATED NORMALLY****\n"
+            ),
+            "Gaussian": (
+                "Entering Gaussian System\nStep number 1\nSCF Done:  E(RB3LYP) = -76.412345\n"
+                "Alpha  occ. eigenvalues -- -0.50\nHarmonic frequencies\n"
+                "Frequencies -- -120.5 1650.2\nNormal termination of Gaussian 16.\n"
+            ),
+            "PySCF": (
+                "# PySCF calculation\ncycle 1\nconverged SCF energy = -76.123456\n"
+                "Freq [cm^-1]  1650.1  3750.2\n"
+            ),
+            "newBRORSEN": (
+                "=== newBRORSEN NEO-DFT ===\n=== Stage 1 ===\nE(EPC) = -0.0123\n"
+                "converged SCF energy = -76.543210\n[CHELPG] charges\n"
+            ),
+            "openLOWDIN": (
+                "OPENLOWDIN APMO\nSYSTEM_DESCRIPTION\nSPECIES: E-\nORBITAL ENERGIES\n"
+                "TOTAL ENERGY = -76.222333\nEND OF LOWDIN\n"
+            ),
+        }
+        for expected_prog, sample_txt in samples.items():
+            assert detect_qm_program(sample_txt, ".out") == expected_prog
+            idx_info = index_qm_output(sample_txt, ".out")
+            assert idx_info["program"] == expected_prog
+            assert idx_info["final_energy"] is not None
+            assert idx_info["quick_jumps"]["final_e"] is not None
+
+        # 33b. Opening .out with sibling .inp/.xyz auto-shows qm_nav, filters, and jumps
+        qm_dir = Path(tmpd) / "qm_job"
+        qm_dir.mkdir(exist_ok=True)
+        (qm_dir / "water.inp").write_text("! B3LYP def2-SVP\n", encoding="utf-8")
+        (qm_dir / "water.xyz").write_text("1\nH\nH 0 0 0\n", encoding="utf-8")
+        out_p = qm_dir / "water.out"
+        out_p.write_text(samples["ORCA"], encoding="utf-8")
+        win.open_file(str(out_p))
+        assert not win.qm_nav.isHidden()
+        assert win.qm_nav._jump_buttons["final_e"].isEnabled()
+        assert win.qm_nav._jump_buttons["e_parts"].isEnabled()
+        assert win.qm_nav._jump_buttons["mos"].isEnabled()
+        assert not win.qm_nav._sibling_widget.isHidden()
+        win.qm_nav.filter_input.setText("IMAGINARY")
+        assert win.qm_nav.section_list.count() == 1
+        win.qm_nav.filter_input.setText("")
+        win.qm_nav._jump_buttons["final_e"].click()
+        assert win.editor.textCursor().blockNumber() + 1 == 6
+
+        # 33c. Switching to .tex auto-hides qm_nav & theme switching works
+        from codeeditor import THEMES
+        win.open_file(str(tex_tmp))
+        assert win.qm_nav.isHidden()
+        win.qm_nav.apply_theme(THEMES["light"], light=True)
+        win.qm_nav.apply_theme(THEMES["dark"], light=False)
+
     print("ALL SAFEGUARD TESTS PASSED")
 
 

@@ -51,7 +51,7 @@ jobs:
 
       - name: Wheel Build & Isolated Import Smoke Test
         run: |
-          python -c "import pathlib, shutil, subprocess, sys, tempfile; tmp = tempfile.mkdtemp(); wdir = pathlib.Path(tmp) / 'w'; tdir = pathlib.Path(tmp) / 't'; subprocess.check_call([sys.executable, '-m', 'pip', 'wheel', '--no-deps', '.', '-w', str(wdir)]); whl = next(wdir.glob('*.whl')); subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--no-deps', '--target', str(tdir), str(whl)]); subprocess.check_call([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import editor, mainwindow, collab_project, tex_tools, pdf_pane, highlighter, command_palette; print(\"WHEEL IMPORT OK\")', str(tdir)], cwd=tmp); shutil.rmtree(tmp, ignore_errors=True)"
+          python -c "import pathlib, shutil, subprocess, sys, tempfile; tmp = tempfile.mkdtemp(); wdir = pathlib.Path(tmp) / 'w'; tdir = pathlib.Path(tmp) / 't'; subprocess.check_call([sys.executable, '-m', 'pip', 'wheel', '--no-deps', '.', '-w', str(wdir)]); whl = next(wdir.glob('*.whl')); subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--no-deps', '--target', str(tdir), str(whl)]); subprocess.check_call([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import editor, mainwindow, collab_project, qm_navigator, tex_tools, pdf_pane, highlighter, command_palette; print(\"WHEEL IMPORT OK\")', str(tdir)], cwd=tmp); shutil.rmtree(tmp, ignore_errors=True)"
 
   test-cross-os:
     if: github.event_name == 'workflow_dispatch'

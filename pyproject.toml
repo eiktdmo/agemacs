@@ -41,6 +41,7 @@ py-modules = [
     "doctor",
     "keybindings",
     "pdf_pane",
+    "qm_navigator",
     "command_palette",
     "preview_pane",
     "tex_tools",
