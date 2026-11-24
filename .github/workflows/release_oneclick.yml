@@ -38,6 +38,7 @@ jobs:
         with:
           name: Agemacs_OneClick_Bundle
           path: Agemacs_OneClick_Bundle.zip
+          retention-days: 7
           if-no-files-found: error
 
       - name: Create GitHub Release
