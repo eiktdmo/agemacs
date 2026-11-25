@@ -171,6 +171,7 @@ class TexToolsMixin:
             if getattr(self, "_show_compile_log", False):
                 self.tex_log_list.show()
             else:
+                self.tex_log_list.hide()
                 self.statusBar().showMessage(
                     f"{len(warnings)} LaTeX warning(s); see View > Toggle Compilation Log", 4000)
         else:
