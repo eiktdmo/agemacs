@@ -168,7 +168,11 @@ class TexToolsMixin:
             self.tex_log_list.clear()
             for w in warnings[:30]:
                 self.tex_log_list.addItem(QListWidgetItem(w))
-            self.tex_log_list.show()
+            if getattr(self, "_show_compile_log", False):
+                self.tex_log_list.show()
+            else:
+                self.statusBar().showMessage(
+                    f"{len(warnings)} LaTeX warning(s); see View > Toggle Compilation Log", 4000)
         else:
             self.tex_log_list.hide()
         pdf_path = target.with_suffix(".pdf")

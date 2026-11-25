@@ -923,6 +923,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
     def toggle_tex_log_panel(self, checked: bool, remember: bool = True) -> None:
         self.tex_log_list.setVisible(checked)
         self.act_tex_log.setChecked(checked)
+        self._show_compile_log = bool(checked)
         if remember:
             self._save_pref("show_compile_log", bool(checked))
 
@@ -3534,7 +3535,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             "font_size": self.editor.font().pointSize(),
             "pdf_zoom": self._pdf_zoom,
             "keybindings": getattr(self, "_custom_keybindings", {}),
-            "show_compile_log": not self.tex_log_list.isHidden(),
+            "show_compile_log": bool(getattr(self, "_show_compile_log", False)),
         })
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
