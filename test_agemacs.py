@@ -409,13 +409,15 @@ def run_tests() -> None:
     assert ed.toggle_fold_current_block() is True
     assert ed.document().findBlockByNumber(1).isVisible() is True
 
+    win.toggle_tex_log_panel(False, remember=False)
+    win._on_tex_compile_done(Path("/tmp/fake.tex"), 0, "Overfull \\hbox (5.2pt too wide) in paragraph at lines 10--12\n")
+    assert win.tex_log_list.isHidden() and win.tex_log_list.count() == 1
+    win.toggle_tex_log_panel(True, remember=False)
+    assert not win.tex_log_list.isHidden() and win.act_tex_log.isChecked()
     win._on_tex_compile_done(Path("/tmp/fake.tex"), 0, "Overfull \\hbox (5.2pt too wide) in paragraph at lines 10--12\n")
     assert not win.tex_log_list.isHidden() and win.tex_log_list.count() == 1
-    win.toggle_tex_log_panel(False)
+    win.toggle_tex_log_panel(False, remember=False)
     assert win.tex_log_list.isHidden() and not win.act_tex_log.isChecked()
-    win.toggle_tex_log_panel(True)
-    assert not win.tex_log_list.isHidden() and win.act_tex_log.isChecked()
-    win.toggle_tex_log_panel(False)
 
     # 19. Keybindings Map, Emacs/Vim conflict detection & alternative suggestions
     from keybindings import KeybindingsDialog, check_keybinding_conflict, suggest_alternative
