@@ -50,7 +50,7 @@ mkdir -p "$BUNDLE_DIR"
 
 cp bundle_template/README.txt "$BUNDLE_DIR/"
 cp bundle_template/Run_Mac_or_Linux.sh "$BUNDLE_DIR/"
-cp bundle_template/Run_Windows.bat "$BUNDLE_DIR/"
+cp bundle_template/windows-installer.bat "$BUNDLE_DIR/"
 chmod +x "$BUNDLE_DIR/Run_Mac_or_Linux.sh"
 cp "$WHL" "$BUNDLE_DIR/"
 

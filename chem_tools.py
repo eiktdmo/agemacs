@@ -9,13 +9,14 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QTimer
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QSettings, QTimer
 from PyQt6.QtGui import QAction, QTextCursor
 from PyQt6.QtNetwork import QLocalSocket
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -438,38 +439,118 @@ def find_chem_outline_items(text: str) -> list[tuple[int, str]]:
     return items
 
 
-def find_agymolden_command() -> list[str] | None:
-    """Locate an executable command to launch AgyMolden across any classroom/user machine."""
-    exe = shutil.which("agymolden")
-    if exe:
-        return [exe]
+def _resolve_agymolden_in_dir(d: Path) -> list[str] | None:
+    if not d.is_dir():
+        return None
+    exe_cands = [
+        d / "agymolden_env" / "Scripts" / "agymolden.exe",
+        d / "agymolden_env" / "bin" / "agymolden",
+        d / ".venv" / "Scripts" / "agymolden.exe",
+        d / ".venv" / "bin" / "agymolden",
+        d / "agymolden.exe",
+        d / "AgyMolden.exe",
+        d / "agymolden",
+    ]
+    for cand in exe_cands:
+        if cand.is_file():
+            return [str(cand)]
+    if os.name != "nt":
+        for appimg in sorted(d.glob("AgyMolden*.AppImage"), reverse=True):
+            if appimg.is_file():
+                return [str(appimg)]
+    run_py = d / "run.py"
+    if run_py.is_file():
+        for venv_sub in (Path("agymolden_env/Scripts/python.exe"), Path("agymolden_env/bin/python"), Path(".venv/Scripts/python.exe"), Path(".venv/bin/python")):
+            vpy = d / venv_sub
+            if vpy.is_file():
+                return [str(vpy), str(run_py)]
+        from qm_runner import detect_python_executable
+        py_info = detect_python_executable(script_dir=d)
+        if py_info.found:
+            return [py_info.resolved_path, str(run_py)]
+    return None
+
+
+def find_agymolden_command(extra_dirs: list[Path] | None = None) -> list[str] | None:
+    """Locate an executable command to launch AgyMolden across Windows, macOS, Linux, and One-Click Bundles."""
+    saved_route = str(QSettings("AgyMolden", "QMExecutableRoutes").value("route_agymolden", "") or "").strip()
+    if saved_route:
+        sp = Path(os.path.expanduser(saved_route))
+        if sp.is_file():
+            if sp.suffix.lower() == ".py":
+                from qm_runner import detect_python_executable
+                py_info = detect_python_executable(script_dir=sp.parent)
+                if py_info.found:
+                    return [py_info.resolved_path, str(sp)]
+            else:
+                return [str(sp)]
+
+    for env_key in ("AGYMOLDEN_BIN", "AGYMOLDEN_EXE"):
+        val = os.environ.get(env_key, "").strip()
+        if val and Path(val).is_file():
+            return [val]
+
+    from qm_runner import _which_in_user_path
+    for bin_name in (("agymolden.exe", "AgyMolden.exe", "agymolden") if os.name == "nt" else ("agymolden",)):
+        exe = _which_in_user_path(bin_name)
+        if exe:
+            return [exe]
+
     here = Path(__file__).resolve().parent
     home = Path.home()
-    candidates = [
-        Path(os.environ["AGYMOLDEN_DIR"]) if os.environ.get("AGYMOLDEN_DIR") else None,
-        here.parent / "newagy",
-        here.parent / "agymolden",
-        here.parent.parent / "newagy",
-        here.parent.parent / "agymolden",
-        home / "Programs" / "agymolden",
-        home / "Programs" / "newagy",
-        home / "newagy",
-        home / "agymolden",
-        Path("/opt/agymolden"),
-    ]
-    for d in candidates:
-        if d is None or not d.is_dir():
+    prefix_p = Path(sys.prefix)
+    roots: list[Path] = []
+    if os.environ.get("AGYMOLDEN_DIR"):
+        roots.append(Path(os.environ["AGYMOLDEN_DIR"]))
+    if extra_dirs:
+        roots.extend(extra_dirs)
+    roots.extend([
+        prefix_p.parent,
+        prefix_p.parent.parent,
+        here.parent,
+        here.parent.parent,
+        home / "Programs",
+        home / "Downloads",
+        home / "Desktop",
+        home / "Documents",
+        home,
+        Path("/opt"),
+    ])
+    if os.name == "nt":
+        roots.extend([home / "OneDrive" / "Desktop", Path("C:/"), Path("D:/")])
+
+    seen: set[Path] = set()
+    for root in roots:
+        if not root.is_dir():
             continue
-        run_py = d / "run.py"
-        if run_py.is_file():
-            for venv_sub in (Path(".venv/bin/python"), Path(".venv/Scripts/python.exe")):
-                vpy = d / venv_sub
-                if vpy.is_file():
-                    return [str(vpy), str(run_py)]
-            if getattr(sys, "frozen", False):
-                py_bin = shutil.which("python3") or shutil.which("python") or "/usr/bin/python3"
-                return [py_bin, str(run_py)]
-            return [sys.executable, str(run_py)]
+        try:
+            r_norm = root.resolve()
+        except OSError:
+            r_norm = root
+        if r_norm in seen:
+            continue
+        seen.add(r_norm)
+        direct = _resolve_agymolden_in_dir(root)
+        if direct:
+            return direct
+        try:
+            for child in root.iterdir():
+                if child.is_dir() and child.name.lower().startswith(("agymolden", "newagy")):
+                    found = _resolve_agymolden_in_dir(child)
+                    if found:
+                        return found
+        except OSError:
+            continue
+
+    if os.name == "nt":
+        for desk in (home / "Desktop", home / "OneDrive" / "Desktop"):
+            bat = desk / "AgyMolden.bat"
+            if bat.is_file():
+                return [str(bat)]
+    elif sys.platform == "darwin":
+        cmd_file = home / "Desktop" / "AgyMolden.command"
+        if cmd_file.is_file():
+            return [str(cmd_file)]
     return None
 
 
@@ -645,33 +726,52 @@ class ChemToolsMixin:
             act_t.triggered.connect(lambda _c=False, t=tmpl: self.editor.textCursor().insertText(t))
             tmpl_menu.addAction(act_t)
 
-    def _launch_or_send_agymolden(self, file_path: Path) -> bool:
+    def _launch_or_send_agymolden(self, file_path: Path, prompt_if_missing: bool = True) -> bool:
         """Send file_path to a running AgyMolden via IPC, or launch AgyMolden as a fallback."""
         sock = QLocalSocket(self)
         sock.connectToServer("agymolden_companion_ipc")
-        if sock.waitForConnected(400):
+        if sock.waitForConnected(800):
             payload = json.dumps({"action": "open", "file": str(file_path)}).encode("utf-8")
             sock.write(payload)
             sock.flush()
-            sock.waitForBytesWritten(400)
+            sock.waitForBytesWritten(800)
+            sock.waitForDisconnected(300)
             sock.disconnectFromServer()
             return True
 
         cmd = find_agymolden_command()
+        if not cmd and prompt_if_missing:
+            ans = QMessageBox.question(
+                self,
+                "Locate AgyMolden",
+                "AgyMolden was not found automatically.\n\nWould you like to browse to AgyMolden (agymolden.exe, agymolden, or run.py)?",
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                filt = "Executables (*.exe *.bat *.py);;All Files (*)" if os.name == "nt" else "All Files (*)"
+                chosen, _ = QFileDialog.getOpenFileName(self, "Select AgyMolden Executable", str(Path.home()), filt)
+                if chosen:
+                    QSettings("AgyMolden", "QMExecutableRoutes").setValue("route_agymolden", chosen)
+                    cmd = find_agymolden_command()
+
         if cmd:
-            cwd = str(Path(cmd[-1]).parent) if cmd[-1].endswith("run.py") else None
-            env = os.environ.copy()
-            if getattr(sys, "frozen", False):
-                env.pop("QT_PLUGIN_PATH", None)
-                env.pop("QML2_IMPORT_PATH", None)
-            subprocess.Popen(cmd + [str(file_path)], cwd=cwd, env=env)
+            from qm_runner import build_clean_subprocess_env
+            cwd = str(Path(cmd[-1]).parent) if cmd[-1].endswith("run.py") else str(Path(cmd[0]).parent)
+            env = build_clean_subprocess_env(cmd[0])
+            launch_cmd = (["cmd", "/c", cmd[0]] + cmd[1:]) if (os.name == "nt" and cmd[0].lower().endswith(".bat")) else cmd
+            subprocess.Popen(launch_cmd + [str(file_path)], cwd=cwd, env=env)
             return True
 
-        self.statusBar().showMessage("AgyMolden not found (set AGYMOLDEN_DIR or add agymolden to PATH)", 3000)
+        self.statusBar().showMessage("AgyMolden not found (set AGYMOLDEN_DIR or add agymolden to PATH)", 3500)
         return False
 
     def _resolve_agymolden_calc_file(self) -> Path | None:
         """Resolve the full calculation output (.out/.log/.molden/.fchk) for the active input or output."""
+        qm_nav = getattr(self, "qm_nav", None)
+        if qm_nav is not None and not qm_nav.isHidden():
+            nav_fp = getattr(qm_nav, "_file_path", None)
+            if isinstance(nav_fp, Path) and nav_fp.is_file():
+                if nav_fp.suffix.lower() in (".out", ".log", ".molden", ".fchk") or nav_fp.name.lower().endswith(".molden.input"):
+                    return nav_fp
         fp = self.current_file
         if fp is not None and fp.is_file():
             if fp.suffix.lower() in (".out", ".log", ".molden", ".fchk"):

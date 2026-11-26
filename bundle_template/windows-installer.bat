@@ -1,11 +1,11 @@
 @echo off
-title AgyEditor (agemacs) One-Click Launcher
+title AgyEditor (agemacs) Windows Installer
 setlocal enabledelayedexpansion
 
 cd /d "%~dp0"
 
 echo ========================================================
-echo          AgyEditor (agemacs) Launcher (Windows)
+echo         AgyEditor (agemacs) Installer (Windows)
 echo ========================================================
 echo.
 
@@ -62,8 +62,10 @@ echo.
 for %%I in ("!WHL_FILE!") do set "WHL_SIG=%%~nxI|%%~zI|%%~tI"
 set "STAMP_FILE=agemacs_env\.installed_whl"
 set "ENV_PY=agemacs_env\Scripts\python.exe"
+set "FRESH_INSTALL=0"
 
 if not exist "agemacs_env\Scripts\agemacs.exe" (
+    set "FRESH_INSTALL=1"
     echo [1/2] Setting up local isolated environment in .\agemacs_env...
     if exist agemacs_env rmdir /s /q agemacs_env
     "!PY_EXE!" !PY_ARG! -m venv agemacs_env
@@ -97,6 +99,20 @@ if not exist "agemacs_env\Scripts\agemacs.exe" (
     echo [ERROR] agemacs was not installed correctly. Delete the agemacs_env folder and run again.
     pause
     exit /b 1
+)
+
+if "!FRESH_INSTALL!"=="1" (
+    echo.
+    set "MAKE_ICON=Y"
+    set /p MAKE_ICON="Create a Desktop icon for AgyEditor (agemacs)? [Y/n]: "
+    if /I not "!MAKE_ICON!"=="N" (
+        powershell -NoProfile -Command "$d = [Environment]::GetFolderPath('Desktop'); $ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut((Join-Path $d 'AgyEditor (agemacs).lnk')); $s.TargetPath = '%CD%\agemacs_env\Scripts\agemacs.exe'; $s.WorkingDirectory = '%CD%'; $s.Description = 'AgyEditor (agemacs)'; $s.Save()" >nul 2>&1
+        if not errorlevel 1 (
+            echo Desktop shortcut created: AgyEditor ^(agemacs^)
+        ) else (
+            echo Could not create .lnk shortcut; you can create one anytime from Tools -^> Create Desktop Shortcut...
+        )
+    )
 )
 
 echo.

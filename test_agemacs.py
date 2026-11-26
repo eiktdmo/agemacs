@@ -1263,7 +1263,8 @@ def run_tests() -> None:
 
         # 45. Windows F12 cmd.exe packaging & plain-pipe fallback line submission
         assert "pywinpty>=2.0; sys_platform == 'win32'" in Path("pyproject.toml").read_text(encoding="utf-8")
-        assert "--only-binary=:all: pywinpty" in Path("bundle_template/Run_Windows.bat").read_text(encoding="utf-8")
+        assert not Path("bundle_template/Run_Windows.bat").exists()
+        assert "--only-binary=:all: pywinpty" in Path("bundle_template/windows-installer.bat").read_text(encoding="utf-8")
         term = win.open_terminal_pane()
         written_pipe: list[bytes] = []
 
@@ -1329,6 +1330,29 @@ def run_tests() -> None:
         assert "PYTHON_CTRL_ENTER_OK" in right_py_ed.toPlainText()
         assert not (Path(tmpd) / "hello_run.out").exists()
         win.close_other_panes()
+
+        # 47. AgyMolden Windows bundle discovery, Output Navigator calc resolution, & Desktop shortcut
+        from chem_tools import _resolve_agymolden_in_dir
+        fake_molden_bundle = Path(tmpd) / "AgyMolden_OneClick_Bundle"
+        fake_molden_dir = fake_molden_bundle / "agymolden_env" / "Scripts"
+        fake_molden_dir.mkdir(parents=True, exist_ok=True)
+        fake_molden_exe = fake_molden_dir / "agymolden.exe"
+        fake_molden_exe.write_text("", encoding="utf-8")
+        found_molden = _resolve_agymolden_in_dir(fake_molden_bundle)
+        assert found_molden is not None and Path(found_molden[0]) == fake_molden_exe
+
+        win.open_file(str(ts_out))
+        win.toggle_qm_navigator(True)
+        win.new_tab()
+        win.qm_nav._file_path = ts_out
+        win.qm_nav.show()
+        nav_resolved = win._resolve_agymolden_calc_file()
+        assert nav_resolved is not None and nav_resolved.resolve() == ts_out.resolve()
+
+        desk_dir = Path(tmpd) / "desk_test"
+        desk_dir.mkdir(exist_ok=True)
+        shortcut = win.create_desktop_shortcut(target_dir=desk_dir, silent=True)
+        assert shortcut is not None and shortcut.is_file()
 
     print("ALL SAFEGUARD TESTS PASSED")
 

@@ -649,6 +649,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.collab_adv_menu.addAction(act_collab_conn)
         self.act_collab_conn = act_collab_conn
 
+        tools_menu.addSeparator()
+        act_desktop_icon = QAction("Create &Desktop Shortcut...", self)
+        act_desktop_icon.setStatusTip("Create a Desktop launcher icon for AgyEditor (agemacs)")
+        act_desktop_icon.triggered.connect(lambda _c=False: self.create_desktop_shortcut())
+        tools_menu.addAction(act_desktop_icon)
+        self.act_desktop_icon = act_desktop_icon
+
         self._setup_chem_menu(menu_bar)
 
         # Help menu
@@ -2493,6 +2500,115 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             hint = f" (Suggestions: {', '.join(repls)})" if repls else ""
             items.append((line_no, f"{msg}{hint}"))
         self._show_grammar_results("LanguageTool API Grammar Check", items)
+
+    def create_desktop_shortcut(self, target_dir: Path | None = None, silent: bool = False) -> Path | None:
+        """Create a native Desktop shortcut for AgyEditor (Windows .lnk, Linux .desktop, macOS .command)."""
+        import stat
+        appimage = os.environ.get("APPIMAGE", "").strip()
+        editor_py = Path(__file__).resolve().parent / "editor.py"
+
+        if sys.platform.startswith("win"):
+            if target_dir is not None:
+                desk_dir = Path(target_dir)
+            else:
+                desk_dir = Path.home() / "Desktop"
+                try:
+                    ps = subprocess.run(
+                        ["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
+                        capture_output=True, text=True, timeout=4,
+                    )
+                    if ps.returncode == 0 and ps.stdout.strip() and Path(ps.stdout.strip()).is_dir():
+                        desk_dir = Path(ps.stdout.strip())
+                except Exception:
+                    pass
+            exe_cand = Path(sys.prefix) / "Scripts" / "agemacs.exe"
+            lnk_path = desk_dir / "AgyEditor (agemacs).lnk"
+            if exe_cand.is_file():
+                target_exe = str(exe_cand)
+                args_str = ""
+                workdir = str(exe_cand.parent.parent.parent)
+            else:
+                pyw = Path(sys.executable).with_name("pythonw.exe")
+                target_exe = str(pyw if pyw.is_file() else sys.executable)
+                args_str = f'"{editor_py}"'
+                workdir = str(editor_py.parent)
+            ps_script = (
+                "$ws = New-Object -ComObject WScript.Shell; "
+                f"$s = $ws.CreateShortcut('{str(lnk_path).replace(chr(39), chr(39)*2)}'); "
+                f"$s.TargetPath = '{target_exe.replace(chr(39), chr(39)*2)}'; "
+                f"$s.Arguments = '{args_str.replace(chr(39), chr(39)*2)}'; "
+                f"$s.WorkingDirectory = '{workdir.replace(chr(39), chr(39)*2)}'; "
+                "$s.Description = 'AgyEditor (agemacs)'; $s.Save()"
+            )
+            try:
+                res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True, text=True, timeout=8)
+                if res.returncode == 0 and lnk_path.is_file():
+                    if not silent:
+                        QMessageBox.information(self, "Desktop Shortcut Created", f"Created Desktop shortcut:\n{lnk_path}")
+                    return lnk_path
+            except Exception:
+                pass
+            bat_path = desk_dir / "AgyEditor.bat"
+            try:
+                cmd_line = f'"{target_exe}" {args_str}'.strip()
+                bat_path.write_text(f'@echo off\nstart "" {cmd_line} %*\n', encoding="utf-8")
+                if not silent:
+                    QMessageBox.information(self, "Desktop Shortcut Created", f"Created Desktop launcher:\n{bat_path}")
+                return bat_path
+            except OSError as exc:
+                if not silent:
+                    QMessageBox.warning(self, "Shortcut Error", f"Could not create Desktop shortcut: {exc}")
+                return None
+
+        if sys.platform == "darwin":
+            desk_dir = Path(target_dir) if target_dir is not None else (Path.home() / "Desktop")
+            cmd_path = desk_dir / "AgyEditor.command"
+            bin_cand = Path(sys.prefix) / "bin" / "agemacs"
+            exec_cmd = f'"{bin_cand}"' if bin_cand.is_file() else f'"{sys.executable}" "{editor_py}"'
+            try:
+                cmd_path.write_text(f'#!/bin/bash\nexec {exec_cmd} "$@"\n', encoding="utf-8")
+                os.chmod(cmd_path, os.stat(cmd_path).st_mode | stat.S_IXUSR | stat.S_IRUSR)
+                if not silent:
+                    QMessageBox.information(self, "Desktop Shortcut Created", f"Created Desktop launcher:\n{cmd_path}")
+                return cmd_path
+            except OSError as exc:
+                if not silent:
+                    QMessageBox.warning(self, "Shortcut Error", f"Could not create Desktop shortcut: {exc}")
+                return None
+
+        desk_dir = Path(target_dir) if target_dir is not None else (Path.home() / "Desktop")
+        if not desk_dir.is_dir():
+            desk_dir = Path.home()
+        bin_cand = Path(sys.prefix) / "bin" / "agemacs"
+        if appimage and Path(appimage).is_file():
+            exec_line = f'"{appimage}" %F'
+        elif bin_cand.is_file():
+            exec_line = f'"{bin_cand}" %F'
+        else:
+            exec_line = f'"{sys.executable}" "{editor_py}" %F'
+        content = (
+            "[Desktop Entry]\nVersion=1.0\nType=Application\nName=AgyEditor (agemacs)\n"
+            "Comment=Scientific LaTeX, Markdown & Quantum Chemistry Editor\n"
+            f"Exec={exec_line}\nIcon=accessories-text-editor\nTerminal=false\n"
+            "Categories=Utility;TextEditor;Science;Chemistry;\nStartupNotify=true\n"
+        )
+        desktop_file = desk_dir / "AgyEditor.desktop"
+        try:
+            desktop_file.write_text(content, encoding="utf-8")
+            os.chmod(desktop_file, os.stat(desktop_file).st_mode | stat.S_IXUSR | stat.S_IRUSR)
+            if target_dir is None:
+                app_menu_dir = Path.home() / ".local" / "share" / "applications"
+                app_menu_dir.mkdir(parents=True, exist_ok=True)
+                menu_file = app_menu_dir / "agemacs.desktop"
+                menu_file.write_text(content, encoding="utf-8")
+                os.chmod(menu_file, os.stat(menu_file).st_mode | stat.S_IXUSR | stat.S_IRUSR)
+            if not silent:
+                QMessageBox.information(self, "Desktop Shortcut Created", f"Created Desktop shortcut:\n{desktop_file}")
+            return desktop_file
+        except OSError as exc:
+            if not silent:
+                QMessageBox.warning(self, "Shortcut Error", f"Could not create Desktop shortcut: {exc}")
+            return None
 
     def open_terminal_pane(self) -> TerminalPane:
         cwd = str(self.current_file.parent) if self.current_file else str(Path.cwd())
