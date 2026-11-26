@@ -1241,7 +1241,7 @@ def run_tests() -> None:
             assert "Folder" in guide and "Browse" in guide
         qm_dlg = QMEnginesDialog(win)
         assert qm_dlg.table.columnCount() == 5
-        assert qm_dlg.table.rowCount() == 10
+        assert qm_dlg.table.rowCount() == 11
 
         # 44. Audit regressions: ORCA framed Geometry convergence, Opt vs OptTS, Gaussian binary name
         from qm_runner import detect_qm_executable
@@ -1280,6 +1280,55 @@ def run_tests() -> None:
         assert term._win_pipe_buf == ""
         term._proc = None
         term._close_self()
+
+        # 46. AppImage/frozen-safe env cleanup, Python discovery, & Ctrl+Enter on .py
+        from qm_runner import build_clean_subprocess_env, detect_python_executable
+        old_env = os.environ.copy()
+        try:
+            os.environ["APPIMAGE"] = "/tmp/AgyEditor.AppImage"
+            os.environ["APPDIR"] = "/tmp/.mount_test"
+            os.environ["PYTHONHOME"] = "/tmp/.mount_test/usr"
+            os.environ["QT_PLUGIN_PATH"] = "/tmp/.mount_test/plugins"
+            os.environ["LD_LIBRARY_PATH"] = "/tmp/.mount_test/usr/lib:/usr/local/lib"
+            os.environ["PATH"] = f"/tmp/.mount_test/usr/bin{os.pathsep}{old_env.get('PATH', '')}"
+            cleaned = build_clean_subprocess_env(sys.executable)
+            assert "APPIMAGE" not in cleaned and "APPDIR" not in cleaned
+            assert "PYTHONHOME" not in cleaned and "QT_PLUGIN_PATH" not in cleaned
+            assert "/tmp/.mount_test" not in cleaned.get("LD_LIBRARY_PATH", "")
+            assert "/tmp/.mount_test" not in cleaned.get("PATH", "")
+            assert cleaned["PATH"].split(os.pathsep)[0] == os.path.dirname(os.path.abspath(sys.executable))
+
+            # Simulate frozen/AppImage: detect_python_executable must not return sys.executable
+            orig_frozen = getattr(sys, "frozen", False)
+            sys.frozen = True
+            try:
+                py_info = detect_python_executable(script_dir=Path(tmpd))
+                assert py_info.found
+                assert os.path.normpath(py_info.resolved_path) != os.path.normpath(os.path.abspath(sys.executable))
+            finally:
+                if orig_frozen:
+                    sys.frozen = orig_frozen
+                elif hasattr(sys, "frozen"):
+                    delattr(sys, "frozen")
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+
+        # Ctrl+Enter on plain .py streams asynchronously to right pane without creating .out
+        win.close_other_panes()
+        py_script = Path(tmpd) / "hello_run.py"
+        py_script.write_text("print('PYTHON_CTRL_ENTER_OK')\n", encoding="utf-8")
+        win.open_file(str(py_script))
+        ev_py = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+        assert win.eventFilter(win.editor, ev_py) is True
+        assert win._qm_process is not None
+        win._qm_process.waitForFinished(5000)
+        app.processEvents()
+        assert len(win._all_editor_panes()) == 2
+        right_py_ed = win._all_editor_panes()[-1].current_editor()
+        assert "PYTHON_CTRL_ENTER_OK" in right_py_ed.toPlainText()
+        assert not (Path(tmpd) / "hello_run.out").exists()
+        win.close_other_panes()
 
     print("ALL SAFEGUARD TESTS PASSED")
 

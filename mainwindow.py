@@ -1950,9 +1950,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.run_qm_input()
         elif self._is_qm_output_buffer():
             self.toggle_qm_navigator(self.qm_nav.isHidden())
-        elif ext == ".py" and self.current_file:
-            if self.save_file():
-                self._on_minibuffer_run(f'"{sys.executable}" "{self.current_file.name}"')
+        elif ext == ".py":
+            self.run_python_script()
         else:
             self.tex_compile_and_view()
 
@@ -2544,6 +2543,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self,
         output_file: Path | None = None,
         title: str | None = None,
+        scratch_key: str | None = None,
     ) -> CodeEditor:
         """Return an editor in the right pane, creating a horizontal split if needed."""
         src_ed = self.editor
@@ -2556,8 +2556,38 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             panes = self._all_editor_panes()
         right_pane = next((p for p in reversed(panes) if p is not cur_pane), panes[-1])
 
-        if output_file is None:
+        if output_file is None and scratch_key is None:
             return right_pane.current_editor() or self.panes[-1]
+
+        if output_file is None and scratch_key is not None:
+            for idx, ed in enumerate(right_pane.editors()):
+                if getattr(ed, "_scratch_run_key", None) == scratch_key:
+                    right_pane.tab_bar.setCurrentIndex(idx)
+                    right_pane.update_header()
+                    if title:
+                        right_pane.title_label.setText(title)
+                    return ed
+            if right_pane.tab_bar.count() == 1:
+                ed0 = right_pane.current_editor()
+                if ed0 is not None and getattr(ed0, "_file_path", None) is None and not ed0.document().isModified() and not ed0.toPlainText():
+                    ed0._scratch_run_key = scratch_key
+                    right_pane.tab_bar.setTabText(0, title or "Output")
+                    right_pane.update_header()
+                    if title:
+                        right_pane.title_label.setText(title)
+                    return ed0
+            new_ed = CodeEditor()
+            new_ed._scratch_run_key = scratch_key
+            new_ed.set_mode(src_ed.mode)
+            new_ed.set_theme(self._theme)
+            new_ed.set_editor_font(src_ed.font())
+            new_ed.highlighter = AgyHighlighter(new_ed.document(), theme_name=self._theme)
+            self._connect_editor_signals(new_ed)
+            right_pane.add_editor(new_ed, title or "Output")
+            self._sync_panes_list()
+            if title:
+                right_pane.title_label.setText(title)
+            return new_ed
 
         resolved_out = output_file.resolve() if output_file.exists() else output_file
         for idx, ed in enumerate(right_pane.editors()):

@@ -926,6 +926,7 @@ class ChemToolsMixin:
         """Detect QM program from current input, run it asynchronously, and stream output to right pane."""
         from qm_runner import (
             QM_CODE_DISPLAY,
+            build_clean_subprocess_env,
             build_qm_command,
             detect_qm_executable,
             detect_qm_input_code,
@@ -944,7 +945,7 @@ class ChemToolsMixin:
         if not self.save_file() or self.current_file is None:
             return False
 
-        info = detect_qm_executable(code_key)
+        info = detect_qm_executable(code_key, allow_deep_search=True)
         if not info.found:
             ans = QMessageBox.question(
                 self,
@@ -953,7 +954,7 @@ class ChemToolsMixin:
             )
             if ans == QMessageBox.StandardButton.Yes:
                 self.configure_qm_engines()
-                info = detect_qm_executable(code_key)
+                info = detect_qm_executable(code_key, allow_deep_search=True)
             if not info.found:
                 return False
 
@@ -981,11 +982,11 @@ class ChemToolsMixin:
         qproc = QProcess(self)
         qproc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         qproc.setWorkingDirectory(str(self.current_file.parent))
-        if extra_env:
-            qenv = QProcessEnvironment.systemEnvironment()
-            for k, v in extra_env.items():
-                qenv.insert(k, v)
-            qproc.setProcessEnvironment(qenv)
+        clean_env = build_clean_subprocess_env(exe, extra_env)
+        qenv = QProcessEnvironment()
+        for k, v in clean_env.items():
+            qenv.insert(k, v)
+        qproc.setProcessEnvironment(qenv)
         if use_stdin:
             qproc.setStandardInputFile(str(self.current_file))
 
@@ -1075,5 +1076,85 @@ class ChemToolsMixin:
             return False
 
         self.statusBar().showMessage(f"Running {disp} -> {output_file.name}...", 4000)
+        self.editor.setFocus()
+        return True
+
+    def run_python_script(self) -> bool:
+        """Run current .py file asynchronously in an AppImage/OS-safe Python env, streaming to right pane."""
+        from qm_runner import build_clean_subprocess_env, detect_python_executable
+
+        proc = getattr(self, "_qm_process", None)
+        if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
+            self.statusBar().showMessage("A job is already running (use Chem -> Stop Running QM Job)", 3500)
+            return False
+
+        if not self.save_file() or self.current_file is None:
+            return False
+
+        script_path = self.current_file
+        info = detect_python_executable(script_dir=script_path.parent)
+        if not info.found:
+            ans = QMessageBox.question(
+                self,
+                "Python Interpreter Not Found",
+                f"{info.message}\n\nOpen 'Configure QM Engines' to set Python's path now?",
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                self.configure_qm_engines()
+                info = detect_python_executable(script_dir=script_path.parent)
+            if not info.found:
+                return False
+
+        exe = info.resolved_path
+        args = ["-u", str(script_path)]
+        out_ed = self._get_or_create_right_pane(
+            title=f"{script_path.name} [Running]",
+            scratch_key=f"py_run:{script_path.resolve()}",
+        )
+        out_ed.setPlainText(f"# Running Python: {exe} {' '.join(args)}\n\n")
+        out_ed.document().setModified(False)
+
+        qproc = QProcess(self)
+        qproc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        qproc.setWorkingDirectory(str(script_path.parent))
+        clean_env = build_clean_subprocess_env(exe)
+        qenv = QProcessEnvironment()
+        for k, v in clean_env.items():
+            qenv.insert(k, v)
+        qproc.setProcessEnvironment(qenv)
+        self._qm_process = qproc
+
+        def _append_chunk(chunk: str) -> None:
+            if not chunk:
+                return
+            sb = out_ed.verticalScrollBar()
+            at_bottom = sb.value() >= max(0, sb.maximum() - 24)
+            c = out_ed.textCursor()
+            c.movePosition(QTextCursor.MoveOperation.End)
+            c.insertText(chunk)
+            if at_bottom:
+                sb.setValue(sb.maximum())
+
+        def _on_ready_read() -> None:
+            raw = bytes(qproc.readAllStandardOutput()).decode("utf-8", errors="replace")
+            if raw:
+                _append_chunk(raw)
+
+        def _on_finished(exit_code: int, _exit_status) -> None:
+            _on_ready_read()
+            out_ed.document().setModified(False)
+            right_pane = self._pane_for_editor(out_ed)
+            if right_pane is not None:
+                right_pane.title_label.setText(f"{script_path.name} [Exit {exit_code}]")
+            self.statusBar().showMessage(f"Python finished (exit {exit_code}): {script_path.name}", 5000)
+
+        qproc.readyReadStandardOutput.connect(_on_ready_read)
+        qproc.finished.connect(_on_finished)
+        qproc.start(exe, args)
+        if not qproc.waitForStarted(2000):
+            self.statusBar().showMessage(f"Failed to start Python: {exe}", 4000)
+            return False
+
+        self.statusBar().showMessage(f"Running {script_path.name}...", 4000)
         self.editor.setFocus()
         return True
