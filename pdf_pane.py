@@ -22,8 +22,9 @@ from PyQt6.QtWidgets import (
 
 
 class _PdfPageLabel(QLabel):
-    """QLabel for a rendered PDF page that emits normalized coordinates on double-click."""
+    """QLabel for a rendered PDF page that emits normalized coordinates on click/double-click."""
 
+    clicked = pyqtSignal(int, float, float)
     double_clicked = pyqtSignal(int, float, float)
 
     def __init__(self, page_num: int, orig_w: int, orig_h: int, parent=None):
@@ -31,6 +32,13 @@ class _PdfPageLabel(QLabel):
         self.page_num = page_num
         self.orig_w = orig_w
         self.orig_h = orig_h
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            w = max(1, self.width())
+            h = max(1, self.height())
+            self.clicked.emit(self.page_num, event.position().x() / w, event.position().y() / h)
+        super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
         w = max(1, self.width())
@@ -143,6 +151,7 @@ class _PdfRenderWorker(QThread):
 class PdfViewerPane(QScrollArea):
     """Scrollable, zoomable PDF preview pane backed by pdftoppm."""
 
+    clicked = pyqtSignal(int, float, float)
     double_clicked = pyqtSignal(int, float, float)
 
     def __init__(self, parent=None):
@@ -171,15 +180,15 @@ class PdfViewerPane(QScrollArea):
         toolbar.setContentsMargins(8, 4, 8, 4)
         toolbar.setSpacing(6)
         btn_out = QPushButton("-")
-        btn_out.setFixedWidth(28)
+        btn_out.setMinimumWidth(30)
         btn_out.setToolTip("Zoom Out (-)")
         btn_out.clicked.connect(lambda: self.zoom(0.85))
         btn_fit = QPushButton("Fit")
-        btn_fit.setFixedWidth(40)
+        btn_fit.setMinimumWidth(46)
         btn_fit.setToolTip("Reset Zoom to 100% (0)")
         btn_fit.clicked.connect(lambda: self.zoom(0.0))
         btn_in = QPushButton("+")
-        btn_in.setFixedWidth(28)
+        btn_in.setMinimumWidth(30)
         btn_in.setToolTip("Zoom In (+)")
         btn_in.clicked.connect(lambda: self.zoom(1.18))
         self.zoom_label = QLabel("100%")
@@ -201,17 +210,17 @@ class PdfViewerPane(QScrollArea):
 
     def apply_theme(self, theme: dict | None = None, light: bool = False) -> None:
         """Style the PDF toolbar to match the active editor theme."""
-        if theme is not None:
+        if light:
+            bg, fg, btn_bg, btn_hover, border, muted = (
+                "#f6f8fa", "#1f2328", "#ffffff", "#ddf4ff", "#afb8c1", "#24292f",
+            )
+        elif theme is not None:
             bg = theme["gutter_bg"]
             fg = theme["fg"]
             btn_bg = theme["line_hl"]
             btn_hover = theme["sel_bg"]
             border = theme["gutter_fg"]
-            muted = theme["gutter_fg"] if not light else fg
-        elif light:
-            bg, fg, btn_bg, btn_hover, border, muted = (
-                "#f6f8fa", "#1f2328", "#ffffff", "#ddf4ff", "#d0d7de", "#57606a",
-            )
+            muted = theme["fg"]
         else:
             bg, fg, btn_bg, btn_hover, border, muted = (
                 "#1e222a", "#e6edf3", "#2d333b", "#373e47", "#444c56", "#adbac7",
@@ -219,8 +228,9 @@ class PdfViewerPane(QScrollArea):
         self._toolbar_widget.setStyleSheet(
             f"QWidget {{ background: {bg}; border-bottom: 1px solid {border}; }}"
             f"QPushButton {{ background: {btn_bg}; color: {fg}; border: 1px solid {border};"
-            " border-radius: 3px; padding: 2px 6px; font-size: 11px; }"
-            f"QPushButton:hover {{ background: {btn_hover}; }}"
+            " border-radius: 3px; padding: 2px 8px; font-size: 11px; }"
+            f"QPushButton:hover {{ background: {btn_hover}; color: {fg}; }}"
+            f"QPushButton:pressed {{ background: {btn_hover}; color: {fg}; }}"
             f"QLabel {{ color: {muted}; font-size: 11px; border: none; }}"
         )
 
@@ -264,6 +274,7 @@ class PdfViewerPane(QScrollArea):
             target_h = max(1, int(pm.height() * (target_w / max(1, pm.width()))))
             lbl.setFixedSize(target_w, target_h)
             lbl._scaled_w = 0
+            lbl.clicked.connect(self.clicked.emit)
             lbl.double_clicked.connect(self.double_clicked.emit)
             self.pdf_layout.addWidget(lbl)
         self._render_visible_pages()

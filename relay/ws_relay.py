@@ -45,8 +45,19 @@ async def _read_ws_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | No
 
 class WsCollabServer:
     def __init__(self):
-        self.rooms: dict[str, set[asyncio.StreamWriter]] = {}
+        self.rooms: dict[str, dict[asyncio.StreamWriter, dict]] = {}
         self.room_text: dict[str, str] = {}
+
+    async def _broadcast_presence(self, room: str) -> None:
+        peers = self.rooms.get(room, {})
+        users = [dict(info) for info in peers.values() if info.get("name")]
+        out = _encode_ws_text(json.dumps({"type": "presence", "users": users}))
+        for peer in list(peers):
+            try:
+                peer.write(out)
+                await peer.drain()
+            except (ConnectionError, RuntimeError):
+                pass
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         room = "default"
@@ -95,18 +106,30 @@ class WsCollabServer:
                 mtype = msg.get("type")
                 if mtype == "join":
                     room = msg.get("room") or url_room
-                    self.rooms.setdefault(room, set()).add(writer)
+                    peers = self.rooms.setdefault(room, {})
+                    peers[writer] = {
+                        "cid": str(msg.get("cid", "")),
+                        "name": str(msg.get("sender", "user"))[:64],
+                        "path": str(msg.get("path") or room),
+                        "line": 1,
+                        "col": 1,
+                    }
                     if room in self.room_text:
                         writer.write(_encode_ws_text(json.dumps({"type": "sync", "text": self.room_text[room]})))
                         await writer.drain()
                     elif "text" in msg:
                         self.room_text[room] = msg["text"]
+                    await self._broadcast_presence(room)
                 elif mtype == "delta":
                     cur = self.room_text.get(room, "")
                     pos = max(0, min(int(msg.get("pos", 0)), len(cur)))
                     rem = max(0, int(msg.get("removed", 0)))
                     add = msg.get("added", "")
                     self.room_text[room] = cur[:pos] + add + cur[pos + rem :]
+                    info = self.rooms.get(room, {}).get(writer)
+                    if info is not None:
+                        info["line"] = int(msg.get("line", 1))
+                        info["col"] = int(msg.get("col", 1))
                     out = _encode_ws_text(json.dumps(msg))
                     for peer in list(self.rooms.get(room, ())):
                         if peer is not writer:
@@ -120,16 +143,27 @@ class WsCollabServer:
                             peer.write(out)
                             await peer.drain()
                 elif mtype == "cursor":
+                    info = self.rooms.get(room, {}).get(writer)
+                    if info is not None:
+                        info["line"] = int(msg.get("line", 1))
+                        info["col"] = int(msg.get("col", 1))
                     out = _encode_ws_text(json.dumps(msg))
                     for peer in list(self.rooms.get(room, ())):
                         if peer is not writer:
                             peer.write(out)
                             await peer.drain()
+                elif mtype == "focus":
+                    info = self.rooms.get(room, {}).get(writer)
+                    if info is not None:
+                        info["path"] = str(msg.get("path", ""))
+                        info["line"] = int(msg.get("line", 1))
+                        info["col"] = int(msg.get("col", 1))
+                    await self._broadcast_presence(room)
         except (asyncio.IncompleteReadError, ConnectionResetError, asyncio.CancelledError):
             pass
         finally:
-            if room in self.rooms:
-                self.rooms[room].discard(writer)
+            if room in self.rooms and self.rooms[room].pop(writer, None) is not None:
+                await self._broadcast_presence(room)
             writer.close()
 
 

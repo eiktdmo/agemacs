@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 from PyQt6.QtCore import QEvent, QFileSystemWatcher, QThread, QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QAction, QFileSystemModel, QFont, QKeySequence, QPixmap, QShortcut, QTextDocument
+from PyQt6.QtGui import QAction, QColor, QFileSystemModel, QFont, QIcon, QKeySequence, QPalette, QPixmap, QShortcut, QTextDocument
 from PyQt6.QtNetwork import QLocalServer
 from PyQt6.QtWidgets import (
     QDialog,
@@ -44,8 +44,9 @@ from command_palette import CommandPaletteDialog, extract_document_symbols
 from editor_widgets import EditorPane, FindBar, Minibuffer
 from highlighter import AgyHighlighter
 from pdf_pane import PdfViewerPane, _PdfPageLabel
-from preview_pane import LivePreviewMixin
+from preview_pane import LivePreviewMixin, VisualPreviewPane, find_source_line_for_preview_text
 from qm_navigator import QMNavigatorPane, detect_qm_program
+from qm_runner import QM_CODE_DISPLAY, detect_qm_input_code
 from terminal_pane import TerminalPane
 from tex_tools import TexToolsMixin
 
@@ -89,11 +90,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             lambda ln: (self.editor.goto_line(ln), self.editor.centerCursor(), self.editor.setFocus())
         )
         self.qm_nav.open_sibling_requested.connect(lambda p: self.open_file(p))
-        self.qm_nav.open_agymolden_requested.connect(self.open_in_agymolden)
+        self.qm_nav.open_agymolden_requested.connect(self.open_calculation_in_agymolden)
+        self.qm_nav.open_step_xyz_requested.connect(self._open_xyz_text_in_agymolden)
         self.qm_nav.summary_requested.connect(self.chem_output_summary)
         self.qm_nav.extract_xyz_requested.connect(self.chem_extract_geometry)
         self.qm_nav.hide()
         self._qm_nav_user_hidden: bool = False
+        self._qm_nav_user_pinned: bool = False
         self.splitter.addWidget(self.qm_nav)
 
         self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -107,13 +110,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.editor_splitter.addWidget(pane0)
         self.splitter.addWidget(self.editor_splitter)
 
-        self.md_preview = QTextEdit()
+        self.md_preview = VisualPreviewPane(self)
         self.md_preview.hide()
         self._md_theme = "light"
         self._current_preview_source: Path | None = None
         self.splitter.addWidget(self.md_preview)
 
         self.pdf_preview = PdfViewerPane(self)
+        self.pdf_preview.clicked.connect(self._on_pdf_clicked)
         self.pdf_preview.double_clicked.connect(self._on_pdf_double_clicked)
         self.pdf_preview.installEventFilter(self)
         self.pdf_preview.viewport().installEventFilter(self)
@@ -125,6 +129,20 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self._pdf_to_src_timer = QTimer(self)
         self._pdf_to_src_timer.setSingleShot(True)
         self._pdf_to_src_timer.timeout.connect(self._auto_sync_pdf_to_source)
+        self._src_to_md_timer = QTimer(self)
+        self._src_to_md_timer.setSingleShot(True)
+        self._src_to_md_timer.timeout.connect(self._auto_sync_source_to_md)
+        self._md_to_src_timer = QTimer(self)
+        self._md_to_src_timer.setSingleShot(True)
+        self._md_to_src_timer.timeout.connect(lambda: self._auto_sync_md_to_source(from_cursor=False))
+        self.md_preview.verticalScrollBar().valueChanged.connect(
+            lambda _v: self._md_to_src_timer.start(200) if (not self._sync_guard and self.md_preview.isVisible()) else None
+        )
+        self.md_preview.cursorPositionChanged.connect(
+            lambda: self._auto_sync_md_to_source(from_cursor=True)
+            if (not self._sync_guard and self.md_preview.isVisible() and self.md_preview.hasFocus())
+            else None
+        )
         self.pdf_preview.verticalScrollBar().valueChanged.connect(
             lambda _v: self._pdf_to_src_timer.start(250) if not self._sync_guard else None
         )
@@ -359,7 +377,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         mode_menu = view_menu.addMenu("Keybinding &Mode")
         self.act_toggle_mode = QAction("Cycle &Mode (Standard / Emacs / Vim)", self)
         self.act_toggle_mode.setShortcut(QKeySequence("Ctrl+Shift+E"))
-        self.act_toggle_mode.triggered.connect(self.editor.toggle_mode)
+        self.act_toggle_mode.triggered.connect(self.toggle_mode)
         mode_menu.addAction(self.act_toggle_mode)
         mode_menu.addSeparator()
         self._mode_actions: dict[str, QAction] = {}
@@ -367,7 +385,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             act_m = QAction(m_label, self)
             act_m.setCheckable(True)
             act_m.setChecked(m_key == "emacs")
-            act_m.triggered.connect(lambda _c=False, mk=m_key: self.editor.set_mode(mk))
+            act_m.triggered.connect(lambda _c=False, mk=m_key: self.set_mode(mk))
             mode_menu.addAction(act_m)
             self._mode_actions[m_key] = act_m
         self.act_cycle_theme = QAction("Toggle &Light / Dark Mode", self)
@@ -947,7 +965,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if comp_act is None:
             return
         ext = self.current_file.suffix.lower() if self.current_file else ""
-        if ext == ".py":
+        qm_code = detect_qm_input_code(self.editor.toPlainText(), self.current_file) if hasattr(self, "editor") else None
+        if qm_code:
+            comp_act.setText(f"&Run {QM_CODE_DISPLAY.get(qm_code, qm_code.upper())} Job")
+            other_enabled = False
+        elif self._is_qm_output_buffer():
+            comp_act.setText("Toggle &QM Smart Analyzer")
+            other_enabled = False
+        elif ext == ".py":
             comp_act.setText("&Run Script")
             other_enabled = False
         elif ext in (".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".json", ".xyz"):
@@ -975,7 +1000,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self.mode_button = QPushButton("Mode: Standard")
         self.mode_button.setFlat(True)
         self.mode_button.setToolTip("Click to cycle Standard / Emacs / Vim keybindings")
-        self.mode_button.clicked.connect(self.editor.toggle_mode)
+        self.mode_button.clicked.connect(self.toggle_mode)
 
         self.collab_button = QPushButton("Collab: Off")
         self.collab_button.setFlat(True)
@@ -1097,12 +1122,47 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             if getattr(self, "_current_pdf_path", None) != pdf_path:
                 self._show_pdf_in_pane(pdf_path, consolidate=False)
 
+    def _open_xyz_text_in_agymolden(self, xyz_text: str) -> None:
+        tmp = Path(tempfile.gettempdir()) / "agemacs_step.xyz"
+        tmp.write_text(xyz_text, encoding="utf-8")
+        if self._launch_or_send_agymolden(tmp):
+            self.statusBar().showMessage("Opened step geometry in AgyMolden", 2500)
+
+    def _ensure_qm_nav_width(self) -> None:
+        if not hasattr(self, "splitter") or not hasattr(self, "qm_nav"):
+            return
+        sizes = self.splitter.sizes()
+        nav_idx = self.splitter.indexOf(self.qm_nav)
+        ed_idx = self.splitter.indexOf(self.editor_splitter)
+        if nav_idx < 0 or ed_idx < 0 or nav_idx >= len(sizes) or ed_idx >= len(sizes):
+            return
+        if sizes[nav_idx] < 120:
+            want = min(240, max(0, sizes[ed_idx] - 200))
+            if want > 0:
+                sizes[nav_idx] = want
+                sizes[ed_idx] -= want
+                self.splitter.setSizes(sizes)
+
+    def _is_qm_output_buffer(self) -> bool:
+        if not hasattr(self, "editor") or self.editor is None:
+            return False
+        fp = self.current_file
+        ext = fp.suffix.lower() if fp else ""
+        text = self.editor.toPlainText()
+        if ext in (".out", ".log"):
+            return True
+        return bool(detect_qm_program(text, ext) and not detect_qm_input_code(text, fp))
+
     def toggle_qm_navigator(self, checked: bool) -> None:
         self._qm_nav_user_hidden = not checked
+        self._qm_nav_user_pinned = bool(checked)
+        if checked and hasattr(self, "outline_list") and not self.outline_list.isHidden():
+            self.outline_list.hide()
         self.qm_nav.setVisible(checked)
         if hasattr(self, "act_qm_nav"):
             self.act_qm_nav.setChecked(checked)
         if checked:
+            self._ensure_qm_nav_width()
             self._refresh_qm_navigator(auto_toggle=False)
 
     def _refresh_qm_navigator(self, auto_toggle: bool = False) -> None:
@@ -1121,7 +1181,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 self.qm_nav.setVisible(True)
                 if hasattr(self, "act_qm_nav"):
                     self.act_qm_nav.setChecked(True)
-            elif not is_qm_output and not self.qm_nav.isHidden():
+                self._ensure_qm_nav_width()
+            elif not is_qm_output and not self.qm_nav.isHidden() and not self._qm_nav_user_pinned:
                 self.qm_nav.setVisible(False)
                 if hasattr(self, "act_qm_nav"):
                     self.act_qm_nav.setChecked(False)
@@ -1130,6 +1191,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
     def _on_app_focus_changed(self, _old, new) -> None:
         if isinstance(new, CodeEditor):
+            changed = new is not self.editor
             self.editor = new
             if hasattr(self, "find_bar"):
                 self.find_bar.editor = new
@@ -1137,7 +1199,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             if hasattr(self, "pos_label"):
                 self._update_cursor_status()
             self._update_title()
-            self._sync_preview_for_current_file()
+            if changed:
+                self._sync_preview_for_current_file()
 
     def _on_pane_tab_changed(self, pane: EditorPane) -> None:
         ed = pane.current_editor()
@@ -1508,7 +1571,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self._sync_panes_list()
         self._update_title()
 
+    def set_mode(self, mode: str) -> None:
+        self.editor.set_mode(mode)
+
+    def toggle_mode(self) -> str:
+        return self.editor.toggle_mode()
+
     def _on_mode_changed(self, mode: str) -> None:
+        for pane in self._all_editor_panes() if hasattr(self, "editor_splitter") else []:
+            for ed in pane.editors():
+                if ed is not self.editor and ed.mode != mode:
+                    ed._mode = mode
+                    ed._mark_pos = None
+                    ed._prefix_state = ""
+                    ed._vim_state = "NORMAL"
+                    ed._vim_pending = ""
+                    ed._vim_cmd = ""
+                    ed._update_cursor_style()
         self.mode_button.setText(f"Mode: {mode.capitalize()}")
         self.emacs_hint_bar.hide()
         if hasattr(self, "_mode_actions"):
@@ -1553,6 +1632,63 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         next_theme = "light" if self._theme != "light" else "dark"
         self.set_theme(next_theme)
 
+    def _build_theme_palette(self, theme_name: str, theme: dict) -> QPalette:
+        """Build an explicit QPalette so OS dark/light themes never override button or text contrast."""
+        pal = QPalette()
+        if theme_name == "light":
+            c_win = QColor("#f6f8fa")
+            c_base = QColor("#ffffff")
+            c_fg = QColor("#1f2328")
+            c_btn = QColor("#f6f8fa")
+            c_hi = QColor("#cfe3ff")
+            c_dis_fg = QColor("#6e7781")
+            c_dis_btn = QColor("#eef1f4")
+            c_tip_bg = QColor("#ffffff")
+            c_bright = QColor("#0969da")
+        elif theme_name == "high_contrast":
+            c_win = QColor("#000000")
+            c_base = QColor("#000000")
+            c_fg = QColor("#ffffff")
+            c_btn = QColor("#111111")
+            c_hi = QColor("#005f87")
+            c_dis_fg = QColor("#9e9e9e")
+            c_dis_btn = QColor("#0a0a0a")
+            c_tip_bg = QColor("#000000")
+            c_bright = QColor("#00e5ff")
+        else:
+            c_win = QColor(theme["gutter_bg"])
+            c_base = QColor(theme["bg"])
+            c_fg = QColor(theme["fg"])
+            c_btn = QColor(theme["line_hl"])
+            c_hi = QColor(theme["sel_bg"])
+            c_dis_fg = QColor(theme["gutter_fg"])
+            c_dis_btn = QColor(theme["gutter_bg"])
+            c_tip_bg = QColor(theme["bg"])
+            c_bright = QColor(theme["gutter_active"])
+
+        for grp in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+            pal.setColor(grp, QPalette.ColorRole.Window, c_win)
+            pal.setColor(grp, QPalette.ColorRole.WindowText, c_fg)
+            pal.setColor(grp, QPalette.ColorRole.Base, c_base)
+            pal.setColor(grp, QPalette.ColorRole.AlternateBase, c_btn)
+            pal.setColor(grp, QPalette.ColorRole.Text, c_fg)
+            pal.setColor(grp, QPalette.ColorRole.Button, c_btn)
+            pal.setColor(grp, QPalette.ColorRole.ButtonText, c_fg)
+            pal.setColor(grp, QPalette.ColorRole.BrightText, c_bright)
+            pal.setColor(grp, QPalette.ColorRole.Highlight, c_hi)
+            pal.setColor(grp, QPalette.ColorRole.HighlightedText, c_fg)
+            pal.setColor(grp, QPalette.ColorRole.ToolTipBase, c_tip_bg)
+            pal.setColor(grp, QPalette.ColorRole.ToolTipText, c_fg)
+            pal.setColor(grp, QPalette.ColorRole.PlaceholderText, c_dis_fg)
+
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Window, c_win)
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, c_dis_fg)
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Base, c_base)
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, c_dis_fg)
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Button, c_dis_btn)
+        pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, c_dis_fg)
+        return pal
+
     def set_theme(self, theme_name: str) -> None:
         if theme_name not in THEMES:
             theme_name = "dark"
@@ -1586,9 +1722,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         app = QApplication.instance()
         light = theme_name == "light"
         t = THEMES[theme_name]
+        pal = self._build_theme_palette(theme_name, t)
+        if app is not None:
+            if app.style().objectName().lower() != "fusion":
+                app.setStyle("Fusion")
+            app.setPalette(pal)
+        if not hasattr(self, "_orig_icon_theme"):
+            self._orig_icon_theme = QIcon.themeName()
+        if light and self._orig_icon_theme.lower().endswith("-dark"):
+            QIcon.setThemeName(self._orig_icon_theme[:-5])
+        elif not light and self._orig_icon_theme:
+            QIcon.setThemeName(self._orig_icon_theme)
+        self.setPalette(pal)
         self._apply_chrome_theme(light, theme=t)
         if hasattr(self, "pdf_preview") and hasattr(self.pdf_preview, "apply_theme"):
             self.pdf_preview.apply_theme(t, light=light)
+        if hasattr(self, "md_preview"):
+            self._apply_markdown_theme()
         if hasattr(self, "qm_nav") and hasattr(self.qm_nav, "apply_theme"):
             self.qm_nav.apply_theme(t, light=light)
         if light:
@@ -1603,9 +1753,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 "QMenu { background-color: #ffffff; color: #1f2328; border: 1px solid #d0d7de; }"
                 "QMenu::item:disabled { color: #8c959f; }"
                 "QMenu::separator { height: 1px; background: #d8dee4; margin: 4px 8px; }"
-                "QPushButton, QToolButton { background-color: #f6f8fa; color: #1f2328; border: 1px solid #d0d7de; padding: 4px 10px; border-radius: 6px; }"
-                "QPushButton:hover, QToolButton:hover { background-color: #eef1f4; border-color: #afb8c1; }"
+                "QPushButton { background-color: #f6f8fa; color: #1f2328; border: 1px solid #afb8c1; padding: 4px 10px; border-radius: 5px; }"
+                "QToolButton { background-color: #f6f8fa; color: #1f2328; border: 1px solid #afb8c1; padding: 2px; border-radius: 4px; min-width: 22px; min-height: 22px; }"
+                "QLineEdit QToolButton { background: transparent; border: none; padding: 0px; min-width: 16px; min-height: 16px; }"
+                "QPushButton:hover, QToolButton:hover { background-color: #eef1f4; color: #1f2328; border-color: #8c959f; }"
+                "QPushButton:pressed, QToolButton:pressed { background-color: #ddf4ff; color: #0a3069; border-color: #0969da; }"
+                "QPushButton:checked, QToolButton:checked { background-color: #ddf4ff; color: #0a3069; border-color: #0969da; }"
+                "QPushButton:disabled, QToolButton:disabled { background-color: #eef1f4; color: #6e7781; border-color: #d0d7de; }"
                 "QPushButton:default { background-color: #0969da; color: #ffffff; border-color: #0969da; }"
+                "QPushButton:flat, QStatusBar QPushButton { background-color: transparent; color: #1f2328; border: 1px solid transparent; padding: 2px 8px; border-radius: 4px; }"
+                "QPushButton:flat:hover, QStatusBar QPushButton:hover { background-color: #e8ecef; color: #1f2328; border-color: #afb8c1; }"
                 "QLabel, QCheckBox, QRadioButton { color: #1f2328; background: transparent; }"
                 "QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox { background-color: #ffffff; color: #1f2328; border: 1px solid #d0d7de; selection-background-color: #cfe3ff; selection-color: #1f2328; padding: 2px; border-radius: 4px; }"
                 "QLineEdit:focus, QComboBox:focus { border: 1px solid #0969da; }"
@@ -1617,6 +1774,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 "QTabBar::tab:selected { background-color: #ffffff; color: #1f2328; }"
                 "QHeaderView::section { background-color: #f6f8fa; color: #1f2328; border: 1px solid #d0d7de; padding: 3px; }"
                 "QSplitter::handle { background-color: #d0d7de; }"
+                "QSplitter::handle:horizontal { width: 5px; }"
+                "QSplitter::handle:vertical { height: 5px; }"
+                "QSplitter::handle:hover { background-color: #0969da; }"
                 "QScrollBar:vertical, QScrollBar:horizontal { background: #f6f8fa; border: none; width: 12px; height: 12px; }"
                 "QScrollBar::handle { background: #c9d1d9; border-radius: 5px; min-height: 24px; min-width: 24px; }"
                 "QScrollBar::handle:hover { background: #afb8c1; }"
@@ -1636,8 +1796,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 "QMenuBar::item { background: transparent; color: #ffffff; padding: 4px 8px; }"
                 "QMenuBar::item:selected, QMenu::item:selected { background-color: #005f87; color: #ffffff; }"
                 "QMenu { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; }"
-                "QPushButton, QToolButton { background-color: #111111; color: #ffffff; border: 1px solid #00e5ff; padding: 4px 10px; border-radius: 3px; }"
-                "QPushButton:hover, QToolButton:hover { background-color: #005f87; }"
+                "QPushButton { background-color: #111111; color: #ffffff; border: 1px solid #00e5ff; padding: 4px 10px; border-radius: 3px; }"
+                "QToolButton { background-color: #111111; color: #ffffff; border: 1px solid #00e5ff; padding: 2px; border-radius: 3px; min-width: 22px; min-height: 22px; }"
+                "QLineEdit QToolButton { background: transparent; border: none; padding: 0px; min-width: 16px; min-height: 16px; }"
+                "QPushButton:hover, QToolButton:hover { background-color: #005f87; color: #ffffff; }"
+                "QPushButton:pressed, QToolButton:pressed { background-color: #0087af; color: #ffffff; }"
+                "QPushButton:checked, QToolButton:checked { background-color: #005f87; color: #ffffff; }"
+                "QPushButton:disabled, QToolButton:disabled { background-color: #0a0a0a; color: #9e9e9e; border-color: #444444; }"
+                "QPushButton:flat, QStatusBar QPushButton { background-color: transparent; color: #ffffff; border: 1px solid transparent; padding: 2px 8px; border-radius: 3px; }"
+                "QPushButton:flat:hover, QStatusBar QPushButton:hover { background-color: #005f87; color: #ffffff; border-color: #00e5ff; }"
                 "QLabel, QCheckBox, QRadioButton { color: #ffffff; background: transparent; }"
                 "QLineEdit, QTextEdit, QPlainTextEdit, QComboBox { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; selection-background-color: #005f87; selection-color: #ffffff; padding: 2px; }"
                 "QTreeView, QListWidget, QAbstractItemView { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; selection-background-color: #005f87; selection-color: #ffffff; }"
@@ -1645,6 +1812,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 "QTabBar::tab { background-color: #0a0a0a; color: #cccccc; padding: 4px 10px; border: 1px solid #00e5ff; }"
                 "QTabBar::tab:selected { background-color: #005f87; color: #ffffff; }"
                 "QHeaderView::section { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; padding: 3px; }"
+                "QSplitter::handle { background-color: #00e5ff; }"
+                "QSplitter::handle:horizontal { width: 5px; }"
+                "QSplitter::handle:vertical { height: 5px; }"
+                "QSplitter::handle:hover { background-color: #00e5ff; }"
+                "QScrollBar:vertical, QScrollBar:horizontal { background: #0a0a0a; border: none; width: 12px; height: 12px; }"
+                "QScrollBar::handle { background: #00e5ff; border-radius: 5px; min-height: 24px; min-width: 24px; }"
+                "QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }"
                 "QToolTip { background-color: #000000; color: #ffffff; border: 1px solid #00e5ff; }"
             )
             if app is not None:
@@ -1664,8 +1838,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 f"QMenuBar::item:selected, QMenu::item:selected {{ background-color: {sel}; color: {fg}; }}"
                 f"QMenu {{ background-color: {bg}; color: {fg}; border: 1px solid {sel}; }}"
                 f"QMenu::item:disabled {{ color: {g_fg}; }}"
-                f"QPushButton, QToolButton {{ background-color: {l_hl}; color: {fg}; border: 1px solid {sel}; padding: 4px 10px; border-radius: 3px; }}"
+                f"QPushButton {{ background-color: {l_hl}; color: {fg}; border: 1px solid {sel}; padding: 4px 10px; border-radius: 3px; }}"
+                f"QToolButton {{ background-color: {l_hl}; color: {fg}; border: 1px solid {sel}; padding: 2px; border-radius: 3px; min-width: 22px; min-height: 22px; }}"
+                "QLineEdit QToolButton { background: transparent; border: none; padding: 0px; min-width: 16px; min-height: 16px; }"
                 f"QPushButton:hover, QToolButton:hover {{ background-color: {sel}; color: {fg}; }}"
+                f"QPushButton:pressed, QToolButton:pressed {{ background-color: {sel}; color: {fg}; border-color: {acc}; }}"
+                f"QPushButton:checked, QToolButton:checked {{ background-color: {sel}; color: {fg}; border-color: {acc}; }}"
+                f"QPushButton:disabled, QToolButton:disabled {{ background-color: {g_bg}; color: {g_fg}; border-color: {l_hl}; }}"
+                f"QPushButton:flat, QStatusBar QPushButton {{ background-color: transparent; color: {fg}; border: 1px solid transparent; padding: 2px 8px; border-radius: 3px; }}"
+                f"QPushButton:flat:hover, QStatusBar QPushButton:hover {{ background-color: {l_hl}; color: {fg}; border-color: {sel}; }}"
                 f"QLabel, QCheckBox, QRadioButton {{ color: {fg}; background: transparent; }}"
                 f"QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{ background-color: {l_hl}; color: {fg}; border: 1px solid {sel}; selection-background-color: {sel}; selection-color: {fg}; padding: 2px; }}"
                 f"QComboBox QAbstractItemView {{ background-color: {bg}; color: {fg}; selection-background-color: {sel}; selection-color: {fg}; }}"
@@ -1676,6 +1857,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                 f"QTabBar::tab:selected {{ background-color: {l_hl}; color: {fg}; }}"
                 f"QHeaderView::section {{ background-color: {g_bg}; color: {fg}; border: 1px solid {l_hl}; padding: 3px; }}"
                 f"QSplitter::handle {{ background-color: {sel}; }}"
+                "QSplitter::handle:horizontal { width: 5px; }"
+                "QSplitter::handle:vertical { height: 5px; }"
+                f"QSplitter::handle:hover {{ background-color: {acc}; }}"
+                f"QSplitter::handle:hover {{ background-color: {acc}; }}"
+                f"QScrollBar:vertical, QScrollBar:horizontal {{ background: {g_bg}; border: none; width: 12px; height: 12px; }}"
+                f"QScrollBar::handle {{ background: {sel}; border-radius: 5px; min-height: 24px; min-width: 24px; }}"
+                f"QScrollBar::handle:hover {{ background: {g_fg}; }}"
+                "QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }"
                 f"QToolTip {{ background-color: {bg}; color: {fg}; border: 1px solid {sel}; }}"
             )
             if app is not None:
@@ -1755,11 +1944,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         ext = self.current_file.suffix.lower() if self.current_file else ""
         if ext == ".tex":
             self.tex_compile_and_view()
+        elif ext in (".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".json", ".xyz"):
+            self.toggle_markdown_preview(self.md_preview.isHidden())
+        elif detect_qm_input_code(self.editor.toPlainText(), self.current_file):
+            self.run_qm_input()
+        elif self._is_qm_output_buffer():
+            self.toggle_qm_navigator(self.qm_nav.isHidden())
         elif ext == ".py" and self.current_file:
             if self.save_file():
                 self._on_minibuffer_run(f'"{sys.executable}" "{self.current_file.name}"')
-        elif ext in (".md", ".html", ".htm", ".csv", ".tsv", ".json", ".xyz"):
-            self.toggle_markdown_preview(True)
         else:
             self.tex_compile_and_view()
 
@@ -1787,18 +1980,62 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         else:
             self.pdf_preview.setFocus()
 
+    def _polish_file_dialog(self, dlg: QFileDialog) -> None:
+        if dlg.width() < 800 or dlg.height() < 500:
+            dlg.resize(max(dlg.width(), 820), max(dlg.height(), 520))
+        sp = dlg.findChild(QSplitter, "splitter") or dlg.findChild(QSplitter)
+        if sp is not None and sp.count() >= 2:
+            sp.setHandleWidth(6)
+            sp.setChildrenCollapsible(False)
+            sidebar = sp.widget(0)
+            sidebar.setMinimumWidth(150)
+            side_w = max(175, sidebar.sizeHint().width() + 50)
+            rest_w = max(460, dlg.width() - side_w - 24)
+            sp.setSizes([side_w, rest_w])
+            QTimer.singleShot(0, lambda s=sp, sw=side_w, d=dlg: s.setSizes([sw, max(460, d.width() - sw - 24)]))
+
     def eventFilter(self, obj, event) -> bool:
+        if isinstance(obj, QFileDialog) and event.type() == QEvent.Type.Show:
+            self._polish_file_dialog(obj)
         if event.type() == QEvent.Type.ShortcutOverride:
             mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
-            if mods == Qt.KeyboardModifier.ControlModifier and (
-                event.key() in (
-                    Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
-                    Qt.Key.Key_Tab, Qt.Key.Key_Return, Qt.Key.Key_Enter,
-                )
-                or (self.editor.mode == "emacs" and event.key() == Qt.Key.Key_X)
+            key = event.key()
+            if mods == Qt.KeyboardModifier.ControlModifier and key in (
+                Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
+                Qt.Key.Key_Tab, Qt.Key.Key_Return, Qt.Key.Key_Enter,
             ):
                 event.accept()
                 return True
+            if isinstance(obj, CodeEditor):
+                if obj.mode == "emacs":
+                    if mods == Qt.KeyboardModifier.ControlModifier and key in (
+                        Qt.Key.Key_A, Qt.Key.Key_B, Qt.Key.Key_D, Qt.Key.Key_E,
+                        Qt.Key.Key_F, Qt.Key.Key_G, Qt.Key.Key_H, Qt.Key.Key_K,
+                        Qt.Key.Key_L, Qt.Key.Key_N, Qt.Key.Key_O, Qt.Key.Key_P,
+                        Qt.Key.Key_R, Qt.Key.Key_S, Qt.Key.Key_T, Qt.Key.Key_V,
+                        Qt.Key.Key_W, Qt.Key.Key_X, Qt.Key.Key_Y, Qt.Key.Key_Space,
+                        Qt.Key.Key_Slash, Qt.Key.Key_Underscore,
+                    ):
+                        event.accept()
+                        return True
+                    if mods == Qt.KeyboardModifier.AltModifier and key in (
+                        Qt.Key.Key_B, Qt.Key.Key_D, Qt.Key.Key_F, Qt.Key.Key_V,
+                        Qt.Key.Key_W, Qt.Key.Key_Y, Qt.Key.Key_G, Qt.Key.Key_Q,
+                        Qt.Key.Key_M, Qt.Key.Key_U, Qt.Key.Key_L, Qt.Key.Key_C,
+                        Qt.Key.Key_Less, Qt.Key.Key_Greater, Qt.Key.Key_Percent,
+                        Qt.Key.Key_Backspace,
+                    ):
+                        event.accept()
+                        return True
+                elif obj.mode == "vim":
+                    if mods == Qt.KeyboardModifier.ControlModifier and key in (
+                        Qt.Key.Key_B, Qt.Key.Key_D, Qt.Key.Key_F, Qt.Key.Key_R,
+                        Qt.Key.Key_U, Qt.Key.Key_V, Qt.Key.Key_W, Qt.Key.Key_A,
+                        Qt.Key.Key_X, Qt.Key.Key_O, Qt.Key.Key_I, Qt.Key.Key_N,
+                        Qt.Key.Key_P,
+                    ):
+                        event.accept()
+                        return True
             if mods == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier) and event.key() in (
                 Qt.Key.Key_Tab,
                 Qt.Key.Key_Backtab,
@@ -1829,10 +2066,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
                     self.next_tab()
                     return True
                 if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                    if self.current_file and self.current_file.suffix.lower() in (".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".json", ".xyz"):
-                        self.toggle_markdown_preview(self.md_preview.isHidden())
-                    else:
-                        self.tex_compile_and_view()
+                    self.smart_compile_or_run()
                     return True
         md_p = getattr(self, "md_preview", None)
         if md_p is not None and obj in (md_p, md_p.viewport()) and event.type() == QEvent.Type.MouseButtonDblClick:
@@ -1904,7 +2138,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             seen.add(id(act))
             label = act.text().replace("&", "").strip()
             commands.append((label, act.shortcut().toString(), "Menu", act.trigger))
-        dlg = CommandPaletteDialog(commands, self)
+        dlg = CommandPaletteDialog(commands, self, theme=THEMES[self._theme])
         dlg.exec()
 
     def _build_symbol_commands(self) -> list[tuple[str, str, str, object]]:
@@ -1934,6 +2168,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self,
             title="Go to Symbol / Outline",
             placeholder="Jump to section, frame, heading, class, or def...",
+            theme=THEMES[self._theme],
         )
         dlg.exec()
 
@@ -2049,17 +2284,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         snippet = c.block().text().strip()
         src = getattr(self, "_current_preview_source", None) or self.current_file
         target_line: int | None = None
-        if snippet:
+        if snippet or src is not None:
             src_text = (
                 src.read_text(encoding="utf-8", errors="ignore")
                 if (src is not None and src.exists() and (not self.current_file or src.resolve() != self.current_file.resolve()))
                 else self.editor.toPlainText()
             )
-            needle = snippet[:40].strip()
-            for idx, ln in enumerate(src_text.splitlines(), start=1):
-                if needle and needle in ln:
-                    target_line = idx
-                    break
+            ext = src.suffix.lower() if src is not None else ".md"
+            ratio = c.block().blockNumber() / float(max(1, self.md_preview.document().blockCount() - 1))
+            target_line = find_source_line_for_preview_text(src_text, snippet, ratio=ratio, ext=ext)
         self._ensure_source_pane_for_visual_jump(src, line_num=target_line)
         msg = f"Source -> Line {target_line}" if target_line else "Switched to source pane"
         self.statusBar().showMessage(msg, 2000)
@@ -2307,6 +2540,58 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         term.input.setFocus()
         return term
 
+    def _get_or_create_right_pane(
+        self,
+        output_file: Path | None = None,
+        title: str | None = None,
+    ) -> CodeEditor:
+        """Return an editor in the right pane, creating a horizontal split if needed."""
+        src_ed = self.editor
+        cur_pane = self._pane_for_editor(src_ed) or self._active_pane()
+        panes = self._all_editor_panes()
+        if len(panes) <= 1:
+            self.split_pane(Qt.Orientation.Horizontal)
+            self.editor = src_ed
+            self.find_bar.editor = src_ed
+            panes = self._all_editor_panes()
+        right_pane = next((p for p in reversed(panes) if p is not cur_pane), panes[-1])
+
+        if output_file is None:
+            return right_pane.current_editor() or self.panes[-1]
+
+        resolved_out = output_file.resolve() if output_file.exists() else output_file
+        for idx, ed in enumerate(right_pane.editors()):
+            efp = getattr(ed, "_file_path", None)
+            if efp is not None and (efp.resolve() if efp.exists() else efp) == resolved_out:
+                right_pane.tab_bar.setCurrentIndex(idx)
+                right_pane.update_header()
+                if title:
+                    right_pane.title_label.setText(title)
+                return ed
+
+        if right_pane.tab_bar.count() == 1:
+            ed0 = right_pane.current_editor()
+            if ed0 is not None and getattr(ed0, "_file_path", None) is None and not ed0.document().isModified() and not ed0.toPlainText():
+                ed0._file_path = output_file
+                if hasattr(ed0, "highlighter"):
+                    ed0.highlighter.set_extension(output_file.suffix)
+                right_pane.update_header()
+                if title:
+                    right_pane.title_label.setText(title)
+                return ed0
+
+        new_ed = CodeEditor()
+        new_ed._file_path = output_file
+        new_ed.set_mode(src_ed.mode)
+        new_ed.set_theme(self._theme)
+        new_ed.set_editor_font(src_ed.font())
+        new_ed.highlighter = AgyHighlighter(new_ed.document(), theme_name=self._theme)
+        new_ed.highlighter.set_extension(output_file.suffix)
+        self._connect_editor_signals(new_ed)
+        right_pane.add_editor(new_ed, title or output_file.name)
+        self._sync_panes_list()
+        return new_ed
+
     def run_command_minibuffer(self) -> None:
         self.minibuffer.ask("Run:", "", self._on_minibuffer_run)
 
@@ -2318,9 +2603,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             if not output.strip():
                 self.statusBar().showMessage(f"Command exited ({res.returncode}): {cmd}", 3000)
             else:
-                if len(self.panes) == 1:
-                    self.split_pane(Qt.Orientation.Vertical)
-                out_pane = self.panes[-1]
+                out_pane = self._get_or_create_right_pane()
                 out_pane.setPlainText(f"$ {cmd}\n{output}")
                 self.statusBar().showMessage(f"Command finished ({res.returncode})", 3000)
         except Exception as exc:
@@ -2668,10 +2951,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self.collab_button.setToolTip(
                 f"Connected as {self.collab.username}\nServer: {host_port}\nRoom: {self.collab.room}\nClick to view/copy connection info"
             )
+            QTimer.singleShot(150, self._send_collab_cursor)
         else:
             self.collab_button.setText("Collab: Off")
             self.collab_button.setStyleSheet("")
             if hasattr(self, "presence_bar") and not getattr(self, "_following", False):
+                self._doc_users = []
                 self.presence_bar.set_users([])
             self.collab_button.setToolTip("Click for Collab connection info or Quick Connect")
             if hasattr(self, "editor"):
@@ -3314,6 +3599,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         finally:
             self._applying_remote = False
         self.editor.set_remote_cursor(sender, line, col)
+        self._note_remote_peer(sender, line, col)
         self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
 
     def _schedule_collab_cursor(self) -> None:
@@ -3330,6 +3616,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
 
     def _on_collab_remote_cursor(self, sender: str, line: int, col: int) -> None:
         self.editor.set_remote_cursor(sender, line, col)
+        self._note_remote_peer(sender, line, col)
 
     def _schedule_collab_update(self) -> None:
         if not self._applying_remote:
@@ -3343,6 +3630,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         if text == self.editor.toPlainText():
             if sender != "server":
                 self.editor.set_remote_cursor(sender, line, col)
+                self._note_remote_peer(sender, line, col)
             return
         if sender == "server" and self._project_disk_is_newer(text):
             # The room kept older text from a previous session, but the shared file on disk
@@ -3366,6 +3654,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             self._applying_remote = False
         if sender != "server":
             self.editor.set_remote_cursor(sender, line, col)
+            self._note_remote_peer(sender, line, col)
             self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
 
     # ------------------------------------------------ project collab helpers
@@ -3465,9 +3754,29 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
         self._collab_users = proj
         self.presence_bar.set_users(proj)
 
+    def _note_remote_peer(self, sender: str, line: int, col: int) -> None:
+        """Ensure any active remote sender appears as a clickable collaborator button at the bottom."""
+        if not sender or sender == "server":
+            return
+        users = list(getattr(self, "_doc_users", []))
+        rel = self.collab.path or self.collab.room
+        for u in users:
+            if u.get("name") == sender:
+                u["line"] = line
+                u["col"] = col
+                if rel and not u.get("path"):
+                    u["path"] = rel
+                break
+        else:
+            users.append({"cid": "", "name": sender, "path": rel, "line": line, "col": col})
+            self.statusBar().showMessage(f"Collab: {sender} connected", 3000)
+        self._doc_users = users
+        self._refresh_presence()
+
     def _on_collab_message(self, msg: dict) -> None:
         if msg.get("type") != "presence":
             return
+        prev_names = {str(u.get("name")) for u in getattr(self, "_doc_users", []) if u.get("name")}
         users = self._visible_collaborators([u for u in msg.get("users", []) if isinstance(u, dict)])
         names = {u.get("name") for u in users}
         for gone in [n for n in list(self.editor._remote_cursors) if n not in names]:
@@ -3478,6 +3787,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin):
             u["path"] = rel  # doc-room users are always in this document
         self._doc_users = users
         self._refresh_presence()
+        joined = [str(u.get("name")) for u in users if u.get("name") and str(u.get("name")) not in prev_names]
+        if joined:
+            self.statusBar().showMessage(f"Collab: {', '.join(joined)} connected", 3000)
 
     def _jump_to_collaborator(self, user: dict) -> None:
         name = str(user.get("name", ""))

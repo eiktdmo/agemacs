@@ -774,23 +774,23 @@ def run_tests() -> None:
         assert not missing_from_pkg, f"Modules missing from pyproject.toml py-modules: {missing_from_pkg}"
         assert "pypdfium2>=4.0" in deps
 
-        # 31b. tex_compile_and_view gracefully warns (no NameError) when pdflatex is missing
+        # 31b. tex_compile_and_view gracefully invites 1-click LaTeX install when pdflatex is missing
         import shutil
         from PyQt6.QtWidgets import QMessageBox
         tex_tmp = Path(tmpd) / "missing_tex.tex"
         tex_tmp.write_text("\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n", encoding="utf-8")
         win.open_file(str(tex_tmp))
-        warned = []
+        prompted = []
         orig_which = shutil.which
-        orig_warn = QMessageBox.warning
+        orig_prompt = win._prompt_install_latex
         shutil.which = lambda _cmd: None
-        QMessageBox.warning = staticmethod(lambda _p, title, text: warned.append((title, text)) or QMessageBox.StandardButton.Ok)
+        win._prompt_install_latex = lambda eng: prompted.append(eng)
         try:
             win.tex_compile_and_view()
-            assert warned and "Not Found" in warned[0][0]
+            assert prompted == ["pdflatex"]
         finally:
             shutil.which = orig_which
-            QMessageBox.warning = orig_warn
+            win._prompt_install_latex = orig_prompt
 
         # 31c. Theme-aware syntax highlighting, CommandPaletteDialog, PdfViewerPane, and all 7 themes
         from command_palette import CommandPaletteDialog
@@ -806,10 +806,37 @@ def run_tests() -> None:
         pal_light.deleteLater()
         app.processEvents()
 
+        from PyQt6.QtGui import QPalette
+        from PyQt6.QtWidgets import QFileDialog, QSplitter, QToolButton
         for th in ("light", "dark", "high_contrast", "dracula", "nord", "solarized_dark", "gruvbox_dark"):
             win.set_theme(th)
             assert win._theme == th
             assert "QPushButton" in win.pdf_preview._toolbar_widget.styleSheet()
+            assert "QToolButton { background-color:" in win.styleSheet()
+            assert "QLineEdit QToolButton" in win.styleSheet()
+            pal_bt = app.palette().color(QPalette.ColorRole.ButtonText)
+            pal_bg = app.palette().color(QPalette.ColorRole.Button)
+            if th == "light":
+                assert pal_bt.lightness() < 80
+                assert pal_bg.lightness() > 200
+                assert "QPushButton:disabled" in win.styleSheet()
+                assert "QStatusBar QPushButton" in win.styleSheet()
+            else:
+                assert pal_bt.lightness() > 180
+                assert pal_bg.lightness() < 80
+        for th in ("light", "dark"):
+            win.set_theme(th)
+            fdlg = QFileDialog(win, "Audit Open")
+            fdlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+            fdlg.show()
+            app.processEvents()
+            tbtns = [b for b in fdlg.findChildren(QToolButton) if b.objectName().endswith("Button")]
+            assert len(tbtns) >= 6
+            assert all(b.width() >= 22 and not b.icon().isNull() for b in tbtns)
+            fsp = fdlg.findChild(QSplitter)
+            assert fsp is not None and fsp.handleWidth() >= 5
+            assert fsp.widget(0).width() >= 150 and fsp.sizes()[0] >= 150
+            fdlg.close()
         win.set_theme("dark")
 
         # 31d. _prefs_path() resolves outside repo root & load_preferences falls back to legacy settings.json
@@ -942,6 +969,317 @@ def run_tests() -> None:
         assert win.qm_nav.isHidden()
         win.qm_nav.apply_theme(THEMES["light"], light=True)
         win.qm_nav.apply_theme(THEMES["dark"], light=False)
+
+        # 34. VisualPreviewPane zoom, bidirectional source <-> visual sync, and QM Ctrl+Enter runner
+        md_sync = Path(tmpd) / "sync_test.md"
+        md_sync.write_text("# First Heading\n\nAlpha paragraph\n\n## Second Heading\n\nBeta target line\n", encoding="utf-8")
+        win.open_file(str(md_sync))
+        win.toggle_markdown_preview(True)
+        assert abs(win.md_preview.zoom_factor - 1.0) < 1e-6
+        win.md_preview.zoom(1.18)
+        assert win.md_preview.zoom_factor > 1.1
+        assert win.md_preview.zoom_label.text() != "100%"
+        win.md_preview.zoom(0.0)
+        assert abs(win.md_preview.zoom_factor - 1.0) < 1e-6
+
+        # Source -> Visual sync
+        win.editor.goto_line(7)
+        win._sync_guard = False
+        win._auto_sync_source_to_md()
+        assert len(win.md_preview.extraSelections()) == 1
+        assert "Beta target line" in win.md_preview.extraSelections()[0].cursor.block().text()
+        assert win.md_preview.pos_label.text() == "Line 7"
+
+        # Visual -> Source sync
+        from preview_pane import find_source_line_for_preview_text
+        assert find_source_line_for_preview_text(md_sync.read_text(), "Alpha paragraph", 0.3, ".md") == 3
+        win.toggle_markdown_preview(False)
+
+        # QM input format detection
+        from qm_runner import detect_qm_input_code, save_qm_route, get_qm_route
+        assert detect_qm_input_code("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\n*\n", Path("a.inp")) == "orca"
+        assert detect_qm_input_code("%mem=2GB\n#p B3LYP/6-31G(d)\n\nTitle\n\n0 1\nH 0 0 0\n\n", Path("a.gjf")) == "gaussian"
+        assert detect_qm_input_code("SYSTEM_DESCRIPTION='h2'\nGEOMETRY\nH 0 0 0\nEND GEOMETRY\nTASKS\nmethod = HF\nEND TASKS\n", Path("a.lowdin")) == "openlowdin"
+        assert detect_qm_input_code("$molecule\n0 1\nH 0 0 0\n$end\n$rem\nMETHOD B3LYP\n$end\n", Path("a.in")) == "qchem"
+        assert detect_qm_input_code("molecule h2 {\n0 1\nH 0 0 0\n}\nset basis cc-pvdz\nenergy('scf')\n", Path("a.dat")) == "psi4"
+        assert detect_qm_input_code("from pyscf import gto\nmol = gto.M(atom='H 0 0 0')\n", Path("run_pyscf.py")) == "pyscf"
+        assert detect_qm_input_code("print('hello')\n", Path("plain.py")) is None
+        assert detect_qm_input_code("\\section{Intro}\n", Path("paper.tex")) is None
+
+        # Ctrl+Enter on QM input creates right pane and streams output asynchronously
+        win.close_other_panes()
+        assert len(win._all_editor_panes()) == 1
+        mock_orca = Path(tmpd) / "mock_orca.py"
+        mock_orca.write_text(
+            "import sys\nprint('ORCA_MOCK_OK', sys.argv[1])\nprint('ORCA TERMINATED NORMALLY')\n",
+            encoding="utf-8",
+        )
+        old_orca_route = get_qm_route("orca")
+        save_qm_route("orca", f"{sys.executable} {mock_orca}")
+        try:
+            orca_inp = Path(tmpd) / "h2_test.inp"
+            orca_inp.write_text("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n", encoding="utf-8")
+            win.open_file(str(orca_inp))
+            ev_qm = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+            assert win.eventFilter(win.editor, ev_qm) is True
+            assert win._qm_process is not None
+            win._qm_process.waitForFinished(5000)
+            app.processEvents()
+            assert len(win._all_editor_panes()) == 2
+            out_file = Path(tmpd) / "h2_test.out"
+            assert out_file.is_file()
+            assert "ORCA TERMINATED NORMALLY" in out_file.read_text(encoding="utf-8")
+            right_ed = win._all_editor_panes()[-1].current_editor()
+            assert "ORCA TERMINATED NORMALLY" in right_ed.toPlainText()
+        finally:
+            save_qm_route("orca", old_orca_route)
+
+        # 35. Collab connected peers appear as clickable named buttons at the bottom
+        from PyQt6.QtWidgets import QToolButton
+        win.editor.setPlainText("line1\nline2\nline3\nline4\n")
+        win.collab.username = "Me"
+        win.collab.cid = "me-cid"
+        win._on_collab_message({
+            "type": "presence",
+            "users": [
+                {"cid": "me-cid", "name": "Me", "path": "doc.tex", "line": 1, "col": 1},
+                {"cid": "alice-cid", "name": "Alice", "path": "doc.tex", "line": 3, "col": 2},
+            ],
+        })
+        assert not win.presence_bar.isHidden()
+        btns = win.presence_bar.findChildren(QToolButton)
+        assert len(btns) == 1
+        assert "Alice" in btns[0].text()
+        btns[0].click()
+        assert win.editor.textCursor().blockNumber() + 1 == 3
+
+        # Fallback peer discovery via remote_cursor (for relays without presence)
+        win._on_collab_remote_cursor("Bob", 4, 1)
+        btns = win.presence_bar.findChildren(QToolButton)
+        assert len(btns) == 2
+        assert any("Bob" in b.text() for b in btns)
+        win.collab_disconnect_all()
+        assert win.presence_bar.isHidden()
+
+        # 36. Toggle QM Output Navigator (menu click + Ctrl+Enter in output pane) & 1-click LaTeX helper
+        win.open_file(str(out_p))
+        win.toggle_qm_navigator(False)
+        assert win.qm_nav.isHidden()
+        # Simulate clicking Chem -> Toggle QM Output Navigator
+        win.act_qm_nav.trigger()
+        assert not win.qm_nav.isHidden()
+        # Simulate focus returning to same editor after menu closes -> stays visible
+        win._on_app_focus_changed(None, win.editor)
+        assert not win.qm_nav.isHidden()
+        # Ctrl+Enter in QM output pane toggles smart analyzer off and back on
+        ev_nav = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+        assert win.eventFilter(win.editor, ev_nav) is True
+        assert win.qm_nav.isHidden()
+        assert win.eventFilter(win.editor, ev_nav) is True
+        assert not win.qm_nav.isHidden()
+
+        from tex_tools import find_tex_executable, get_latex_install_command
+        for plat in ("linux", "darwin", "win32"):
+            os_lbl, alt, cmd = get_latex_install_command(plat)
+            assert os_lbl and alt and "tinytex" in cmd.lower()
+        assert find_tex_executable("nonexistent_tex_engine_xyz") is None
+
+        # 37. Smart QM OptTS + Freq Steps Explorer, Convergence, & Final Results
+        from qm_navigator import extract_geometry_at_line
+        optts_txt = (
+            "O   R   C   A\n"
+            "! B3LYP def2-SVP OptTS Freq\n"
+            "GEOMETRY OPTIMIZATION CYCLE 1\n"
+            "CARTESIAN COORDINATES (ANGSTROEM)\n"
+            "---------------------------------\n"
+            "  H     0.000000    0.000000    0.000000\n"
+            "  H     0.000000    0.000000    0.900000\n\n"
+            "FINAL SINGLE POINT ENERGY      -1.100000000\n"
+            "Geometry convergence\n"
+            "  Energy change     0.0100   0.000005  NO\n"
+            "  RMS gradient      0.0100   0.000100  NO\n\n"
+            "GEOMETRY OPTIMIZATION CYCLE 2\n"
+            "CARTESIAN COORDINATES (ANGSTROEM)\n"
+            "---------------------------------\n"
+            "  H     0.000000    0.000000    0.000000\n"
+            "  H     0.000000    0.000000    0.740000\n\n"
+            "FINAL SINGLE POINT ENERGY      -1.120000000\n"
+            "Geometry convergence\n"
+            "  Energy change     0.000001 0.000005  YES\n"
+            "  RMS gradient      0.000010 0.000100  YES\n"
+            "  MAX gradient      0.000020 0.000300  YES\n"
+            "  RMS step          0.000100 0.002000  YES\n"
+            "  MAX step          0.000200 0.004000  YES\n\n"
+            "THE OPTIMIZATION HAS CONVERGED\n"
+            "VIBRATIONAL FREQUENCIES\n"
+            "  0:     0.00 cm**-1\n"
+            "  6:  -412.50 cm**-1 ***imaginary mode***\n"
+            "  7:  3200.10 cm**-1\n"
+            "Zero point energy ... 0.010100 Eh\n"
+            "Final Gibbs free energy ... -1.115000 Eh\n"
+            "ORCA TERMINATED NORMALLY\n"
+        )
+        ts_out = Path(tmpd) / "ts_job.out"
+        ts_out.write_text(optts_txt, encoding="utf-8")
+        info_ts = index_qm_output(optts_txt, ".out")
+        assert info_ts["job_type"] == "OptTS + Freq"
+        assert info_ts["exploration_ended"] is True
+        assert info_ts["convergence_line"] is not None
+        assert "Transition State" in info_ts["verdict"]
+        assert len(info_ts["steps"]) == 2
+        assert info_ts["steps"][1]["conv_passed"] == 5
+        assert info_ts["steps"][1]["delta_e_kcal"] < 0
+        assert info_ts["final_results"]["gibbs"] == "-1.115000"
+        xyz_step1 = extract_geometry_at_line(optts_txt, info_ts["steps"][0]["geom_line"])
+        assert xyz_step1 is not None and "0.900000" in xyz_step1
+
+        win.open_file(str(ts_out))
+        assert win.qm_nav.steps_table.rowCount() == 2
+        assert "Transition State" in win.qm_nav.verdict_label.text()
+        win.qm_nav.steps_table.selectRow(0)
+        win.qm_nav.btn_step_geom.click()
+        assert win.editor.textCursor().blockNumber() + 1 == info_ts["steps"][0]["geom_line"]
+
+        # 38. AgyMolden parity: Psi4/Q-Chem detection, HOMO/LUMO gap, Dipole, & QC Doctor diagnostics
+        from qm_navigator import diagnose_qm_output
+        assert detect_qm_program("Psi4: An Open-Source Ab Initio Electronic Structure Package", ".out") == "Psi4"
+        assert detect_qm_program("Welcome to Q-Chem\nQ-Chem, Version 6.0", ".out") == "Q-Chem"
+        orb_log = (
+            "O   R   C   A\n"
+            "ORBITAL ENERGIES\n"
+            "  0   2.0000    -0.500000    -13.6057\n"
+            "  1   0.0000     0.100000      2.7211\n"
+            "Magnitude (Debye) : 1.8543\n"
+            "SCF NOT CONVERGED\n"
+            "Error termination\n"
+        )
+        orb_info = index_qm_output(orb_log, ".out")
+        assert abs(orb_info["final_results"]["gap_ev"] - 16.3268) < 0.01
+        assert abs(orb_info["final_results"]["dipole_debye"] - 1.8543) < 0.001
+        assert len(orb_info["diagnoses"]) >= 1
+        assert orb_info["diagnoses"][0]["type"] == "SCF Convergence Failure"
+        win.qm_nav.load_text(orb_log, Path(tmpd) / "fail.out")
+        assert win.qm_nav.doctor_list.count() >= 1
+        assert "SCF" in win.qm_nav.doctor_list.item(0).text()
+
+        # 39. MOs and Vibrational Modes tables in QMNavigatorPane
+        assert len(orb_info["orbitals"]) == 2
+        assert orb_info["orbitals"][0]["tag"] == "HOMO"
+        assert orb_info["orbitals"][1]["tag"] == "LUMO"
+        assert win.qm_nav.mo_table.rowCount() == 2
+        win.qm_nav._on_mo_row_clicked(1, 0)
+        assert win.editor.textCursor().blockNumber() + 1 == orb_info["orbitals"][1]["line"]
+
+        assert len(info_ts["vibrations"]) == 2
+        assert info_ts["vibrations"][0]["is_imag"] is True
+        assert abs(info_ts["vibrations"][0]["freq"] - (-412.5)) < 0.01
+        win.open_file(str(ts_out))
+        win._refresh_qm_navigator(auto_toggle=True)
+        assert win.qm_nav.vib_table.rowCount() == 2
+        win.qm_nav._on_vib_row_clicked(0, 0)
+        assert win.editor.textCursor().blockNumber() + 1 == info_ts["vibrations"][0]["line"]
+
+        # 40. Emacs & Vim mode switching across new tabs/panes + ShortcutOverride protection
+        win.new_tab()
+        win.split_pane(Qt.Orientation.Horizontal)
+        assert len(win.panes) >= 2
+        win.set_mode("standard")
+        win.mode_button.click()
+        assert all(ed.mode == "emacs" for ed in win.panes)
+        for k, m in (
+            (Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier),
+            (Qt.Key.Key_E, Qt.KeyboardModifier.ControlModifier),
+            (Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier),
+            (Qt.Key.Key_X, Qt.KeyboardModifier.ControlModifier),
+            (Qt.Key.Key_F, Qt.KeyboardModifier.AltModifier),
+            (Qt.Key.Key_V, Qt.KeyboardModifier.AltModifier),
+        ):
+            ev_so = QKeyEvent(QKeyEvent.Type.ShortcutOverride, k, m, "")
+            assert win.eventFilter(win.editor, ev_so) is True and ev_so.isAccepted()
+        win.act_toggle_mode.trigger()
+        assert all(ed.mode == "vim" for ed in win.panes)
+        for k in (Qt.Key.Key_R, Qt.Key.Key_D, Qt.Key.Key_U, Qt.Key.Key_V, Qt.Key.Key_W):
+            ev_so = QKeyEvent(QKeyEvent.Type.ShortcutOverride, k, Qt.KeyboardModifier.ControlModifier, "")
+            assert win.eventFilter(win.editor, ev_so) is True and ev_so.isAccepted()
+        win.set_mode("standard")
+        win.close_other_panes()
+
+        # 41. Load Calculation in AgyMolden resolves sibling .out from .inp
+        win.open_file(str(Path(tmpd) / "h2_test.inp"))
+        resolved_calc = win._resolve_agymolden_calc_file()
+        assert resolved_calc is not None and resolved_calc.name == "h2_test.out"
+        assert "AgyMolden" in win.qm_nav.btn_load_calc.text()
+
+        # 42. LCAO (MO Coefficients) detection & per-MO jump
+        lcao_log = (
+            "O   R   C   A\n"
+            "ORBITAL ENERGIES\n"
+            "  0   2.0000    -0.500000    -13.6057\n"
+            "  6   0.0000     0.450000     12.2451\n"
+            "MOLECULAR ORBITALS\n"
+            "----------------------\n"
+            "                      0         1         2         3         4         5\n"
+            "  0C   1s         0.990306  0.000000\n"
+            "                      6         7\n"
+            "  0C   2s         0.123456  0.654321\n"
+        )
+        lcao_p = Path(tmpd) / "lcao_test.out"
+        lcao_p.write_text(lcao_log, encoding="utf-8")
+        lcao_info = index_qm_output(lcao_log, ".out")
+        assert lcao_info["quick_jumps"]["lcao"] == 5
+        assert lcao_info["orbitals"][0]["lcao_line"] == 7
+        assert lcao_info["orbitals"][1]["lcao_line"] == 9
+        win.open_file(str(lcao_p))
+        win.qm_nav.mo_table.selectRow(1)
+        win.qm_nav.btn_mo_lcao.click()
+        assert win.editor.textCursor().blockNumber() + 1 == 9
+
+        # 43. Cross-OS QM setup guide and QMEnginesDialog Folder/Browse buttons
+        from qm_runner import QMEnginesDialog, get_qm_setup_guide
+        for plat in ("win32", "darwin", "linux"):
+            guide = get_qm_setup_guide(plat)
+            assert "Folder" in guide and "Browse" in guide
+        qm_dlg = QMEnginesDialog(win)
+        assert qm_dlg.table.columnCount() == 5
+        assert qm_dlg.table.rowCount() == 10
+
+        # 44. Audit regressions: ORCA framed Geometry convergence, Opt vs OptTS, Gaussian binary name
+        from qm_runner import detect_qm_executable
+        g_info = detect_qm_executable("gaussian")
+        assert not g_info.resolved_path.endswith("grate")
+        framed_orca = (
+            "O   R   C   A\n"
+            "  Transition state theory citation\n"
+            "GEOMETRY OPTIMIZATION CYCLE 1\n"
+            "FINAL SINGLE POINT ENERGY      -40.00267\n"
+            "          ----------------------|Geometry convergence|-------------------------\n"
+            "          Energy change                0.00000100   0.00000500      YES\n"
+            "          RMS gradient                 0.00001000   0.00010000      YES\n"
+            "THE OPTIMIZATION HAS CONVERGED\n"
+        )
+        f_info = index_qm_output(framed_orca, ".out")
+        assert f_info["job_type"] == "Opt"
+        assert f_info["steps"][0]["conv_passed"] == 2 and f_info["steps"][0]["conv_total"] == 2
+
+        # 45. Windows F12 cmd.exe packaging & plain-pipe fallback line submission
+        assert "pywinpty>=2.0; sys_platform == 'win32'" in Path("pyproject.toml").read_text(encoding="utf-8")
+        assert "--only-binary=:all: pywinpty" in Path("bundle_template/Run_Windows.bat").read_text(encoding="utf-8")
+        term = win.open_terminal_pane()
+        written_pipe: list[bytes] = []
+
+        class _DummyWinProc:
+            def write(self, payload: bytes) -> None:
+                written_pipe.append(payload)
+
+        term._proc = _DummyWinProc()
+        term._write_win_pipe(b"dirx")
+        term._write_win_pipe(b"\x7f")
+        term._write_win_pipe(b"\x1b[A")
+        term._write_win_pipe(b"\r")
+        assert written_pipe == [b"dir\r\n"]
+        assert term._win_pipe_buf == ""
+        term._proc = None
+        term._close_self()
 
     print("ALL SAFEGUARD TESTS PASSED")
 

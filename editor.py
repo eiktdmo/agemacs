@@ -70,6 +70,7 @@ def main() -> int:
     _install_crash_logger()
     args = parse_args(sys.argv[1:])
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     first_file = args.files[0] if args.files else None
     window = MainWindow(file_path=first_file, line=args.line)
     for extra in args.files[1:]:

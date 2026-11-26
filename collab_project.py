@@ -415,7 +415,7 @@ class ProjectSync(QObject):
 
 
 class PresenceBar(QWidget):
-    """Row of coloured initials, one per collaborator. Click one to jump to them."""
+    """Row of coloured clickable pill buttons, one per connected collaborator."""
 
     user_clicked = pyqtSignal(dict)
 
@@ -423,29 +423,40 @@ class PresenceBar(QWidget):
         super().__init__(parent)
         self._lay = QHBoxLayout(self)
         self._lay.setContentsMargins(0, 0, 4, 0)
-        self._lay.setSpacing(3)
+        self._lay.setSpacing(4)
+        self._last_sig: tuple = ()
         self.hide()
 
     def set_users(self, users: list[dict]) -> None:
+        sig = tuple(
+            (str(u.get("name") or "?"), str(u.get("path") or ""), int(u.get("line") or 1))
+            for u in users
+        )
+        if sig == self._last_sig and bool(users) == (not self.isHidden()):
+            return
+        self._last_sig = sig
         while self._lay.count():
             item = self._lay.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
         for user in users:
             name = str(user.get("name") or "?")
-            initials = "".join(p[0] for p in re.split(r"[\s._-]+", name) if p)[:2].upper() or "?"
+            display_name = (name[:18] + "…") if len(name) > 19 else name
             color = remote_color(name)
+            fg = "#111111" if color.lightness() > 170 else "#ffffff"
             btn = QToolButton(self)
-            btn.setText(initials)
-            btn.setFixedSize(22, 22)
+            btn.setText(f"● {display_name}")
+            btn.setFixedHeight(22)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             where = user.get("path") or ""
             line = user.get("line") or 1
             btn.setToolTip(f"{name}\n{where}  Ln {line}\nClick to jump to their cursor".strip())
             btn.setStyleSheet(
-                f"QToolButton {{ background: {color.name()}; color: #ffffff; border: none; border-radius: 11px;"
-                " font-size: 10px; font-weight: bold; }"
-                f"QToolButton:hover {{ border: 2px solid {color.darker(140).name()}; }}"
+                f"QToolButton {{ background: {color.name()}; color: {fg}; border: none; border-radius: 10px;"
+                " padding: 2px 9px; font-size: 11px; font-weight: bold; }"
+                f"QToolButton:hover {{ border: 1px solid {fg}; }}"
             )
             btn.clicked.connect(lambda _=False, u=dict(user): self.user_clicked.emit(u))
             self._lay.addWidget(btn)

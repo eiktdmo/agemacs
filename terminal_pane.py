@@ -359,6 +359,7 @@ class TerminalPane(QWidget):
         self._pid: int | None = None
         self._proc: QProcess | None = None
         self._win_pty = None
+        self._win_pipe_buf: str = ""
         self._notifier = None
         self._screen = None
         self._stream = None
@@ -377,7 +378,7 @@ class TerminalPane(QWidget):
         header.addStretch()
         btn_close = QPushButton("✕")
         btn_close.setFixedWidth(24)
-        btn_close.setStyleSheet("color: #8b949e; border: none;")
+        btn_close.setStyleSheet("background: transparent; color: #8b949e; border: none; padding: 0px;")
         btn_close.clicked.connect(self._close_self)
         header.addWidget(btn_close)
 
@@ -486,15 +487,44 @@ class TerminalPane(QWidget):
             # Plain pipes: no terminal semantics, use the legacy renderer.
             self._screen = None
             self.console.vt_mode = False
-            self.console.setReadOnly(False)
+            self.console.setReadOnly(True)
             self.console.setCursorWidth(1)
             self._proc = QProcess(self)
             self._proc.setWorkingDirectory(cwd)
             self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
             self._proc.readyReadStandardOutput.connect(self._on_win_output)
+            self._proc.finished.connect(lambda *_: self._on_child_exit())
             self._proc.start(shell)
 
     # ------------------------------------------------------------------- I/O
+    def _write_win_pipe(self, data: bytes) -> None:
+        """Buffer typed input for plain-pipe cmd.exe and submit lines with CRLF."""
+        if not self._proc or data.startswith(b"\x1b"):
+            return
+        cur = self.console.textCursor()
+        cur.movePosition(QTextCursor.MoveOperation.End)
+        for ch in data.decode("utf-8", errors="replace"):
+            if ch in ("\r", "\n"):
+                for _ in self._win_pipe_buf:
+                    cur.deletePreviousChar()
+                line = self._win_pipe_buf
+                self._win_pipe_buf = ""
+                self._proc.write((line + "\r\n").encode("utf-8"))
+            elif ch in ("\x7f", "\x08"):
+                if self._win_pipe_buf:
+                    self._win_pipe_buf = self._win_pipe_buf[:-1]
+                    cur.deletePreviousChar()
+            elif ch == "\x03":
+                for _ in self._win_pipe_buf:
+                    cur.deletePreviousChar()
+                self._win_pipe_buf = ""
+                cur.insertText("^C\n")
+            elif ch == "\t" or ch >= " ":
+                self._win_pipe_buf += ch
+                cur.insertText(ch)
+        self.console.setTextCursor(cur)
+        self.console.ensureCursorVisible()
+
     def _write_bytes(self, data: bytes) -> None:
         try:
             if self._master_fd is not None:
@@ -504,7 +534,7 @@ class TerminalPane(QWidget):
             elif self._win_pty is not None:
                 self._win_pty.write(data.decode("utf-8", errors="replace"))
             elif self._proc is not None:
-                self._proc.write(data)
+                self._write_win_pipe(data)
         except OSError:
             pass
         if self._screen is not None:
@@ -792,7 +822,12 @@ class TerminalPane(QWidget):
 
     def _on_win_output(self) -> None:
         if self._proc:
-            data = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
+            data = (
+                bytes(self._proc.readAllStandardOutput())
+                .decode("utf-8", errors="replace")
+                .replace("\r\n", "\n")
+                .replace("\r", "")
+            )
             self.console.moveCursor(self.console.textCursor().MoveOperation.End)
             self.console.insertPlainText(data)
             self.console.ensureCursorVisible()

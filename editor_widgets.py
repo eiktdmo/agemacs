@@ -28,7 +28,7 @@ _CHROME_THEMES = {
     "dark": {"hdr_active": "#2e3440", "hdr": "#242933", "accent": "#5e81ac", "border": "#3b4252",
              "title_active": "#eceff4", "title": "#8892a0", "tab_sel": "#3b4252", "muted": "#9aa5b1"},
     "light": {"hdr_active": "#ffffff", "hdr": "#f6f8fa", "accent": "#0969da", "border": "#d0d7de",
-              "title_active": "#1f2328", "title": "#57606a", "tab_sel": "#ddf4ff", "muted": "#57606a"},
+              "title_active": "#1f2328", "title": "#57606a", "tab_sel": "#ddf4ff", "muted": "#24292f"},
 }
 CHROME = dict(_CHROME_THEMES["dark"])
 
@@ -210,7 +210,8 @@ class FindBar(QWidget):
         btn_prev.clicked.connect(self.find_prev)
 
         btn_close = QPushButton("✕")
-        btn_close.setFixedWidth(28)
+        btn_close.setMinimumWidth(30)
+        btn_close.setStyleSheet("padding: 2px 6px;")
         btn_close.clicked.connect(self.hide)
 
         row1.addWidget(QLabel("Find:"))

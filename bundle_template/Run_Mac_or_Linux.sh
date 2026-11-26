@@ -102,9 +102,9 @@ else
     PREV_SIG="$(cat "$STAMP_FILE" 2>/dev/null || true)"
     if [ "$WHL_SIG" != "$PREV_SIG" ]; then
         if command -v uv &>/dev/null; then
-            uv pip install --python agemacs_env/bin/python --no-deps --reinstall "$WHL_FILE" >/dev/null 2>&1 || true
+            uv pip install --python agemacs_env/bin/python --reinstall "$WHL_FILE" >/dev/null 2>&1 || true
         else
-            pip install --no-deps --upgrade --force-reinstall "$WHL_FILE" >/dev/null 2>&1 || true
+            pip install --upgrade --force-reinstall "$WHL_FILE" >/dev/null 2>&1 || true
         fi
         echo "$WHL_SIG" > "$STAMP_FILE"
     fi

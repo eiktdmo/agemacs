@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 import shutil
@@ -28,6 +29,66 @@ from PyQt6.QtWidgets import (
 from pdf_pane import _PdfPageLabel, has_pdf_backend
 
 
+def find_tex_executable(engine: str = "pdflatex") -> str | None:
+    """Locate a LaTeX engine in PATH or common TinyTeX / TeX Live / MiKTeX / MacTeX directories."""
+    found = shutil.which(engine)
+    if found:
+        return found
+    patterns: list[str] = []
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA", "")
+        localapp = os.environ.get("LOCALAPPDATA", "")
+        if appdata:
+            patterns.extend([
+                os.path.join(appdata, "TinyTeX", "bin", "windows", f"{engine}.exe"),
+                os.path.join(appdata, "TinyTeX", "bin", "win32", f"{engine}.exe"),
+            ])
+        if localapp:
+            patterns.append(os.path.join(localapp, "Programs", "MiKTeX", "miktex", "bin", "x64", f"{engine}.exe"))
+        patterns.extend([
+            f"C:/Program Files/MiKTeX/miktex/bin/x64/{engine}.exe",
+            f"C:/texlive/*/bin/windows/{engine}.exe",
+        ])
+    elif sys.platform == "darwin":
+        patterns.extend([
+            os.path.expanduser(f"~/Library/TinyTeX/bin/*/{engine}"),
+            f"/Library/TeX/texbin/{engine}",
+            f"/usr/local/texlive/*/bin/*/{engine}",
+            f"/opt/homebrew/bin/{engine}",
+        ])
+    else:
+        patterns.extend([
+            os.path.expanduser(f"~/.TinyTeX/bin/*/{engine}"),
+            f"/usr/local/texlive/*/bin/*/{engine}",
+        ])
+    for pat in patterns:
+        for match in sorted(glob.glob(pat), reverse=True):
+            if os.path.isfile(match):
+                return match
+    return None
+
+
+def get_latex_install_command(platform_name: str | None = None) -> tuple[str, str, str]:
+    """Return (os_label, alt_hint, one_click_command) for installing TinyTeX/LaTeX."""
+    plat = platform_name or sys.platform
+    if plat == "win32":
+        cmd = (
+            'powershell -NoProfile -ExecutionPolicy Bypass -Command "'
+            "$f = Join-Path $env:TEMP 'install-tinytex.bat'; "
+            "Invoke-WebRequest -Uri 'https://yihui.org/tinytex/install-bin-windows.bat' -OutFile $f; "
+            '& $f"'
+        )
+        return ("Windows", "winget install MiKTeX.MiKTeX", cmd)
+    if plat == "darwin":
+        cmd = 'curl -sL "https://yihui.org/tinytex/install-bin-unix.sh" | sh'
+        return ("macOS", "brew install --cask basictex", cmd)
+    cmd = (
+        '(curl -sL "https://yihui.org/tinytex/install-bin-unix.sh" || '
+        'wget -qO- "https://yihui.org/tinytex/install-bin-unix.sh") | sh'
+    )
+    return ("Linux / WSL", "sudo apt update && sudo apt install -y texlive-latex-base texlive-latex-extra", cmd)
+
+
 class TexToolsMixin:
     """Provides LaTeX compilation, SyncTeX, outline, equation/figure preview, and ref checking."""
 
@@ -50,10 +111,16 @@ class TexToolsMixin:
         if start == -1 or end == -1:
             self.statusBar().showMessage("Place cursor inside a \\begin{frame}...\\end{frame}", 3000)
             return
+        engine = getattr(self, "_tex_engine", "pdflatex")
+        engine_bin = find_tex_executable(engine)
+        if not engine_bin:
+            self._prompt_install_latex(engine)
+            return
         frame_src = text[start : end + len("\\end{frame}")]
         doc_idx = text.find("\\begin{document}")
         preamble = text[:doc_idx] if doc_idx != -1 else "\\documentclass{beamer}\n"
         env = os.environ.copy()
+        env["PATH"] = f"{Path(engine_bin).parent}{os.pathsep}{env.get('PATH', '')}"
         if self.current_file:
             env["TEXINPUTS"] = f"{self.current_file.parent}{os.pathsep}{env.get('TEXINPUTS', '')}"
         self.statusBar().showMessage("Compiling current slide...", 2000)
@@ -67,7 +134,7 @@ class TexToolsMixin:
             def run(self_w) -> None:
                 try:
                     res = subprocess.run(
-                        ["pdflatex", "-interaction=nonstopmode", "slide.tex"],
+                        [engine_bin, "-interaction=nonstopmode", "slide.tex"],
                         cwd=tmpdir,
                         env=env,
                         capture_output=True,
@@ -104,6 +171,40 @@ class TexToolsMixin:
             act.setChecked(eng == engine)
         self.statusBar().showMessage(f"TeX engine: {engine}", 2000)
 
+    def _prompt_install_latex(self, engine: str) -> None:
+        os_label, alt_hint, install_cmd = get_latex_install_command()
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("LaTeX Not Found — 1-Click Install")
+        box.setText(f"'{engine}' was not found on this {os_label} system.")
+        box.setInformativeText(
+            "Would you like to install TinyTeX (a lightweight ~150 MB TeX distribution, no admin/sudo required, "
+            "auto-installs packages on demand) in one click?\n\n"
+            f"Alternative ({os_label}): {alt_hint}"
+        )
+        btn_install = box.addButton("Install LaTeX (1-Click TinyTeX)", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is btn_install:
+            self._run_latex_one_click_install(install_cmd)
+
+    def _run_latex_one_click_install(self, install_cmd: str) -> None:
+        if sys.platform == "win32":
+            subprocess.Popen(["cmd", "/k", install_cmd])
+        elif hasattr(self, "open_terminal_pane"):
+            self.open_terminal_pane()
+            term = getattr(self, "terminal_pane", None)
+            if term is not None and hasattr(term, "send_command"):
+                term.send_command(
+                    f"{install_cmd} && echo '=== LaTeX installed! Press Ctrl+Enter in your .tex file ==='"
+                )
+            elif hasattr(self, "_on_minibuffer_run"):
+                self._on_minibuffer_run(install_cmd)
+        self.statusBar().showMessage(
+            "Installing LaTeX (TinyTeX)... Press Ctrl+Enter in your .tex file once finished.",
+            8000,
+        )
+
     def tex_compile_and_view(self, _from_auto: bool = False) -> None:
         target = self._resolve_tex_root()
         if target is None and not _from_auto:
@@ -121,15 +222,15 @@ class TexToolsMixin:
             return
         cwd = str(target.parent)
         engine = getattr(self, "_tex_engine", "pdflatex")
-        if not shutil.which(engine):
-            QMessageBox.warning(
-                self,
-                "LaTeX Not Found",
-                f"'{engine}' was not found on this system.\n\n"
-                "On Ubuntu / Debian / WSL, install it with:\n"
-                "  sudo apt update && sudo apt install -y texlive-latex-base texlive-latex-extra poppler-utils",
-            )
+        engine_bin = find_tex_executable(engine)
+        if not engine_bin:
+            if _from_auto:
+                self.statusBar().showMessage(f"'{engine}' not found (press Ctrl+Enter to install LaTeX)", 4000)
+            else:
+                self._prompt_install_latex(engine)
             return
+        env = os.environ.copy()
+        env["PATH"] = f"{Path(engine_bin).parent}{os.pathsep}{env.get('PATH', '')}"
         self.statusBar().showMessage(f"Compiling {target.name} ({engine})...", 0)
         if hasattr(self, "emacs_modeline"):
             self.emacs_modeline.setText(f"-UUU:----F1  {target.name}   [Compiling...]")
@@ -140,8 +241,9 @@ class TexToolsMixin:
             def run(self_w) -> None:
                 try:
                     res = subprocess.run(
-                        [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
+                        [engine_bin, "-synctex=1", "-interaction=nonstopmode", target.name],
                         cwd=cwd,
+                        env=env,
                         capture_output=True,
                         text=True, errors="replace",
                         timeout=60,
@@ -199,6 +301,12 @@ class TexToolsMixin:
         cwd = str(target.parent)
         stem = target.stem
         engine = getattr(self, "_tex_engine", "pdflatex")
+        engine_bin = find_tex_executable(engine)
+        if not engine_bin:
+            self._prompt_install_latex(engine)
+            return
+        env = os.environ.copy()
+        env["PATH"] = f"{Path(engine_bin).parent}{os.pathsep}{env.get('PATH', '')}"
         self.statusBar().showMessage(f"Full build ({engine} + bibtex): {target.name}...", 0)
 
         class _FullBuildWorker(QThread):
@@ -207,18 +315,18 @@ class TexToolsMixin:
             def run(self_w) -> None:
                 full_out = ""
                 for cmd in (
-                    [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
+                    [engine_bin, "-synctex=1", "-interaction=nonstopmode", target.name],
                     ["bibtex", stem],
-                    [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
-                    [engine, "-synctex=1", "-interaction=nonstopmode", target.name],
+                    [engine_bin, "-synctex=1", "-interaction=nonstopmode", target.name],
+                    [engine_bin, "-synctex=1", "-interaction=nonstopmode", target.name],
                 ):
                     try:
-                        res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=60)
+                        res = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=60)
                     except (OSError, subprocess.TimeoutExpired) as exc:
                         self_w.done.emit(1, str(exc))
                         return
                     full_out = res.stdout + "\n" + res.stderr
-                    if res.returncode != 0 and cmd[0] == engine:
+                    if res.returncode != 0 and cmd[0] == engine_bin:
                         self_w.done.emit(res.returncode, full_out)
                         return
                 self_w.done.emit(0, full_out)
@@ -329,6 +437,9 @@ class TexToolsMixin:
         if self.pdf_preview.isVisible() and self.current_file and self.current_file.suffix.lower() == ".tex":
             if not self._src_to_pdf_timer.isActive():
                 self._src_to_pdf_timer.start(80)
+        elif hasattr(self, "md_preview") and not self.md_preview.isHidden():
+            if hasattr(self, "_src_to_md_timer") and not self._src_to_md_timer.isActive():
+                self._src_to_md_timer.start(80)
 
     def _auto_sync_source_to_pdf(self) -> None:
         if self._sync_guard or not self.pdf_preview.isVisible():
@@ -420,11 +531,11 @@ class TexToolsMixin:
                 vbar.setValue(max(vbar.minimum(), min(vbar.maximum(), target_y)))
                 self.statusBar().showMessage(f"SyncTeX -> Page {page_idx}", 2000)
 
-    def _on_pdf_double_clicked(self, page_num: int, xr: float, yr: float) -> None:
+    def _synctex_reverse_lookup(self, page_num: int, xr: float, yr: float) -> tuple[Path | None, int | None, Path | None]:
         target = self._resolve_tex_root()
         pdf_path = getattr(self, "_current_pdf_path", None) or (target.with_suffix(".pdf") if target else None)
         if pdf_path is None or not pdf_path.exists():
-            return
+            return None, None, None
         if shutil.which("synctex"):
             item = self.pdf_layout.itemAt(page_num)
             lbl = item.widget() if item else None
@@ -445,15 +556,38 @@ class TexToolsMixin:
                 if m_line:
                     line_num = max(1, int(m_line.group(1)))
                     input_path = Path(m_input.group(1).strip()) if m_input else target
-                    self._ensure_source_pane_for_visual_jump(input_path, line_num=line_num)
-                    self.statusBar().showMessage(f"SyncTeX -> Line {line_num}", 2000)
-                    return
-        fallback_tex = pdf_path.with_suffix(".tex")
-        if fallback_tex.exists():
-            self._ensure_source_pane_for_visual_jump(fallback_tex)
-            self.statusBar().showMessage(f"Opened {fallback_tex.name}", 2000)
-        else:
-            self.statusBar().showMessage("SyncTeX: no matching source line", 2000)
+                    return input_path, line_num, pdf_path
+        return None, None, pdf_path
+
+    def _on_pdf_clicked(self, page_num: int, xr: float, yr: float) -> None:
+        input_path, line_num, _pdf_path = self._synctex_reverse_lookup(page_num, xr, yr)
+        if line_num is None:
+            return
+        self._sync_guard = True
+        try:
+            if input_path is not None and input_path.exists() and (
+                not self.current_file or input_path.resolve() != self.current_file.resolve()
+            ):
+                self.open_file(str(input_path), line=line_num)
+            else:
+                self.editor.goto_line(line_num)
+            self.statusBar().showMessage(f"SyncTeX -> Line {line_num}", 2000)
+        finally:
+            QTimer.singleShot(120, lambda: setattr(self, "_sync_guard", False))
+
+    def _on_pdf_double_clicked(self, page_num: int, xr: float, yr: float) -> None:
+        input_path, line_num, pdf_path = self._synctex_reverse_lookup(page_num, xr, yr)
+        if line_num is not None:
+            self._ensure_source_pane_for_visual_jump(input_path, line_num=line_num)
+            self.statusBar().showMessage(f"SyncTeX -> Line {line_num}", 2000)
+            return
+        if pdf_path is not None:
+            fallback_tex = pdf_path.with_suffix(".tex")
+            if fallback_tex.exists():
+                self._ensure_source_pane_for_visual_jump(fallback_tex)
+                self.statusBar().showMessage(f"Opened {fallback_tex.name}", 2000)
+                return
+        self.statusBar().showMessage("SyncTeX: no matching source line", 2000)
 
     def tex_selection_to_table(self) -> None:
         c = self.editor.textCursor()

@@ -9,7 +9,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from PyQt6.QtGui import QAction
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QTimer
+from PyQt6.QtGui import QAction, QTextCursor
 from PyQt6.QtNetwork import QLocalSocket
 from PyQt6.QtWidgets import (
     QApplication,
@@ -560,6 +561,24 @@ class ChemToolsMixin:
     def _setup_chem_menu(self, menu_bar) -> None:
         chem_menu = menu_bar.addMenu("&Chem")
 
+        act_run_qm = QAction("&Run QM Input (Ctrl+Enter)", self)
+        act_run_qm.triggered.connect(lambda _c=False: self.run_qm_input())
+        chem_menu.addAction(act_run_qm)
+
+        act_stop_qm = QAction("Stop Running QM &Job", self)
+        act_stop_qm.triggered.connect(self.stop_qm_job)
+        chem_menu.addAction(act_stop_qm)
+
+        act_cfg_qm = QAction("Configure QM &Engines...", self)
+        act_cfg_qm.triggered.connect(self.configure_qm_engines)
+        chem_menu.addAction(act_cfg_qm)
+
+        chem_menu.addSeparator()
+
+        act_calc_molden = QAction("&Load Calculation in AgyMolden", self)
+        act_calc_molden.triggered.connect(lambda _c=False: self.open_calculation_in_agymolden())
+        chem_menu.addAction(act_calc_molden)
+
         act_molden = QAction("Open in &AgyMolden", self)
         act_molden.triggered.connect(self.open_in_agymolden)
         chem_menu.addAction(act_molden)
@@ -649,6 +668,38 @@ class ChemToolsMixin:
             return True
 
         self.statusBar().showMessage("AgyMolden not found (set AGYMOLDEN_DIR or add agymolden to PATH)", 3000)
+        return False
+
+    def _resolve_agymolden_calc_file(self) -> Path | None:
+        """Resolve the full calculation output (.out/.log/.molden/.fchk) for the active input or output."""
+        fp = self.current_file
+        if fp is not None and fp.is_file():
+            if fp.suffix.lower() in (".out", ".log", ".molden", ".fchk"):
+                return fp
+            for ext in (".out", ".log", ".molden", ".fchk"):
+                cand = fp.with_suffix(ext)
+                if cand.is_file():
+                    return cand
+            cand_mi = fp.parent / f"{fp.stem}.molden.input"
+            if cand_mi.is_file():
+                return cand_mi
+        last_out = getattr(self, "_last_qm_output_file", None)
+        if isinstance(last_out, Path) and last_out.is_file():
+            return last_out
+        return fp
+
+    def open_calculation_in_agymolden(self) -> bool:
+        """Load the full QM calculation output (trajectory, frequencies, orbitals) in AgyMolden."""
+        target = self._resolve_agymolden_calc_file()
+        if target is None or not target.is_file():
+            self.statusBar().showMessage(
+                "No calculation output found yet — run a QM job (Ctrl+Enter) or open a .out/.log file",
+                3500,
+            )
+            return False
+        if self._launch_or_send_agymolden(target):
+            self.statusBar().showMessage(f"Loaded calculation {target.name} in AgyMolden", 3000)
+            return True
         return False
 
     def open_in_agymolden(self) -> None:
@@ -857,3 +908,172 @@ class ChemToolsMixin:
         raw = c.selectedText().replace("\u2029", "\n")
         c.insertText(toggle_ghost_atoms_text(raw))
         self.statusBar().showMessage("Toggled ghost-atom (-Bq) markers", 2000)
+
+    def configure_qm_engines(self) -> None:
+        from qm_runner import QMEnginesDialog
+        dlg = QMEnginesDialog(self)
+        dlg.exec()
+
+    def stop_qm_job(self) -> None:
+        proc = getattr(self, "_qm_process", None)
+        if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
+            proc.kill()
+            self.statusBar().showMessage("Stopped running QM job", 3000)
+        else:
+            self.statusBar().showMessage("No QM job is currently running", 2000)
+
+    def run_qm_input(self, forced_code: str | None = None) -> bool:
+        """Detect QM program from current input, run it asynchronously, and stream output to right pane."""
+        from qm_runner import (
+            QM_CODE_DISPLAY,
+            build_qm_command,
+            detect_qm_executable,
+            detect_qm_input_code,
+        )
+
+        proc = getattr(self, "_qm_process", None)
+        if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
+            self.statusBar().showMessage("A QM job is already running (use Chem -> Stop Running QM Job)", 3500)
+            return False
+
+        code_key = forced_code or detect_qm_input_code(self.editor.toPlainText(), self.current_file)
+        if not code_key:
+            self.statusBar().showMessage("Could not detect a QM input format in current buffer", 3000)
+            return False
+
+        if not self.save_file() or self.current_file is None:
+            return False
+
+        info = detect_qm_executable(code_key)
+        if not info.found:
+            ans = QMessageBox.question(
+                self,
+                f"{info.display_name} Executable Not Found",
+                f"{info.message}\n\nOpen 'Configure QM Engines' to set its path now?",
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                self.configure_qm_engines()
+                info = detect_qm_executable(code_key)
+            if not info.found:
+                return False
+
+        exe, args, output_file, use_stdin, extra_env, file_output_mode = build_qm_command(
+            code_key,
+            self.current_file,
+        )
+        disp = QM_CODE_DISPLAY.get(code_key, code_key.upper())
+        self._last_qm_output_file = output_file
+        out_ed = self._get_or_create_right_pane(
+            output_file=output_file,
+            title=f"{output_file.name} [Running]",
+        )
+        out_ed.setPlainText(f"# Running {disp}: {exe} {' '.join(args)}\n# Output -> {output_file.name}\n\n")
+        out_ed.document().setModified(False)
+
+        out_fh = None
+        if not file_output_mode:
+            try:
+                out_fh = open(output_file, "w", encoding="utf-8", errors="replace")
+            except OSError as exc:
+                self.statusBar().showMessage(f"Cannot write {output_file.name}: {exc}", 4000)
+                return False
+
+        qproc = QProcess(self)
+        qproc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        qproc.setWorkingDirectory(str(self.current_file.parent))
+        if extra_env:
+            qenv = QProcessEnvironment.systemEnvironment()
+            for k, v in extra_env.items():
+                qenv.insert(k, v)
+            qproc.setProcessEnvironment(qenv)
+        if use_stdin:
+            qproc.setStandardInputFile(str(self.current_file))
+
+        self._qm_process = qproc
+        self._qm_out_fh = out_fh
+        self._qm_tail_pos = 0
+        self._qm_tail_timer = None
+
+        def _append_chunk(chunk: str) -> None:
+            if not chunk:
+                return
+            sb = out_ed.verticalScrollBar()
+            at_bottom = sb.value() >= max(0, sb.maximum() - 24)
+            c = out_ed.textCursor()
+            c.movePosition(QTextCursor.MoveOperation.End)
+            c.insertText(chunk)
+            if at_bottom:
+                sb.setValue(sb.maximum())
+
+        def _on_ready_read() -> None:
+            raw = bytes(qproc.readAllStandardOutput()).decode("utf-8", errors="replace")
+            if not raw:
+                return
+            if self._qm_out_fh is not None:
+                try:
+                    self._qm_out_fh.write(raw)
+                    self._qm_out_fh.flush()
+                except OSError:
+                    pass
+            if not file_output_mode:
+                _append_chunk(raw)
+
+        def _tail_output_file() -> None:
+            if not output_file.is_file():
+                return
+            try:
+                with open(output_file, "r", encoding="utf-8", errors="replace") as fh:
+                    fh.seek(self._qm_tail_pos)
+                    chunk = fh.read()
+                    self._qm_tail_pos = fh.tell()
+                if chunk:
+                    _append_chunk(chunk)
+            except OSError:
+                pass
+
+        if file_output_mode:
+            tail_timer = QTimer(self)
+            tail_timer.setInterval(500)
+            tail_timer.timeout.connect(_tail_output_file)
+            tail_timer.start()
+            self._qm_tail_timer = tail_timer
+
+        def _on_finished(exit_code: int, _exit_status) -> None:
+            _on_ready_read()
+            if self._qm_tail_timer is not None:
+                self._qm_tail_timer.stop()
+                self._qm_tail_timer = None
+            if self._qm_out_fh is not None:
+                try:
+                    self._qm_out_fh.flush()
+                    self._qm_out_fh.close()
+                except OSError:
+                    pass
+                self._qm_out_fh = None
+            if file_output_mode:
+                _tail_output_file()
+            out_ed._file_path = output_file
+            out_ed.document().setModified(False)
+            right_pane = self._pane_for_editor(out_ed)
+            if right_pane is not None:
+                right_pane.update_header()
+            if hasattr(self, "qm_nav") and not self.qm_nav.isHidden() and output_file.is_file():
+                self.qm_nav.load_text(out_ed.toPlainText(), output_file)
+            self.statusBar().showMessage(f"{disp} finished (exit {exit_code}) -> {output_file.name}", 5000)
+
+        qproc.readyReadStandardOutput.connect(_on_ready_read)
+        qproc.finished.connect(_on_finished)
+        qproc.start(exe, args)
+        if not qproc.waitForStarted(2000):
+            if self._qm_out_fh is not None:
+                self._qm_out_fh.close()
+                self._qm_out_fh = None
+            if self._qm_tail_timer is not None:
+                self._qm_tail_timer.stop()
+                self._qm_tail_timer = None
+            self.statusBar().showMessage(f"Failed to start {disp}: {exe}", 4000)
+            return False
+
+        self.statusBar().showMessage(f"Running {disp} -> {output_file.name}...", 4000)
+        self.editor.setFocus()
+        return True

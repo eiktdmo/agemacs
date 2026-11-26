@@ -9,45 +9,37 @@ echo          AgyEditor (agemacs) Launcher (Windows)
 echo ========================================================
 echo.
 
-set "PY_CMD="
+set "PY_EXE="
+set "PY_ARG="
 python --version >nul 2>&1
 if not errorlevel 1 (
-    set "PY_CMD=python"
+    set "PY_EXE=python"
 ) else (
     py -3 --version >nul 2>&1
     if not errorlevel 1 (
-        set "PY_CMD=py -3"
-    ) else (
-        py --version >nul 2>&1
-        if not errorlevel 1 (
-            set "PY_CMD=py"
-        )
+        set "PY_EXE=py"
+        set "PY_ARG=-3"
     )
 )
 
-if "%PY_CMD%"=="" (
+if "!PY_EXE!"=="" (
     for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
-        if exist "%%D\python.exe" (
-            set "PY_CMD=%%D\python.exe"
-        )
+        if exist "%%D\python.exe" set "PY_EXE=%%D\python.exe"
     )
 )
 
-if "%PY_CMD%"=="" (
+if "!PY_EXE!"=="" (
     where winget >nul 2>&1
     if not errorlevel 1 (
         echo Installing Python 3.12 via winget...
         winget install -e --id Python.Python.3.12 --scope user --accept-source-agreements --accept-package-agreements
         for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
-            if exist "%%D\python.exe" set "PY_CMD=%%D\python.exe"
-        )
-        if "%PY_CMD%"=="" (
-            python --version >nul 2>&1 && set "PY_CMD=python"
+            if exist "%%D\python.exe" set "PY_EXE=%%D\python.exe"
         )
     )
 )
 
-if "%PY_CMD%"=="" (
+if "!PY_EXE!"=="" (
     echo [ERROR] Python 3 was not detected on your system.
     echo Please install Python 3 from https://www.python.org/downloads/
     echo and check "Add Python to PATH" during setup.
@@ -55,45 +47,59 @@ if "%PY_CMD%"=="" (
     exit /b 1
 )
 
-echo Found Python engine: %PY_CMD%
+echo Found Python engine: !PY_EXE! !PY_ARG!
 
 set "WHL_FILE="
-for %%f in (*.whl) do (
-    set "WHL_FILE=%%f"
+for %%f in (*.whl) do set "WHL_FILE=%%f"
+if "!WHL_FILE!"=="" (
+    echo [ERROR] No .whl file found in this folder. Extract the whole ZIP first.
+    pause
+    exit /b 1
+)
+echo Package found: !WHL_FILE!
+echo.
+
+for %%I in ("!WHL_FILE!") do set "WHL_SIG=%%~nxI|%%~zI|%%~tI"
+set "STAMP_FILE=agemacs_env\.installed_whl"
+set "ENV_PY=agemacs_env\Scripts\python.exe"
+
+if not exist "agemacs_env\Scripts\agemacs.exe" (
+    echo [1/2] Setting up local isolated environment in .\agemacs_env...
+    if exist agemacs_env rmdir /s /q agemacs_env
+    "!PY_EXE!" !PY_ARG! -m venv agemacs_env
+    if errorlevel 1 (
+        echo [ERROR] Could not create the Python virtual environment.
+        pause
+        exit /b 1
+    )
+    "!ENV_PY!" -m pip install --upgrade pip >nul 2>&1
+    echo [2/2] Installing AgyEditor, PyQt6, pyte, and pypdfium2 ^(needs internet, ~1 min^)...
+    "!ENV_PY!" -m pip install "!WHL_FILE!"
+    if errorlevel 1 (
+        echo [ERROR] Installation failed. Check your internet connection and run again.
+        pause
+        exit /b 1
+    )
+    "!ENV_PY!" -m pip install --only-binary=:all: pywinpty >nul 2>&1
+    > "!STAMP_FILE!" echo !WHL_SIG!
+) else (
+    set "PREV_SIG="
+    if exist "!STAMP_FILE!" set /p PREV_SIG=<"!STAMP_FILE!"
+    if not "!WHL_SIG!"=="!PREV_SIG!" (
+        echo Updating local environment...
+        "!ENV_PY!" -m pip install --upgrade --force-reinstall "!WHL_FILE!" >nul 2>&1
+        "!ENV_PY!" -m pip install --only-binary=:all: pywinpty >nul 2>&1
+        > "!STAMP_FILE!" echo !WHL_SIG!
+    )
 )
 
-if "%WHL_FILE%"=="" (
-    echo [ERROR] No .whl file found in this folder.
+if not exist "agemacs_env\Scripts\agemacs.exe" (
+    echo [ERROR] agemacs was not installed correctly. Delete the agemacs_env folder and run again.
     pause
     exit /b 1
 )
 
-echo Package found: %WHL_FILE%
-echo.
-
-for %%I in ("%WHL_FILE%") do set "WHL_SIG=%%~nxI|%%~zI|%%~tI"
-set "STAMP_FILE=agemacs_env\.installed_whl"
-
-if not exist "agemacs_env\Scripts\python.exe" (
-    echo [1/2] Setting up local isolated environment in .\agemacs_env...
-    %PY_CMD% -m venv agemacs_env
-    call agemacs_env\Scripts\activate.bat
-    python -m pip install --upgrade pip >nul 2>&1
-    echo [2/2] Installing AgyEditor, PyQt6, pyte, and pypdfium2...
-    pip install "%WHL_FILE%"
-    > "%STAMP_FILE%" echo !WHL_SIG!
-) else (
-    call agemacs_env\Scripts\activate.bat
-    set "PREV_SIG="
-    if exist "%STAMP_FILE%" set /p PREV_SIG=<"%STAMP_FILE%"
-    if not "!WHL_SIG!"=="!PREV_SIG!" (
-        echo Updating local environment...
-        pip install --upgrade --force-reinstall --no-deps "%WHL_FILE%" >nul 2>&1
-        > "%STAMP_FILE%" echo !WHL_SIG!
-    )
-)
-
 echo.
 echo Starting AgyEditor (agemacs)...
-start "" agemacs_env\Scripts\agemacs.exe %*
+start "" "agemacs_env\Scripts\agemacs.exe" %*
 exit /b 0

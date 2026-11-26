@@ -14,11 +14,20 @@ def main() -> int:
 
     print(f"[OK] Python {sys.version.split()[0]}")
 
-    py_deps = (
+    py_deps = [
         ("PyQt6", "PyQt6>=6.4", "GUI framework"),
         ("pyte", "pyte>=0.8", "Embedded VT100 terminal"),
         ("pypdfium2", "pypdfium2>=4.0", "In-app PDF rendering (no Poppler required)"),
-    )
+    ]
+    if sys.platform == "win32":
+        try:
+            __import__("winpty")
+            print("[OK] pywinpty installed (Native Windows cmd.exe terminal for F12)")
+        except ImportError:
+            if args.fix:
+                subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", "pywinpty"], check=False)
+            else:
+                print("[OPTIONAL MISSING] pywinpty (F12 uses basic cmd.exe pipes instead of full ConPTY)")
     missing_pkgs: list[str] = []
     for mod, spec, purpose in py_deps:
         try:

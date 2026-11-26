@@ -11,6 +11,12 @@ if errorlevel 1 (
         pip install --user -r "%DIR%requirements.txt" || pip install -r "%DIR%requirements.txt"
     )
 )
+rem Optional: native ConPTY cmd.exe terminal for F12 (never blocks install)
+if exist "%DIR%.venv\Scripts\pip.exe" (
+    "%DIR%.venv\Scripts\pip.exe" install --only-binary=:all: pywinpty >nul 2>&1
+) else (
+    pip install --only-binary=:all: pywinpty >nul 2>&1
+)
 if exist "%DIR%.venv\Scripts\python.exe" (
     "%DIR%.venv\Scripts\python.exe" "%DIR%doctor.py"
 ) else (
