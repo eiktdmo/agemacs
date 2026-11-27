@@ -448,14 +448,14 @@ class PresenceBar(QWidget):
             fg = "#111111" if color.lightness() > 170 else "#ffffff"
             btn = QToolButton(self)
             btn.setText(f"● {display_name}")
-            btn.setFixedHeight(22)
+            btn.setMinimumHeight(22)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             where = user.get("path") or ""
             line = user.get("line") or 1
             btn.setToolTip(f"{name}\n{where}  Ln {line}\nClick to jump to their cursor".strip())
             btn.setStyleSheet(
                 f"QToolButton {{ background: {color.name()}; color: {fg}; border: none; border-radius: 10px;"
-                " padding: 2px 9px; font-size: 11px; font-weight: bold; }"
+                " padding: 2px 9px; font-weight: bold; }"
                 f"QToolButton:hover {{ border: 1px solid {fg}; }}"
             )
             btn.clicked.connect(lambda _=False, u=dict(user): self.user_clicked.emit(u))

@@ -31,7 +31,13 @@ from pdf_pane import _PdfPageLabel, has_pdf_backend
 
 def find_tex_executable(engine: str = "pdflatex") -> str | None:
     """Locate a LaTeX engine in PATH or common TinyTeX / TeX Live / MiKTeX / MacTeX directories."""
-    found = shutil.which(engine)
+    from qm_runner import get_user_search_path
+
+    try:
+        found = shutil.which(engine, path=get_user_search_path())
+    except TypeError:
+        found = None
+    found = found or shutil.which(engine)
     if found:
         return found
     patterns: list[str] = []
@@ -48,6 +54,7 @@ def find_tex_executable(engine: str = "pdflatex") -> str | None:
         patterns.extend([
             f"C:/Program Files/MiKTeX/miktex/bin/x64/{engine}.exe",
             f"C:/texlive/*/bin/windows/{engine}.exe",
+            f"C:/texlive/*/bin/win32/{engine}.exe",
         ])
     elif sys.platform == "darwin":
         patterns.extend([
@@ -66,6 +73,12 @@ def find_tex_executable(engine: str = "pdflatex") -> str | None:
             if os.path.isfile(match):
                 return match
     return None
+
+
+def _win_no_window_kwargs() -> dict:
+    if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
 
 
 def get_latex_install_command(platform_name: str | None = None) -> tuple[str, str, str]:
@@ -119,8 +132,9 @@ class TexToolsMixin:
         frame_src = text[start : end + len("\\end{frame}")]
         doc_idx = text.find("\\begin{document}")
         preamble = text[:doc_idx] if doc_idx != -1 else "\\documentclass{beamer}\n"
-        env = os.environ.copy()
-        env["PATH"] = f"{Path(engine_bin).parent}{os.pathsep}{env.get('PATH', '')}"
+        from qm_runner import build_clean_subprocess_env
+
+        env = build_clean_subprocess_env(engine_bin)
         if self.current_file:
             env["TEXINPUTS"] = f"{self.current_file.parent}{os.pathsep}{env.get('TEXINPUTS', '')}"
         self.statusBar().showMessage("Compiling current slide...", 2000)
@@ -140,6 +154,7 @@ class TexToolsMixin:
                         capture_output=True,
                         text=True, errors="replace",
                         timeout=60,
+                        **_win_no_window_kwargs(),
                     )
                     self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
                 except (OSError, subprocess.TimeoutExpired) as exc:
@@ -212,7 +227,7 @@ class TexToolsMixin:
             if self.collab.is_connected() or "\\documentclass" in txt or "\\begin{document}" in txt:
                 if self.save_file_as():
                     target = self._resolve_tex_root()
-        if not target or (target.suffix.lower() != ".tex" and "\\documentclass" not in self.editor.toPlainText()):
+        if not target or (target.suffix.lower() not in (".tex", ".ltx", ".dtx") and "\\documentclass" not in self.editor.toPlainText()):
             self.statusBar().showMessage("Open or save a .tex file first", 2500)
             return
         if not _from_auto and not self.save_file():
@@ -229,8 +244,9 @@ class TexToolsMixin:
             else:
                 self._prompt_install_latex(engine)
             return
-        env = os.environ.copy()
-        env["PATH"] = f"{Path(engine_bin).parent}{os.pathsep}{env.get('PATH', '')}"
+        from qm_runner import build_clean_subprocess_env
+
+        env = build_clean_subprocess_env(engine_bin)
         self.statusBar().showMessage(f"Compiling {target.name} ({engine})...", 0)
         if hasattr(self, "emacs_modeline"):
             self.emacs_modeline.setText(f"-UUU:----F1  {target.name}   [Compiling...]")
@@ -247,6 +263,7 @@ class TexToolsMixin:
                         capture_output=True,
                         text=True, errors="replace",
                         timeout=60,
+                        **_win_no_window_kwargs(),
                     )
                     self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
                 except (OSError, subprocess.TimeoutExpired) as exc:
@@ -305,8 +322,10 @@ class TexToolsMixin:
         if not engine_bin:
             self._prompt_install_latex(engine)
             return
-        env = os.environ.copy()
-        env["PATH"] = f"{Path(engine_bin).parent}{os.pathsep}{env.get('PATH', '')}"
+        from qm_runner import build_clean_subprocess_env
+
+        env = build_clean_subprocess_env(engine_bin)
+        bibtex_bin = find_tex_executable("bibtex") or "bibtex"
         self.statusBar().showMessage(f"Full build ({engine} + bibtex): {target.name}...", 0)
 
         class _FullBuildWorker(QThread):
@@ -316,12 +335,21 @@ class TexToolsMixin:
                 full_out = ""
                 for cmd in (
                     [engine_bin, "-synctex=1", "-interaction=nonstopmode", target.name],
-                    ["bibtex", stem],
+                    [bibtex_bin, stem],
                     [engine_bin, "-synctex=1", "-interaction=nonstopmode", target.name],
                     [engine_bin, "-synctex=1", "-interaction=nonstopmode", target.name],
                 ):
                     try:
-                        res = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=60)
+                        res = subprocess.run(
+                            cmd,
+                            cwd=cwd,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            errors="replace",
+                            timeout=60,
+                            **_win_no_window_kwargs(),
+                        )
                     except (OSError, subprocess.TimeoutExpired) as exc:
                         self_w.done.emit(1, str(exc))
                         return

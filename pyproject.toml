@@ -39,6 +39,7 @@ py-modules = [
     "highlighter",
     "terminal_pane",
     "collab_client",
+    "collab_dialogs",
     "collab_project",
     "collab_server",
     "doctor",
@@ -49,6 +50,7 @@ py-modules = [
     "command_palette",
     "preview_pane",
     "tex_tools",
+    "theme_manager",
     "editor_widgets",
     "keymodes",
 ]

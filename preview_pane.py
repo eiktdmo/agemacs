@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import csv
 import html
 import io
@@ -163,16 +164,19 @@ class VisualPreviewPane(QTextEdit):
 
         btn_out = QPushButton("-")
         btn_out.setMinimumWidth(30)
+        btn_out.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_out.setToolTip("Zoom Out (Ctrl+-)")
         btn_out.clicked.connect(lambda: self.zoom(0.85))
 
         btn_reset = QPushButton("100%")
         btn_reset.setMinimumWidth(50)
+        btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_reset.setToolTip("Reset Zoom to 100% (Ctrl+0)")
         btn_reset.clicked.connect(lambda: self.zoom(0.0))
 
         btn_in = QPushButton("+")
         btn_in.setMinimumWidth(30)
+        btn_in.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_in.setToolTip("Zoom In (Ctrl++)")
         btn_in.clicked.connect(lambda: self.zoom(1.18))
 
@@ -256,7 +260,11 @@ class VisualPreviewPane(QTextEdit):
             target = vbar.value() + rect.top() - vp_h // 3
             vbar.setValue(max(vbar.minimum(), min(vbar.maximum(), target)))
 
-    def apply_theme(self, theme: dict | None = None, light: bool = True) -> None:
+    def apply_theme(self, theme: dict | None = None, light: bool = True, ui_scale: float = 1.0) -> None:
+        scale = max(0.8, min(2.0, float(ui_scale)))
+        small_px = max(10, int(round(11 * scale)))
+        pad_v = max(2, int(round(2 * scale)))
+        pad_h = max(6, int(round(8 * scale)))
         if light:
             bg, fg, g_bg, g_fg, btn_bg, btn_hover, muted = (
                 "#ffffff", "#1f2328", "#f6f8fa", "#afb8c1", "#ffffff", "#ddf4ff", "#24292f",
@@ -281,13 +289,18 @@ class VisualPreviewPane(QTextEdit):
             f"VisualPreviewPane {{ background-color: {bg}; color: {fg}; "
             f"border-left: 1px solid {g_fg}; padding: 12px; }}"
         )
+        self._toolbar_height = max(34, int(round(36 * scale)))
+        self._toolbar_widget.setFixedHeight(self._toolbar_height)
+        self.setViewportMargins(0, self._toolbar_height, 0, 0)
+        vbar_w = self.verticalScrollBar().width() if self.verticalScrollBar().isVisible() else 0
+        self._toolbar_widget.setGeometry(0, 0, max(100, self.width() - vbar_w), self._toolbar_height)
         self._toolbar_widget.setStyleSheet(
             f"QWidget {{ background: {g_bg}; border-bottom: 1px solid {g_fg}; }}"
             f"QPushButton {{ background: {btn_bg}; color: {fg}; border: 1px solid {g_fg};"
-            " border-radius: 3px; padding: 2px 8px; font-size: 11px; }"
+            f" border-radius: 3px; padding: {pad_v}px {pad_h}px; font-size: {small_px}px; }}"
             f"QPushButton:hover {{ background: {btn_hover}; color: {fg}; }}"
             f"QPushButton:pressed {{ background: {btn_hover}; color: {fg}; }}"
-            f"QLabel {{ color: {muted}; font-size: 11px; border: none; }}"
+            f"QLabel {{ color: {muted}; font-size: {small_px}px; border: none; }}"
         )
 
 
@@ -321,8 +334,11 @@ class LivePreviewMixin:
         try:
             text = self.editor.toPlainText()
             ext = self.current_file.suffix.lower() if self.current_file else ".md"
-            if ext in (".html", ".htm"):
+            if ext in (".html", ".htm", ".xhtml"):
                 self.md_preview.setHtml(text)
+            elif ext == ".svg":
+                b64 = base64.b64encode(text.encode("utf-8", errors="replace")).decode("ascii")
+                self.md_preview.setHtml(f'<div style="padding:8px;"><img src="data:image/svg+xml;base64,{b64}"/></div>')
             elif ext in (".csv", ".tsv"):
                 delim = "\t" if ext == ".tsv" else ","
                 rows = list(csv.reader(io.StringIO(text), delimiter=delim))
@@ -352,7 +368,7 @@ class LivePreviewMixin:
                             + "</tr>"
                         )
                 self.md_preview.setHtml(f"<table style='border-collapse:collapse;'>{''.join(trs)}</table>")
-            elif ext == ".tex":
+            elif ext in (".tex", ".ltx", ".dtx"):
                 body = html.escape(text)
                 body = re.sub(r"\\section\*?\{([^}]*)\}", r"<h2>\1</h2>", body)
                 body = re.sub(r"\\subsection\*?\{([^}]*)\}", r"<h3>\1</h3>", body)
@@ -360,8 +376,12 @@ class LivePreviewMixin:
                 body = re.sub(r"\\textit\{([^}]*)\}", r"<i>\1</i>", body)
                 body = body.replace("\n\n", "<br><br>")
                 self.md_preview.setHtml(body)
-            else:
+            elif ext in (".md", ".markdown", ".rst", ".txt", ".text", ""):
                 self.md_preview.setMarkdown(text)
+            else:
+                self.md_preview.setHtml(
+                    f"<pre style='white-space:pre-wrap;font-family:monospace;'>{html.escape(text)}</pre>"
+                )
             if hasattr(self.md_preview, "_apply_zoom_font"):
                 self.md_preview._apply_zoom_font()
             vbar.setValue(min(saved_scroll, vbar.maximum()))
@@ -433,7 +453,11 @@ class LivePreviewMixin:
     def _apply_markdown_theme(self) -> None:
         t = THEMES[self._md_theme]
         if hasattr(self.md_preview, "apply_theme"):
-            self.md_preview.apply_theme(t, light=(self._md_theme == "light"))
+            self.md_preview.apply_theme(
+                t,
+                light=(self._md_theme == "light"),
+                ui_scale=getattr(self, "_ui_scale", 1.0),
+            )
         else:
             self.md_preview.setStyleSheet(
                 f"QTextBrowser {{ background-color: {t['bg']}; color: {t['fg']}; "

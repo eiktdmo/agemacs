@@ -1354,6 +1354,469 @@ def run_tests() -> None:
         shortcut = win.create_desktop_shortcut(target_dir=desk_dir, silent=True)
         assert shortcut is not None and shortcut.is_file()
 
+        # 48. Cross-OS / cross-environment Ctrl+Enter for every document type
+        from PyQt6.QtWidgets import QDialog
+        from mainwindow import _is_ctrl_enter_event
+        from qm_runner import build_script_command
+        from tex_tools import find_tex_executable
+
+        # Key event matching across Return, numpad Key_Enter, KeypadModifier, GroupSwitchModifier, macOS Meta
+        assert _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, ""))
+        assert _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier, ""))
+        assert _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.GroupSwitchModifier, ""))
+        assert _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.MetaModifier, ""), platform_name="darwin")
+        assert not _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier, ""))
+        assert not _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, ""))
+        assert not _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier, ""))
+
+        # Separate dialog must not be hijacked by MainWindow.eventFilter
+        dlg = QDialog()
+        assert win.eventFilter(dlg, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is False
+
+        # Ctrl+Enter works in Standard, Emacs, and Vim modes (both Key_Return and Key_Enter)
+        win.toggle_markdown_preview(False)
+        for mode_name in ("standard", "emacs", "vim"):
+            win.editor.set_mode(mode_name)
+            txt_p = Path(tmpd) / f"doc_{mode_name}.txt"
+            txt_p.write_text(f"# Heading {mode_name}\nBody\n", encoding="utf-8")
+            win.open_file(str(txt_p))
+            ev_open = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier, "")
+            assert win.eventFilter(win.editor, ev_open) is True
+            assert not win.md_preview.isHidden()
+            ev_close = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+            assert win.eventFilter(win.editor, ev_close) is True
+            assert win.md_preview.isHidden()
+        win.editor.set_mode("emacs")
+
+        # Ctrl+Enter on .yaml, .svg, and untitled buffer opens Live Preview and toggles closed
+        yaml_p = Path(tmpd) / "config.yaml"
+        yaml_p.write_text("# comment\nname: agemacs\n", encoding="utf-8")
+        win.open_file(str(yaml_p))
+        assert win.eventFilter(win.editor, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is True
+        assert not win.md_preview.isHidden()
+        assert "agemacs" in win.md_preview.toPlainText()
+        win.toggle_markdown_preview(False)
+
+        svg_p = Path(tmpd) / "icon.svg"
+        svg_p.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>', encoding="utf-8")
+        win.open_file(str(svg_p))
+        assert win.eventFilter(win.editor, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is True
+        assert not win.md_preview.isHidden()
+        assert "data:image/svg+xml;base64," in win.md_preview.toHtml()
+        win.toggle_markdown_preview(False)
+
+        win.new_tab()
+        win.editor.setPlainText("Untitled scratch notes")
+        assert win.eventFilter(win.editor, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is True
+        assert not win.md_preview.isHidden()
+        win.toggle_markdown_preview(False)
+
+        # Ctrl+Enter on .sh script streams stdout asynchronously to right pane
+        win.close_other_panes()
+        sh_p = Path(tmpd) / "hello_script.sh"
+        sh_p.write_text("#!/usr/bin/env bash\necho 'SH_CTRL_ENTER_OK'\n", encoding="utf-8")
+        win.open_file(str(sh_p))
+        assert win.eventFilter(win.editor, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is True
+        assert win._qm_process is not None
+        win._qm_process.waitForFinished(5000)
+        app.processEvents()
+        assert len(win._all_editor_panes()) == 2
+        right_sh_ed = win._all_editor_panes()[-1].current_editor()
+        assert "SH_CTRL_ENTER_OK" in right_sh_ed.toPlainText()
+        win.close_other_panes()
+
+        # Cross-OS build_script_command checks
+        bat_p = Path(tmpd) / "build.bat"
+        bat_p.write_text("@echo off\necho hi\n", encoding="utf-8")
+        exe_win, args_win, _, err_win = build_script_command(bat_p, platform_name="win32")
+        assert exe_win == "cmd.exe" and args_win == ["/c", str(bat_p)] and err_win is None
+        exe_lin, _, _, err_lin = build_script_command(bat_p, platform_name="linux")
+        assert exe_lin is None and err_lin is not None
+
+        ps_p = Path(tmpd) / "run.ps1"
+        ps_p.write_text("Write-Output 'hi'\n", encoding="utf-8")
+        exe_ps, args_ps, _, err_ps = build_script_command(ps_p, platform_name="win32")
+        assert exe_ps is not None and "-File" in args_ps and err_ps is None
+
+        exe_sh, args_sh, _, err_sh = build_script_command(sh_p, platform_name="darwin")
+        assert exe_sh is not None and args_sh == [str(sh_p)] and err_sh is None
+
+        shebang_p = Path(tmpd) / "custom_tool"
+        shebang_p.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        exe_sb, args_sb, _, err_sb = build_script_command(shebang_p, shebang_p.read_text(encoding="utf-8"), platform_name="linux")
+        assert exe_sb is not None and args_sb == [str(shebang_p)] and err_sb is None
+
+        # find_tex_executable discovers custom binary via user search path
+        tex_bin_dir = Path(tmpd) / "custom_tex_bin"
+        tex_bin_dir.mkdir(exist_ok=True)
+        fake_pdflatex = tex_bin_dir / ("pdflatex.exe" if os.name == "nt" else "pdflatex")
+        fake_pdflatex.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_pdflatex.chmod(0o755)
+        old_path = os.environ.get("PATH", "")
+        try:
+            os.environ["PATH"] = str(tex_bin_dir)
+            import qm_runner
+            qm_runner._USER_SEARCH_PATH_CACHE = None
+            found_tex = find_tex_executable("pdflatex")
+            assert found_tex is not None and Path(found_tex).resolve() == fake_pdflatex.resolve()
+        finally:
+            os.environ["PATH"] = old_path
+            qm_runner._USER_SEARCH_PATH_CACHE = None
+
+        # 49. Bulletproof QM runner (no Conda/Anaconda, LD_PRELOAD restore, ORCA spaces/stale cleanup, Gaussian env)
+        from qm_runner import (
+            _gaussian_env,
+            _is_conda_path,
+            build_qm_command,
+            cleanup_orca_stale_files,
+            detect_qm_executable,
+            get_qm_route,
+            save_qm_route,
+        )
+
+        # _is_conda_path catches all conda/anaconda/mamba variants
+        for c_path in (
+            "/home/user/anaconda3/bin/python",
+            "/opt/miniconda3/envs/qm/bin/xtb",
+            "/home/user/miniforge3/bin/psi4",
+            "/home/user/mambaforge/envs/chem/bin/orca",
+            "/home/user/.conda/envs/test/bin/python",
+            "C:\\Users\\u\\anaconda3\\python.exe",
+        ):
+            assert _is_conda_path(c_path) is True
+        assert _is_conda_path("/usr/bin/python3") is False
+        assert _is_conda_path("/home/user/Programs/agemacs/.venv/bin/python") is False
+
+        # build_clean_subprocess_env strips Conda/Anaconda paths, vars, and restores _AGYMOLDEN_ORIG_LD_PRELOAD
+        old_env_qm = os.environ.copy()
+        try:
+            os.environ["CONDA_PREFIX"] = "/home/user/anaconda3"
+            os.environ["CONDA_DEFAULT_ENV"] = "base"
+            os.environ["_AGYMOLDEN_ORIG_LD_PRELOAD"] = ""
+            os.environ["LD_PRELOAD"] = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6"
+            os.environ["PATH"] = f"/home/user/anaconda3/bin{os.pathsep}/home/user/miniconda3/condabin{os.pathsep}{old_env_qm.get('PATH', '')}"
+            os.environ["LD_LIBRARY_PATH"] = f"/home/user/anaconda3/lib{os.pathsep}/usr/local/lib"
+            os.environ["PYTHONPATH"] = f"/home/user/anaconda3/lib/python3.11{os.pathsep}/tmp/userlib"
+            qm_runner._USER_SEARCH_PATH_CACHE = None
+
+            cleaned_qm = build_clean_subprocess_env(sys.executable)
+            assert "CONDA_PREFIX" not in cleaned_qm and "CONDA_DEFAULT_ENV" not in cleaned_qm
+            assert "LD_PRELOAD" not in cleaned_qm
+            assert "_AGYMOLDEN_ORIG_LD_PRELOAD" not in cleaned_qm
+            assert "anaconda3" not in cleaned_qm.get("PATH", "").lower()
+            assert "miniconda3" not in cleaned_qm.get("PATH", "").lower()
+            assert "anaconda3" not in cleaned_qm.get("LD_LIBRARY_PATH", "").lower()
+            assert "anaconda3" not in cleaned_qm.get("PYTHONPATH", "").lower()
+
+            # detect_python_executable never picks a Conda python even if CONDA_PREFIX is set
+            py_no_conda = detect_python_executable(script_dir=Path(tmpd))
+            assert py_no_conda.found and not _is_conda_path(py_no_conda.resolved_path)
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env_qm)
+            qm_runner._USER_SEARCH_PATH_CACHE = None
+
+        # ORCA command in directory with spaces uses relative filename and absolute executable
+        space_dir = Path(tmpd) / "dir with spaces"
+        space_dir.mkdir(exist_ok=True)
+        fake_orca = space_dir / ("orca.exe" if os.name == "nt" else "orca")
+        fake_orca.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_orca.chmod(0o755)
+        orca_inp = space_dir / "water job.inp"
+        orca_inp.write_text("! HF def2-SVP\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n", encoding="utf-8")
+        exe_o, args_o, out_o, stdin_o, _env_o, fmode_o = build_qm_command("orca", orca_inp, custom_route=str(fake_orca))
+        assert os.path.isabs(exe_o) and Path(exe_o).resolve() == fake_orca.resolve()
+        assert args_o == ["water job.inp"]
+        assert out_o == space_dir / "water job.out"
+        assert stdin_o is False and fmode_o is False
+
+        # cleanup_orca_stale_files removes stale .gbw/.ges/.tmp unless MORead is present
+        gbw_p = space_dir / "water job.gbw"
+        ges_p = space_dir / "water job.ges"
+        tmp_p = space_dir / "water job.int.tmp"
+        gbw_p.write_text("stale", encoding="utf-8")
+        ges_p.write_text("stale", encoding="utf-8")
+        tmp_p.write_text("stale", encoding="utf-8")
+        cleanup_orca_stale_files(orca_inp)
+        assert not gbw_p.exists() and not ges_p.exists() and not tmp_p.exists()
+
+        orca_inp.write_text("! HF def2-SVP MORead\n%moinp \"water job.gbw\"\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n", encoding="utf-8")
+        gbw_p.write_text("keep", encoding="utf-8")
+        cleanup_orca_stale_files(orca_inp)
+        assert gbw_p.exists()
+
+        # _gaussian_env sets PGI_TERM and does not leak Conda LD_LIBRARY_PATH
+        fake_g16_dir = Path(tmpd) / "g16"
+        fake_g16_dir.mkdir(exist_ok=True)
+        fake_g16 = fake_g16_dir / ("g16.exe" if os.name == "nt" else "g16")
+        fake_g16.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_g16.chmod(0o755)
+        old_ld = os.environ.get("LD_LIBRARY_PATH")
+        try:
+            os.environ["LD_LIBRARY_PATH"] = "/home/user/anaconda3/lib"
+            g_env = _gaussian_env(str(fake_g16), str(space_dir))
+            assert g_env.get("PGI_TERM") == "trace,abort"
+            assert "anaconda3" not in g_env.get("LD_LIBRARY_PATH", "").lower()
+        finally:
+            if old_ld is None:
+                os.environ.pop("LD_LIBRARY_PATH", None)
+            else:
+                os.environ["LD_LIBRARY_PATH"] = old_ld
+
+        # Stale/Conda QSettings route falls back cleanly instead of blocking detection
+        prev_xtb_route = get_qm_route("xtb")
+        try:
+            save_qm_route("xtb", "/home/user/anaconda3/envs/chem/bin/xtb")
+            xtb_info = detect_qm_executable("xtb")
+            assert not _is_conda_path(xtb_info.resolved_path)
+        finally:
+            save_qm_route("xtb", prev_xtb_route)
+
+        # 50. Global UI scale & cross-theme/OS clickable choice styling
+        from PyQt6.QtGui import QFont
+        from command_palette import CommandPaletteDialog
+        orig_ui_scale = win._ui_scale
+        orig_ed_pt = win.editor.font().pointSize()
+        try:
+            win.set_ui_scale(1.5, remember=False)
+            assert win._ui_scale == 1.5
+            assert win.ui_scale_button.text() == "UI: 150%"
+            assert app.font().pointSize() >= 15
+            assert win.editor.font().pointSize() >= 18
+            assert "font-size: 20px;" in win.styleSheet()
+            assert "font-size: 16px;" in win.pdf_preview._toolbar_widget.styleSheet()
+            assert "font-size: 16px;" in win.qm_nav.styleSheet()
+
+            win.cycle_ui_scale()
+            assert win._ui_scale == 1.75
+            assert win.ui_scale_button.text() == "UI: 175%"
+
+            win.set_ui_scale(1.0, remember=False)
+            assert win._ui_scale == 1.0
+            assert win.ui_scale_button.text() == "UI: 100%"
+
+            # Verify save_preferences / load_preferences persists ui_scale
+            prefs_file_ui = Path(tmpd) / "settings_ui.json"
+            orig_pp = win._prefs_path
+            win._prefs_path = lambda: prefs_file_ui
+            try:
+                win.set_ui_scale(1.3, remember=False)
+                win.save_preferences()
+                win.set_ui_scale(1.0, remember=False)
+                win.load_preferences()
+                assert abs(win._ui_scale - 1.3) < 0.01
+                assert win.ui_scale_button.text() == "UI: 130%"
+            finally:
+                win._prefs_path = orig_pp
+
+            # Every theme must style all interactive choices explicitly
+            for th_name in ("light", "dark", "high_contrast", "dracula", "nord", "solarized_dark", "gruvbox_dark"):
+                win.set_theme(th_name)
+                qss = win.styleSheet()
+                for token in (
+                    "QMenu::item",
+                    "QMenu::indicator",
+                    "QCheckBox::indicator",
+                    "QRadioButton::indicator",
+                    "QComboBox QAbstractItemView",
+                    "QPushButton:hover",
+                    "QPushButton:pressed",
+                ):
+                    assert token in qss, f"Missing {token} in theme {th_name}"
+
+            dlg_cp = CommandPaletteDialog([("Test Cmd", "Ctrl+T", "Test", lambda: None)], win, ui_scale=1.5)
+            assert "font-size: 20px;" in dlg_cp.styleSheet()
+        finally:
+            win.set_ui_scale(orig_ui_scale, scale_editor=False, remember=False)
+            f_restore = QFont(win.editor.font())
+            f_restore.setPointSize(orig_ed_pt)
+            for p_ed in win.panes:
+                p_ed.set_editor_font(f_restore)
+
+        # 51. ORCA MPI single-core fallback/retry & bidirectional Agemacs <-> AgyMolden IPC
+        import json
+        from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+        from chem_tools import _find_agymolden_appimage
+        from qm_runner import (
+            is_mpi_failure_output,
+            orca_requested_nprocs,
+            rewrite_orca_input_single_core,
+        )
+
+        # ORCA core-count parsing & single-core rewrite
+        assert orca_requested_nprocs("! B3LYP def2-SVP\n%pal nprocs 4 end\n* xyz 0 1\nH 0 0 0\n*\n") == 4
+        assert orca_requested_nprocs("! B3LYP\n%pal\n  nprocs 8\nend\n* xyz 0 1\nH 0 0 0\n*\n") == 8
+        assert orca_requested_nprocs("! B3LYP PAL4 Opt\n* xyz 0 1\nH 0 0 0\n*\n") == 4
+        assert orca_requested_nprocs("! B3LYP Opt\n* xyz 0 1\nH 0 0 0\n*\n") == 1
+
+        rewritten = rewrite_orca_input_single_core("! B3LYP PAL4 Opt\n%pal nprocs 4 end\n* xyz 0 1\nH 0 0 0\n*\n")
+        assert "PAL4" not in rewritten and "nprocs 1" in rewritten and "B3LYP" in rewritten
+        assert orca_requested_nprocs(rewritten) == 1
+
+        # MPI failure detection
+        assert is_mpi_failure_output("ORCA finished by error termination in Startup\nmpirun: not found\n")
+        assert is_mpi_failure_output("There are not enough slots available in the system to satisfy the 4 slots")
+        assert is_mpi_failure_output("error while loading shared libraries: libmpi.so.40")
+        assert not is_mpi_failure_output("SCF CONVERGED AFTER 7 CYCLES\nFINAL SINGLE POINT ENERGY -76.123456\n")
+
+        # Bidirectional IPC: AgyMolden -> Agemacs
+        ipc_test_file = Path(tmpd) / "from_agymolden.inp"
+        ipc_test_file.write_text("! HF def2-SVP\nline2\n", encoding="utf-8")
+        sock_to_ag = QLocalSocket()
+        sock_to_ag.connectToServer("agemacs_companion_ipc")
+        assert sock_to_ag.waitForConnected(1000)
+        sock_to_ag.write(json.dumps({"action": "open", "files": [str(ipc_test_file)], "line": 2}).encode("utf-8"))
+        sock_to_ag.flush()
+        sock_to_ag.waitForBytesWritten(1000)
+        sock_to_ag.disconnectFromServer()
+        for _ in range(10):
+            app.processEvents()
+        assert win.current_file is not None and win.current_file.resolve() == ipc_test_file.resolve()
+
+        # Bidirectional IPC: Agemacs -> AgyMolden
+        mock_srv_name = "agymolden_companion_ipc_test"
+        QLocalServer.removeServer(mock_srv_name)
+        mock_srv = QLocalServer()
+        assert mock_srv.listen(mock_srv_name)
+        received_msgs: list[dict] = []
+
+        def _on_mock_conn() -> None:
+            while mock_srv.hasPendingConnections():
+                cs = mock_srv.nextPendingConnection()
+                if cs is not None:
+                    cs.waitForReadyRead(500)
+                    raw_msg = bytes(cs.readAll()).decode("utf-8", errors="ignore").strip()
+                    cs.disconnectFromServer()
+                    if raw_msg:
+                        received_msgs.append(json.loads(raw_msg))
+
+        mock_srv.newConnection.connect(_on_mock_conn)
+        try:
+            assert win._launch_or_send_agymolden(ipc_test_file, prompt_if_missing=False, _server_name=mock_srv_name) is True
+            for _ in range(10):
+                app.processEvents()
+            assert len(received_msgs) == 1
+            assert received_msgs[0]["action"] == "open"
+            assert Path(received_msgs[0]["file"]).resolve() == ipc_test_file.resolve()
+        finally:
+            mock_srv.close()
+            QLocalServer.removeServer(mock_srv_name)
+
+        # AppImage discovery for AgyMolden
+        appimg_dir = Path(tmpd) / "appimg_dir"
+        appimg_dir.mkdir(exist_ok=True)
+        fake_appimg = appimg_dir / "AgyMolden-x86_64.AppImage"
+        fake_appimg.write_text("", encoding="utf-8")
+        if os.name != "nt":
+            assert Path(_find_agymolden_appimage([appimg_dir])).resolve() == fake_appimg.resolve()
+
+        # 52. Dynamic UI scaling of chrome, clickability cursors, 1-click Run/Stop button, & theme_manager
+        import theme_manager
+        assert hasattr(theme_manager, "ThemeManagerMixin")
+        assert '"theme_manager"' in (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+
+        orig_s52 = win._ui_scale
+        try:
+            win.set_ui_scale(1.5, scale_editor=False, remember=False)
+            pane_s52 = win._active_pane()
+            assert pane_s52.header.height() >= 36
+            assert pane_s52.btn_split_h.width() >= 32
+            assert win.emacs_modeline.height() >= 32
+            assert win.emacs_hint_bar.height() >= 36
+            assert win.pdf_preview._toolbar_height >= 50
+            assert win.md_preview._toolbar_height >= 50
+            assert win.qm_nav.maximumWidth() >= 480
+            assert win.file_tree.maximumWidth() >= 340
+
+            assert pane_s52.btn_split_h.cursor().shape() == Qt.CursorShape.PointingHandCursor
+            assert win.run_button.cursor().shape() == Qt.CursorShape.PointingHandCursor
+            assert win.agymolden_button.cursor().shape() == Qt.CursorShape.PointingHandCursor
+            assert win.qm_nav.btn_load_calc.cursor().shape() == Qt.CursorShape.PointingHandCursor
+        finally:
+            win.set_ui_scale(orig_s52, scale_editor=False, remember=False)
+
+        # 1-click Run button triggers preview and script execution, returning to ▶ Run after finish
+        win.toggle_markdown_preview(False)
+        btn_txt = Path(tmpd) / "btn_preview.txt"
+        btn_txt.write_text("Hello 1-click run\n", encoding="utf-8")
+        win.open_file(str(btn_txt))
+        win.run_button.click()
+        assert not win.md_preview.isHidden()
+        win.toggle_markdown_preview(False)
+
+        win.close_other_panes()
+        btn_py = Path(tmpd) / "btn_run.py"
+        btn_py.write_text("print('RUN_BTN_OK')\n", encoding="utf-8")
+        win.open_file(str(btn_py))
+        win.run_button.click()
+        assert win._qm_process is not None
+        win._qm_process.waitForFinished(5000)
+        app.processEvents()
+        assert win.run_button.text() == "▶ Run"
+        assert "RUN_BTN_OK" in win._all_editor_panes()[-1].current_editor().toPlainText()
+        win.close_other_panes()
+
+        # Disabled QMNavigatorPane buttons carry explanatory tooltips
+        win.qm_nav._update_step_buttons(-1)
+        assert "Select an optimization step" in win.qm_nav.btn_step_geom.toolTip()
+        win.qm_nav._update_mo_buttons(-1)
+        assert "Select a molecular orbital" in win.qm_nav.btn_mo_energy.toolTip()
+
+        # 53. Screen-safe dialogs, scaled split panes, QM Run/Stop sync, & collab_dialogs
+        import collab_dialogs
+        from PyQt6.QtWidgets import QDialog, QPushButton as _QPB, QVBoxLayout as _QVBL
+        from keybindings import KeybindingsDialog
+        from qm_runner import QMEnginesDialog
+        from theme_manager import fit_dialog_to_screen
+
+        assert hasattr(collab_dialogs, "CollabDialogsMixin")
+        assert '"collab_dialogs"' in (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+
+        test_dlg = QDialog(win)
+        dl_lay = _QVBL(test_dlg)
+        dl_btn = _QPB("OK", test_dlg)
+        dl_lay.addWidget(dl_btn)
+        tw, th = fit_dialog_to_screen(test_dlg, 460, 170, ui_scale=1.5)
+        assert tw >= 460 and th >= 170
+        assert dl_btn.cursor().shape() == Qt.CursorShape.PointingHandCursor
+
+        # Newly split pane inherits active ui_scale immediately
+        orig_s53 = win._ui_scale
+        try:
+            win.set_ui_scale(1.5, scale_editor=False, remember=False)
+            win.split_pane(Qt.Orientation.Horizontal)
+            new_split_pane = win._all_editor_panes()[-1]
+            assert new_split_pane.header.height() >= 36
+            assert new_split_pane.btn_split_h.width() >= 32
+            win.close_other_panes()
+        finally:
+            win.set_ui_scale(orig_s53, scale_editor=False, remember=False)
+
+        qm_dlg = QMEnginesDialog(win)
+        assert qm_dlg.findChildren(_QPB)[0].cursor().shape() == Qt.CursorShape.PointingHandCursor
+        kb_dlg = KeybindingsDialog(win)
+        assert kb_dlg.findChildren(_QPB)[0].cursor().shape() == Qt.CursorShape.PointingHandCursor
+
+        # run_qm_input uses _start_streaming_process and resets Run button after finish
+        fake_orca_53 = Path(tmpd) / ("orca.exe" if os.name == "nt" else "orca")
+        fake_orca_53.write_text("#!/bin/sh\necho 'ORCA TERMINATED NORMALLY'\n", encoding="utf-8")
+        fake_orca_53.chmod(0o755)
+        qm_inp_53 = Path(tmpd) / "qm_btn_test.inp"
+        qm_inp_53.write_text("! HF def2-SVP\n* xyz 0 1\nH 0 0 0\n*\n", encoding="utf-8")
+        win.open_file(str(qm_inp_53))
+        from qm_runner import get_qm_route as _gqr, save_qm_route as _sqr
+        prev_orca_53 = _gqr("orca")
+        try:
+            _sqr("orca", str(fake_orca_53))
+            assert win.run_qm_input(forced_code="orca") is True
+            assert win._qm_process is not None
+            win._qm_process.waitForFinished(5000)
+            app.processEvents()
+            assert win.run_button.text() == "▶ Run"
+        finally:
+            _sqr("orca", prev_orca_53)
+            win.close_other_panes()
+
     print("ALL SAFEGUARD TESTS PASSED")
 
 

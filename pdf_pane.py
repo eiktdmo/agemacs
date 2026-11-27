@@ -181,14 +181,17 @@ class PdfViewerPane(QScrollArea):
         toolbar.setSpacing(6)
         btn_out = QPushButton("-")
         btn_out.setMinimumWidth(30)
+        btn_out.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_out.setToolTip("Zoom Out (-)")
         btn_out.clicked.connect(lambda: self.zoom(0.85))
         btn_fit = QPushButton("Fit")
         btn_fit.setMinimumWidth(46)
+        btn_fit.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_fit.setToolTip("Reset Zoom to 100% (0)")
         btn_fit.clicked.connect(lambda: self.zoom(0.0))
         btn_in = QPushButton("+")
         btn_in.setMinimumWidth(30)
+        btn_in.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_in.setToolTip("Zoom In (+)")
         btn_in.clicked.connect(lambda: self.zoom(1.18))
         self.zoom_label = QLabel("100%")
@@ -208,8 +211,12 @@ class PdfViewerPane(QScrollArea):
         self._resize_timer.timeout.connect(self.render_pages)
         self.verticalScrollBar().valueChanged.connect(self._render_visible_pages)
 
-    def apply_theme(self, theme: dict | None = None, light: bool = False) -> None:
+    def apply_theme(self, theme: dict | None = None, light: bool = False, ui_scale: float = 1.0) -> None:
         """Style the PDF toolbar to match the active editor theme."""
+        scale = max(0.8, min(2.0, float(ui_scale)))
+        small_px = max(10, int(round(11 * scale)))
+        pad_v = max(2, int(round(2 * scale)))
+        pad_h = max(6, int(round(8 * scale)))
         if light:
             bg, fg, btn_bg, btn_hover, border, muted = (
                 "#f6f8fa", "#1f2328", "#ffffff", "#ddf4ff", "#afb8c1", "#24292f",
@@ -225,13 +232,17 @@ class PdfViewerPane(QScrollArea):
             bg, fg, btn_bg, btn_hover, border, muted = (
                 "#1e222a", "#e6edf3", "#2d333b", "#373e47", "#444c56", "#adbac7",
             )
+        self._toolbar_height = max(34, int(round(36 * scale)))
+        self._toolbar_widget.setFixedHeight(self._toolbar_height)
+        self.setViewportMargins(0, self._toolbar_height, 0, 0)
+        self._toolbar_widget.setGeometry(0, 0, self.width(), self._toolbar_height)
         self._toolbar_widget.setStyleSheet(
             f"QWidget {{ background: {bg}; border-bottom: 1px solid {border}; }}"
             f"QPushButton {{ background: {btn_bg}; color: {fg}; border: 1px solid {border};"
-            " border-radius: 3px; padding: 2px 8px; font-size: 11px; }"
+            f" border-radius: 3px; padding: {pad_v}px {pad_h}px; font-size: {small_px}px; }}"
             f"QPushButton:hover {{ background: {btn_hover}; color: {fg}; }}"
             f"QPushButton:pressed {{ background: {btn_hover}; color: {fg}; }}"
-            f"QLabel {{ color: {muted}; font-size: 11px; border: none; }}"
+            f"QLabel {{ color: {muted}; font-size: {small_px}px; border: none; }}"
         )
 
     def resizeEvent(self, event) -> None:

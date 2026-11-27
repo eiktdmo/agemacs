@@ -1403,12 +1403,30 @@ class QMNavigatorPane(QWidget):
         if 0 <= row < len(self._steps):
             st = self._steps[row]
             self.btn_step_geom.setEnabled(st.get("geom_line") is not None)
+            self.btn_step_geom.setToolTip(
+                "Jump to selected step's Cartesian coordinates"
+                if st.get("geom_line") is not None
+                else "No Cartesian geometry recorded for this step"
+            )
             self.btn_step_conv.setEnabled(st.get("conv_line") is not None)
+            self.btn_step_conv.setToolTip(
+                "Jump to selected step's convergence table"
+                if st.get("conv_line") is not None
+                else "No convergence table recorded for this step"
+            )
             self.btn_step_3d.setEnabled(st.get("geom_line") is not None)
+            self.btn_step_3d.setToolTip(
+                "Open selected step's geometry in AgyMolden"
+                if st.get("geom_line") is not None
+                else "No Cartesian geometry recorded for this step"
+            )
         else:
             self.btn_step_geom.setEnabled(False)
+            self.btn_step_geom.setToolTip("Select an optimization step first")
             self.btn_step_conv.setEnabled(False)
+            self.btn_step_conv.setToolTip("Select an optimization step first")
             self.btn_step_3d.setEnabled(False)
+            self.btn_step_3d.setToolTip("Select an optimization step first")
 
     def _populate_mo_table(self) -> None:
         orbs = self._orbitals
@@ -1459,6 +1477,7 @@ class QMNavigatorPane(QWidget):
             orb = self._orbitals[row]
             lcao_ln = orb.get("lcao_line") or lcao_hdr
             self.btn_mo_energy.setEnabled(True)
+            self.btn_mo_energy.setToolTip(f"Jump to MO {orb['index']} energy line")
             self.btn_mo_lcao.setEnabled(lcao_ln is not None)
             self.btn_mo_lcao.setToolTip(
                 f"Jump to MO {orb['index']} LCAO coefficients (Line {lcao_ln})"
@@ -1467,6 +1486,7 @@ class QMNavigatorPane(QWidget):
             )
         else:
             self.btn_mo_energy.setEnabled(False)
+            self.btn_mo_energy.setToolTip("Select a molecular orbital first")
             self.btn_mo_lcao.setEnabled(lcao_hdr is not None)
             self.btn_mo_lcao.setToolTip(
                 f"Jump to LCAO coefficients (Line {lcao_hdr})"
@@ -1618,12 +1638,21 @@ class QMNavigatorPane(QWidget):
                 "err": "background:#3f1518; color:#fca5a5; border:1px solid #ef4444;",
             }
         base = styles.get(kind, "background:transparent;")
+        small_px = max(10, int(round(11 * getattr(self, "_ui_scale", 1.0))))
         self.verdict_label.setStyleSheet(
-            f"QLabel {{ {base} border-radius: 4px; padding: 3px 6px; font-size: 11px; font-weight: bold; }}"
+            f"QLabel {{ {base} border-radius: 4px; padding: 3px 6px; font-size: {small_px}px; font-weight: bold; }}"
         )
 
-    def apply_theme(self, theme: dict | None = None, light: bool = False) -> None:
+    def apply_theme(self, theme: dict | None = None, light: bool = False, ui_scale: float = 1.0) -> None:
         self._is_light = light
+        self._ui_scale = max(0.8, min(2.0, float(ui_scale)))
+        self.setMaximumWidth(max(340, int(round(340 * self._ui_scale))))
+        for btn in self.findChildren(QPushButton):
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        small_px = max(10, int(round(11 * self._ui_scale)))
+        hdr_px = max(9, int(round(10 * self._ui_scale)))
+        pad_v = max(3, int(round(3 * self._ui_scale)))
+        pad_h = max(5, int(round(6 * self._ui_scale)))
         if light:
             bg, fg, g_bg, g_fg, l_hl, sel, acc = (
                 "#ffffff", "#1f2328", "#f6f8fa", "#57606a", "#ffffff", "#afb8c1", "#0969da",
@@ -1645,15 +1674,15 @@ class QMNavigatorPane(QWidget):
             dis_bg, dis_fg, dis_border = g_bg, g_fg, l_hl
         self.setStyleSheet(
             f"QWidget {{ background-color: {g_bg}; color: {fg}; }}"
-            f"QLabel {{ color: {fg}; background: transparent; font-size: 11px; }}"
-            f"QLineEdit {{ background-color: {bg}; color: {fg}; border: 1px solid {sel}; border-radius: 3px; padding: 3px 5px; font-size: 11px; }}"
-            f"QListWidget, QTableWidget {{ background-color: {bg}; color: {fg}; border: 1px solid {l_hl}; font-size: 11px; gridline-color: {dis_border}; }}"
+            f"QLabel {{ color: {fg}; background: transparent; font-size: {small_px}px; }}"
+            f"QLineEdit {{ background-color: {bg}; color: {fg}; border: 1px solid {sel}; border-radius: 3px; padding: {pad_v}px {pad_h}px; font-size: {small_px}px; }}"
+            f"QListWidget, QTableWidget {{ background-color: {bg}; color: {fg}; border: 1px solid {l_hl}; font-size: {small_px}px; gridline-color: {dis_border}; }}"
             f"QListWidget::item:selected, QTableWidget::item:selected {{ background-color: {item_sel_bg}; color: {item_sel_fg}; }}"
-            f"QHeaderView::section {{ background-color: {g_bg}; color: {fg}; border: 1px solid {dis_border}; padding: 2px 4px; font-size: 10px; }}"
+            f"QHeaderView::section {{ background-color: {g_bg}; color: {fg}; border: 1px solid {dis_border}; padding: 2px 4px; font-size: {hdr_px}px; }}"
             f"QTabWidget::pane {{ border: 1px solid {dis_border}; }}"
-            f"QTabBar::tab {{ background-color: {g_bg}; color: {g_fg}; padding: 3px 8px; border: 1px solid {dis_border}; font-size: 11px; }}"
+            f"QTabBar::tab {{ background-color: {g_bg}; color: {g_fg}; padding: {pad_v}px {pad_h + 2}px; border: 1px solid {dis_border}; font-size: {small_px}px; }}"
             f"QTabBar::tab:selected {{ background-color: {bg}; color: {fg}; font-weight: bold; }}"
-            f"QPushButton {{ background-color: {l_hl}; color: {fg}; border: 1px solid {sel}; border-radius: 3px; padding: 3px 6px; font-size: 11px; }}"
+            f"QPushButton {{ background-color: {l_hl}; color: {fg}; border: 1px solid {sel}; border-radius: 3px; padding: {pad_v}px {pad_h}px; font-size: {small_px}px; }}"
             f"QPushButton:hover {{ background-color: {sel}; color: {fg}; border-color: {acc}; }}"
             f"QPushButton:disabled {{ color: {dis_fg}; background-color: {dis_bg}; border-color: {dis_border}; }}"
         )

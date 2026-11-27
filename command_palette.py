@@ -85,11 +85,11 @@ class CommandPaletteDialog(QDialog):
         title: str = "Command Palette",
         placeholder: str = "Type a command (e.g., compile, pdf, fold, chem)...",
         theme: dict | None = None,
+        ui_scale: float = 1.0,
     ):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
-        self.resize(520, 360)
         self._commands = commands
 
         if theme is None and parent is not None and hasattr(parent, "_theme"):
@@ -122,15 +122,20 @@ class CommandPaletteDialog(QDialog):
                 "#161b22", "#0d1117", "#e6edf3", "#30363d", "#1f6feb", "#ffffff",
             )
 
+        scale = max(0.8, min(2.0, float(ui_scale)))
+        inp_px = max(12, int(round(13 * scale)))
+        list_px = max(11, int(round(12 * scale)))
         self.setStyleSheet(
             f"QDialog {{ background: {dlg_bg}; border: 1px solid {border}; border-radius: 6px; }}"
             f"QLineEdit {{ background: {inp_bg}; color: {fg}; border: 1px solid {border};"
-            " padding: 6px 8px; border-radius: 4px; font-size: 13px; }"
+            f" padding: 6px 8px; border-radius: 4px; font-size: {inp_px}px; }}"
             f"QListWidget {{ background: {inp_bg}; color: {fg}; border: 1px solid {border};"
-            " border-radius: 4px; font-size: 12px; }"
+            f" border-radius: 4px; font-size: {list_px}px; }}"
             "QListWidget::item { padding: 5px 8px; }"
             f"QListWidget::item:selected {{ background: {sel_bg}; color: {sel_fg}; }}"
         )
+        from theme_manager import fit_dialog_to_screen
+        fit_dialog_to_screen(self, 520, 360, ui_scale=scale)
 
         self._refresh("")
         self.search.setFocus()

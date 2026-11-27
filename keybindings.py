@@ -154,6 +154,8 @@ class KeybindingsDialog(QDialog):
         lay.addLayout(btns)
 
         self._populate()
+        from theme_manager import fit_dialog_to_screen
+        fit_dialog_to_screen(self, 760, 480)
 
     def _populate(self) -> None:
         reg = self.mw._keybinding_registry

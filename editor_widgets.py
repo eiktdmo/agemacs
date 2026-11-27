@@ -30,10 +30,11 @@ _CHROME_THEMES = {
     "light": {"hdr_active": "#ffffff", "hdr": "#f6f8fa", "accent": "#0969da", "border": "#d0d7de",
               "title_active": "#1f2328", "title": "#57606a", "tab_sel": "#ddf4ff", "muted": "#24292f"},
 }
-CHROME = dict(_CHROME_THEMES["dark"])
+CHROME = {**_CHROME_THEMES["dark"], "ui_scale": 1.0}
 
 
-def set_chrome_theme(light: bool, theme: dict | None = None) -> None:
+def set_chrome_theme(light: bool, theme: dict | None = None, ui_scale: float | None = None) -> None:
+    prev_scale = float(CHROME.get("ui_scale", 1.0))
     CHROME.clear()
     if light:
         CHROME.update(_CHROME_THEMES["light"])
@@ -50,12 +51,20 @@ def set_chrome_theme(light: bool, theme: dict | None = None) -> None:
         })
     else:
         CHROME.update(_CHROME_THEMES["dark"])
+    CHROME["ui_scale"] = max(0.8, min(2.0, float(ui_scale if ui_scale is not None else prev_scale)))
+
+
+def _chrome_small_px() -> int:
+    return max(10, int(round(11 * float(CHROME.get("ui_scale", 1.0)))))
 
 
 def _tab_qss() -> str:
     c = CHROME
+    px = _chrome_small_px()
+    pad_v = max(2, int(round(2 * float(CHROME.get("ui_scale", 1.0)))))
+    pad_h = max(6, int(round(8 * float(CHROME.get("ui_scale", 1.0)))))
     return (
-        "QTabBar::tab { padding: 2px 8px; margin: 1px 2px; border-radius: 3px; font-size: 11px; }"
+        f"QTabBar::tab {{ padding: {pad_v}px {pad_h}px; margin: 1px 2px; border-radius: 3px; font-size: {px}px; }}"
         f"QTabBar::tab:selected {{ background: {c['tab_sel']}; color: {c['title_active']}; font-weight: bold; }}"
         f"QTabBar::tab:!selected {{ background: transparent; color: {c['muted']}; }}"
     )
@@ -63,9 +72,12 @@ def _tab_qss() -> str:
 
 def _btn_qss() -> str:
     c = CHROME
+    px = _chrome_small_px()
+    pad_v = max(1, int(round(1 * float(CHROME.get("ui_scale", 1.0)))))
+    pad_h = max(4, int(round(5 * float(CHROME.get("ui_scale", 1.0)))))
     return (
         f"QPushButton {{ background: transparent; color: {c['muted']}; border: none; "
-        "padding: 1px 5px; font-size: 11px; border-radius: 3px; }"
+        f"padding: {pad_v}px {pad_h}px; font-size: {px}px; border-radius: 3px; }}"
         f"QPushButton:hover {{ background: {c['tab_sel']}; color: {c['title_active']}; }}"
     )
 
@@ -204,12 +216,15 @@ class FindBar(QWidget):
         QShortcut(QKeySequence("Escape"), self, self._close_and_focus_editor)
 
         btn_next = QPushButton("Next")
+        btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_next.clicked.connect(self.find_next)
 
         btn_prev = QPushButton("Prev")
+        btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_prev.clicked.connect(self.find_prev)
 
         btn_close = QPushButton("✕")
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_close.setMinimumWidth(30)
         btn_close.setStyleSheet("padding: 2px 6px;")
         btn_close.clicked.connect(self.hide)
@@ -226,8 +241,10 @@ class FindBar(QWidget):
         self.replace_input = QLineEdit()
         self.replace_input.setPlaceholderText("Replace with...")
         btn_rep = QPushButton("Replace")
+        btn_rep.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_rep.clicked.connect(self.replace_one)
         btn_rep_all = QPushButton("Replace All")
+        btn_rep_all.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_rep_all.clicked.connect(self.replace_all)
         row2.addWidget(QLabel("Replace:"))
         row2.addWidget(self.replace_input)
@@ -309,6 +326,8 @@ class EditorPane(QWidget):
         lay.setSpacing(0)
 
         self.header = QWidget()
+        self.header.setMinimumWidth(0)
+        self.header.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.header.setFixedHeight(26)
         hlay = QHBoxLayout(self.header)
         hlay.setContentsMargins(8, 0, 4, 0)
@@ -335,19 +354,22 @@ class EditorPane(QWidget):
         btn_style = _btn_qss()
         self.btn_split_h = QPushButton("⬌")
         self.btn_split_h.setToolTip("Split Side-by-Side (C-x 3)")
-        self.btn_split_h.setFixedSize(20, 20)
+        self.btn_split_h.setFixedSize(24, 24)
+        self.btn_split_h.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_split_h.setStyleSheet(btn_style)
         self.btn_split_h.clicked.connect(self.split_h_clicked.emit)
 
         self.btn_split_v = QPushButton("⬍")
         self.btn_split_v.setToolTip("Split Top/Bottom (C-x 2)")
-        self.btn_split_v.setFixedSize(20, 20)
+        self.btn_split_v.setFixedSize(24, 24)
+        self.btn_split_v.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_split_v.setStyleSheet(btn_style)
         self.btn_split_v.clicked.connect(self.split_v_clicked.emit)
 
         self.btn_close_pane = QPushButton("×")
         self.btn_close_pane.setToolTip("Close Pane (C-x 0)")
-        self.btn_close_pane.setFixedSize(20, 20)
+        self.btn_close_pane.setFixedSize(24, 24)
+        self.btn_close_pane.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_close_pane.setStyleSheet(btn_style)
         self.btn_close_pane.clicked.connect(self.close_pane_clicked.emit)
 
@@ -362,6 +384,7 @@ class EditorPane(QWidget):
 
         self.tab_bar.currentChanged.connect(self._on_tab_switched)
         self.tab_bar.tabMoved.connect(self._on_tab_moved)
+        self.apply_chrome()
 
     def _on_tab_switched(self, idx: int) -> None:
         if 0 <= idx < self.stack.count():
@@ -417,15 +440,20 @@ class EditorPane(QWidget):
                 self.tab_bar.setTabToolTip(i, str(fp))
         self.tab_bar.setVisible(self.tab_bar.count() > 1)
         c = CHROME
+        px = _chrome_small_px()
         if is_active:
             self.header.setStyleSheet(f"background: {c['hdr_active']}; border-bottom: 1px solid {c['accent']};")
-            self.title_label.setStyleSheet(f"color: {c['title_active']}; font-weight: bold; font-size: 11px;")
+            self.title_label.setStyleSheet(f"color: {c['title_active']}; font-weight: bold; font-size: {px}px;")
         else:
             self.header.setStyleSheet(f"background: {c['hdr']}; border-bottom: 1px solid {c['border']};")
-            self.title_label.setStyleSheet(f"color: {c['title']}; font-weight: normal; font-size: 11px;")
+            self.title_label.setStyleSheet(f"color: {c['title']}; font-weight: normal; font-size: {px}px;")
 
     def apply_chrome(self) -> None:
-        """Re-apply tab/button colours after set_chrome_theme()."""
+        """Re-apply tab/button colours and scaled header sizes after set_chrome_theme()."""
+        scale = max(0.8, min(2.0, float(CHROME.get("ui_scale", 1.0))))
+        self.header.setFixedHeight(max(26, int(round(28 * scale))))
+        btn_sz = max(24, int(round(24 * scale)))
         self.tab_bar.setStyleSheet(_tab_qss())
         for b in (self.btn_split_h, self.btn_split_v, self.btn_close_pane):
+            b.setFixedSize(btn_sz, btn_sz)
             b.setStyleSheet(_btn_qss())

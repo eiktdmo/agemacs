@@ -1,0 +1,598 @@
+"""Collaboration dialogs, relay setup, and session-join mixin for MainWindow."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from PyQt6.QtCore import QTimer, QUrl
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTextBrowser,
+    QVBoxLayout,
+)
+
+from collab_client import CollabClient
+from theme_manager import fit_dialog_to_screen
+
+
+class CollabDialogsMixin:
+    """Provides collaboration info, cloud relay setup, share/join, and LAN server dialogs."""
+
+    def show_collab_info_dialog(self) -> None:
+        connected = self.collab.is_connected()
+        if not connected:
+            self.collab_quick_connect()
+            return
+        host_port = getattr(self, "_last_collab_host", "127.0.0.1:8765")
+        if self.collab.is_ws_target(host_port):
+            share_text = host_port
+            info_lines = [
+                "Status: Connected (Cloud WebSocket)",
+                f"Invite URL: {host_port}",
+                f"Room: {self.collab.room}",
+                f"Your name: {self.collab.username}",
+            ]
+        else:
+            lan_ip = self._detect_lan_ip()
+            port = getattr(self, "_collab_port", 8765)
+            share_host = f"{lan_ip}:{port}" if lan_ip and host_port.startswith(("127.0.0.1", "localhost")) else host_port
+            info_lines = [
+                "Status: Connected",
+                f"Server (host:port): {host_port}",
+                f"Room: {self.collab.room}",
+                f"Your name: {self.collab.username}",
+            ]
+            if lan_ip:
+                info_lines.append(f"Your LAN IP: {lan_ip}:{port}")
+            share_text = f"{share_host}/{self.collab.room}"
+        box = QMessageBox(self)
+        box.setWindowTitle("Collab Connection Info")
+        box.setText("\n".join(info_lines))
+        copy_btn = box.addButton("Copy Share Info", QMessageBox.ButtonRole.ActionRole)
+        disc_btn = box.addButton("Disconnect", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() is copy_btn:
+            QApplication.clipboard().setText(share_text)
+            self.statusBar().showMessage("Copied collab share info to clipboard", 3000)
+        elif box.clickedButton() is disc_btn:
+            self.collab.disconnect_room()
+
+    def _relay_dir(self) -> Path | None:
+        """Folder holding the Cloudflare Worker (worker.js + wrangler.toml), if shipped."""
+        roots = [Path(__file__).resolve().parent]
+        if getattr(sys, "_MEIPASS", None):
+            roots.insert(0, Path(sys._MEIPASS))
+        for root in roots:
+            cand = root / "relay"
+            if (cand / "wrangler.toml").is_file() and (cand / "worker.js").is_file():
+                return cand
+        return None
+
+    def _relay_setup_command(self, relay_dir: Path | None) -> str:
+        """Shell command that deploys the relay with wrangler on this OS."""
+        where = str(relay_dir) if relay_dir else "<agemacs folder>/relay"
+        if sys.platform == "win32":
+            return (
+                f'where npx >nul 2>nul && cd /d "{where}" && npx --yes wrangler login && npx --yes wrangler deploy '
+                "|| echo Setup did not finish. Node.js is required: winget install OpenJS.NodeJS.LTS, then reopen agemacs."
+            )
+        return (
+            "command -v npx >/dev/null || { echo 'Node.js is required: install it first (see the setup dialog).'; false; } && "
+            f'cd "{where}" && npx --yes wrangler login && npx --yes wrangler deploy'
+        )
+
+    def _probe_relay_url(self, raw_url: str) -> tuple[bool, str]:
+        """Ping a Cloudflare Worker relay URL and return (reachable, status_detail)."""
+        cleaned = CollabClient.normalize_target(raw_url.strip().rstrip("/"))
+        if not cleaned:
+            return False, "Enter a relay URL first."
+        if cleaned.lower().startswith("wss://"):
+            http_url = "https://" + cleaned[6:]
+        elif cleaned.lower().startswith("ws://"):
+            http_url = "http://" + cleaned[5:]
+        elif cleaned.lower().startswith(("http://", "https://")):
+            http_url = cleaned
+        else:
+            http_url = "https://" + cleaned
+        import urllib.request
+        try:
+            with urllib.request.urlopen(http_url, timeout=4) as resp:
+                body = resp.read(160).decode("utf-8", errors="replace").strip()
+                return (resp.status == 200), (body or f"HTTP {resp.status}")
+        except Exception as exc:
+            return False, str(exc)
+
+    def collab_set_relay_url(self) -> None:
+        """Explain the one-time Cloudflare relay setup for this OS and store/test the relay URL."""
+        relay_dir = self._relay_dir()
+        here = str(relay_dir) if relay_dir else "<agemacs folder>/relay"
+        cur_key = "win32" if sys.platform == "win32" else ("darwin" if sys.platform == "darwin" else "linux")
+        if cur_key == "win32":
+            here_win = here.replace("/", "\\")
+            os_label = "Windows"
+            os_html = (
+                "<ol>"
+                "<li>Install Node.js (LTS): <code>winget install OpenJS.NodeJS.LTS</code> in PowerShell "
+                "(or nodejs.org), then restart agemacs.</li>"
+                f"<li>Run in PowerShell:<br><code>cd \"{here_win}\"</code><br>"
+                "<code>npx wrangler login</code><br><code>npx wrangler deploy</code></li>"
+                "</ol>"
+            )
+        elif cur_key == "darwin":
+            os_label = "macOS"
+            os_html = (
+                "<ol>"
+                "<li>Install Node.js (LTS): <code>brew install node</code> (or nodejs.org).</li>"
+                f"<li>Run in Terminal:<br><code>cd \"{here}\"</code><br>"
+                "<code>npx wrangler login</code><br><code>npx wrangler deploy</code></li>"
+                "</ol>"
+            )
+        else:
+            os_label = "Linux"
+            os_html = (
+                "<ol>"
+                "<li>Install Node.js (Fedora: <code>sudo dnf install nodejs</code>, "
+                "Debian/Ubuntu: <code>sudo apt install nodejs npm</code>, or LTS from nodejs.org).</li>"
+                f"<li>Run in Terminal (<code>F12</code>):<br><code>cd \"{here}\"</code><br>"
+                "<code>npx wrangler login</code><br><code>npx wrangler deploy</code></li>"
+                "</ol>"
+            )
+
+        missing = (
+            ""
+            if relay_dir
+            else "<p><b>Note:</b> the <code>relay</code> folder was not found next to this agemacs installation. "
+            "Run the commands inside the <code>relay/</code> folder from the agemacs repository.</p>"
+        )
+        html = (
+            "<p>Share over the internet 24/7 using <b>your own</b> free Cloudflare Worker relay "
+            "(one-time setup, $0/month; collaborators only need the invite link).</p>"
+            + missing
+            + f"<h4>Setup on {os_label}</h4>"
+            + os_html
+            + "<p>Paste the printed <code>workers.dev</code> URL below, click <b>Test Relay</b>, and Save. "
+            "Leave empty to share on same Wi-Fi / LAN only.</p>"
+        )
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Cloud Sharing Setup")
+        lay = QVBoxLayout(dlg)
+        info = QTextBrowser(dlg)
+        info.setOpenExternalLinks(True)
+        info.setHtml(html)
+        lay.addWidget(info, 1)
+
+        btn_row = QHBoxLayout()
+        run_btn = QPushButton("Run Setup in Terminal", dlg)
+        run_btn.setToolTip("Runs wrangler login + deploy for this OS")
+        run_btn.setEnabled(relay_dir is not None)
+        copy_btn = QPushButton("Copy Commands", dlg)
+        cf_btn = QPushButton("Cloudflare Sign-up", dlg)
+        node_btn = QPushButton("Node.js Download", dlg)
+        for b in (run_btn, copy_btn, cf_btn, node_btn):
+            btn_row.addWidget(b)
+        lay.addLayout(btn_row)
+
+        lay.addWidget(QLabel("Relay URL (wss://... or https://...workers.dev):", dlg))
+        url_row = QHBoxLayout()
+        url_edit = QLineEdit(getattr(self, "_collab_relay_url", ""), dlg)
+        url_edit.setPlaceholderText("wss://agemacs-collab.your-subdomain.workers.dev")
+        test_btn = QPushButton("Test Relay", dlg)
+        url_row.addWidget(url_edit, 1)
+        url_row.addWidget(test_btn)
+        lay.addLayout(url_row)
+
+        test_lbl = QLabel("", dlg)
+        test_lbl.setWordWrap(True)
+        lay.addWidget(test_lbl)
+
+        def _on_test() -> None:
+            ok, detail = self._probe_relay_url(url_edit.text())
+            if ok:
+                test_lbl.setStyleSheet("color: #2ea043; font-weight: bold;")
+                test_lbl.setText(f"Relay reachable: {detail}")
+            else:
+                test_lbl.setStyleSheet("color: #f85149;")
+                test_lbl.setText(f"Could not reach relay: {detail}")
+
+        test_btn.clicked.connect(_on_test)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, dlg)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+
+        cmd = self._relay_setup_command(relay_dir)
+        run_btn.clicked.connect(lambda: self._run_in_terminal_or_open(cmd))
+        copy_btn.clicked.connect(
+            lambda: (QApplication.clipboard().setText(cmd), self.statusBar().showMessage("Relay setup commands copied", 3000))
+        )
+        cf_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://dash.cloudflare.com/sign-up")))
+        node_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://nodejs.org/en/download")))
+
+        fit_dialog_to_screen(dlg, 560, 440)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        cleaned = CollabClient.normalize_target(url_edit.text().strip().rstrip("/"))
+        if cleaned.lower().startswith("https://"):
+            cleaned = "wss://" + cleaned[8:]
+        elif cleaned.lower().startswith("http://"):
+            cleaned = "ws://" + cleaned[7:]
+        self._collab_relay_url = cleaned
+        try:
+            p = self._prefs_path()
+            data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+            data["collab_relay_url"] = cleaned
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except (OSError, json.JSONDecodeError):
+            pass
+        self._sync_collab_menu_state()
+        self.statusBar().showMessage(
+            f"Cloud relay set to {cleaned}" if cleaned else "Cleared cloud relay (using same Wi-Fi / LAN mode)",
+            3500,
+        )
+
+    def _connect_collab_with(self, host_port: str, room: str, user: str) -> None:
+        self._save_collab_prefs(host_port, room, user)
+        self.collab.connect_to_target(host_port, room, user, self.editor.toPlainText())
+
+    def _collab_user(self, default: str = "user") -> str:
+        return getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or default
+
+    def _ensure_lan_server(self, port: int) -> bool:
+        proc = getattr(self, "_collab_proc", None)
+        if proc is not None and proc.poll() is None:
+            return True
+        srv_script = Path(__file__).resolve().parent / "collab_server.py"
+        if not srv_script.is_file():
+            QMessageBox.warning(self, "Collab Error", f"Server script not found:\n{srv_script}")
+            return False
+        kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self._collab_proc = subprocess.Popen(
+            [sys.executable, str(srv_script), "--host", "0.0.0.0", "--port", str(port)], **kwargs
+        )
+        self._collab_port = port
+        self._sync_collab_menu_state()
+        return True
+
+    def _ask_share_project(self) -> bool | None:
+        """True = share the folder, False = only this document, None = cancel."""
+        if self.current_file is None:
+            return False
+        from collab_project import find_project_root, scan_project
+        root = find_project_root(self.current_file) or self.current_file.parent
+        files = scan_project(root)
+        others = [r for r in files if (root / r) != self.current_file]
+        if not others:
+            return False
+        size_mb = sum((root / r).stat().st_size for r in files if (root / r).exists()) / 1e6
+        preview = ", ".join(others[:6]) + (f", ... (+{len(others) - 6} more)" if len(others) > 6 else "")
+        box = QMessageBox(self)
+        box.setWindowTitle("Share Project Folder?")
+        box.setText(
+            f"Share the whole folder '{root.name}' so collaborators can compile?\n\n"
+            f"{len(files)} files, {size_mb:.1f} MB: {preview}\n\n"
+            "Figures, .bib, styles and other sources are kept in sync both ways. "
+            "Build files (.aux, .log, compiled PDF, ...) are not shared."
+        )
+        proj_btn = box.addButton("Share Folder", QMessageBox.ButtonRole.AcceptRole)
+        doc_btn = box.addButton("Only This Document", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(proj_btn)
+        box.exec()
+        if box.clickedButton() is proj_btn:
+            return True
+        if box.clickedButton() is doc_btn:
+            return False
+        return None
+
+    def _start_project_share(self, server_for_sync: str, invite_base: str, user: str) -> tuple[str, str]:
+        """Start project sync for the current file's folder. Returns (room, invite)."""
+        from collab_project import find_project_root, load_state, new_project_id
+        root = find_project_root(self.current_file) or self.current_file.parent
+        state = load_state(root)
+        project_id = state.get("project") or new_project_id(root)
+        rel = self.current_file.relative_to(root).as_posix()
+        self._collab_project = {"root": root, "id": project_id, "server": server_for_sync}
+        self.project_sync.live_paths = {rel}
+        self._collab_followed_rel = rel
+        self.project_sync.start(server_for_sync, project_id, root, user)
+        room = f"{project_id}/{rel}"
+        return room, f"{invite_base.rstrip('/')}/{project_id}/{rel}"
+
+    def collab_one_click_share(self) -> None:
+        """Start a collab session and copy a single invite URL/code."""
+        user = self._collab_user("host")
+        relay = CollabClient.normalize_target(getattr(self, "_collab_relay_url", "").strip().rstrip("/"))
+        lan_port = getattr(self, "_collab_port", 8765)
+        if not relay:
+            box = QMessageBox(self)
+            box.setWindowTitle("Share Document")
+            box.setText(
+                "No cloud relay is configured yet.\n\n"
+                "Internet sharing uses your own free Cloudflare relay (one-time setup, a few minutes).\n"
+                "Without it, sharing only works with people on the same Wi-Fi / LAN."
+            )
+            setup_btn = box.addButton("Set Up Cloud Relay...", QMessageBox.ButtonRole.AcceptRole)
+            lan_btn = box.addButton("Share on LAN Only", QMessageBox.ButtonRole.ActionRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() is setup_btn:
+                self.collab_set_relay_url()
+                if getattr(self, "_collab_relay_url", "").strip():
+                    self.collab_one_click_share()
+                return
+            if box.clickedButton() is not lan_btn:
+                return
+            if not self._ensure_lan_server(lan_port):
+                return
+
+        share_project = self._ask_share_project()
+        if share_project is None:
+            return
+        self.project_sync.stop()
+        self._collab_project = None
+        lan_ip = self._detect_lan_ip() or "127.0.0.1"
+        if relay:
+            invite_base, sync_server, doc_target = relay, relay, None
+        else:
+            invite_base, sync_server = f"{lan_ip}:{lan_port}", f"127.0.0.1:{lan_port}"
+            doc_target = f"127.0.0.1:{lan_port}"
+        if share_project:
+            room, invite = self._start_project_share(sync_server, invite_base, user)
+            self.collab.path = room.split("/", 1)[1]
+        else:
+            room = (self.current_file.name if self.current_file else "paper").replace("/", "_")
+            invite = f"{invite_base}/{room}"
+            self.collab.path = room
+        if relay:
+            self._connect_collab_with(invite, room, user)
+        else:
+            self.collab.connect_to_room("127.0.0.1", lan_port, room, user, self.editor.toPlainText())
+            self._save_collab_prefs(doc_target, room, user)
+        self._active_collab_invite = invite
+        self._sync_collab_menu_state()
+        QApplication.clipboard().setText(invite)
+        self.statusBar().showMessage(f"Sharing live! Invite copied: {invite}", 5000)
+        where = "your 24/7 Cloud Relay" if relay else "this Wi-Fi / LAN only (open TCP port 8765 in your firewall)"
+        what = "the project folder and this document" if share_project else "this document"
+        QMessageBox.information(
+            self,
+            "Sharing Live",
+            f"Sharing {what} through {where}.\nInvite copied to your clipboard:\n\n  {invite}\n\n"
+            "Send it to your collaborator: they paste it into Tools -> Join Shared Session...",
+        )
+
+    def collab_one_click_join(self) -> None:
+        """Join a shared document or project using a single invite URL/code and display name."""
+        clip = (QApplication.clipboard().text() or "").strip()
+        clip_norm = CollabClient.normalize_target(clip)
+        is_clip_invite = " " not in clip and (CollabClient.is_ws_target(clip_norm) or (":" in clip and "/" in clip))
+        last_host = getattr(self, "_last_collab_host", "")
+        default_invite = clip if is_clip_invite else (
+            last_host if CollabClient.is_ws_target(CollabClient.normalize_target(last_host))
+            else f"{last_host}/{getattr(self, '_last_collab_room', '')}".strip("/")
+        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Join Shared Session")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel("Invite URL or Code (wss://... or host:port/room):", dlg))
+        inv_edit = QLineEdit(default_invite, dlg)
+        inv_edit.setPlaceholderText("wss://agemacs-collab.your-subdomain.workers.dev/paper-1a2b3c/main.tex")
+        lay.addWidget(inv_edit)
+        lay.addWidget(QLabel("Your Display Name:", dlg))
+        name_edit = QLineEdit(self._collab_user("guest"), dlg)
+        lay.addWidget(name_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dlg)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Join")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        fit_dialog_to_screen(dlg, 460, 170)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        invite = inv_edit.text().strip()
+        if not invite:
+            return
+        chosen_name = name_edit.text().strip() or self._collab_user("guest")
+        self.join_invite(invite, user=chosen_name)
+
+    def join_invite(self, raw: str, user: str | None = None) -> None:
+        from urllib.parse import unquote, urlparse
+        user = user.strip() if user and user.strip() else self._collab_user("guest")
+        self._last_collab_user = user
+        raw = CollabClient.normalize_target(raw)
+        self._active_collab_invite = raw
+        if CollabClient.is_ws_target(raw):
+            parsed = urlparse(raw)
+            room = unquote(parsed.path.strip("/"))
+            server = f"{parsed.scheme}://{parsed.netloc}"
+            if raw.lower().startswith("https://"):
+                server = "wss://" + parsed.netloc
+            elif raw.lower().startswith("http://"):
+                server = "ws://" + parsed.netloc
+        else:
+            server, _, room = raw.partition("/")
+        room = room or (self.current_file.name if self.current_file else "paper")
+        self.project_sync.stop()
+        self._collab_project = None
+        if "/" in room and not room.endswith("/.project"):
+            project_id, rel = room.split("/", 1)
+            root = self._choose_project_folder(project_id)
+            if root is None:
+                return
+            self._collab_project = {"root": root, "id": project_id, "server": server}
+            self._pending_project_open = {"root": root, "rel": rel, "server": server, "room": room, "user": user}
+            self.project_sync.live_paths = {rel}
+            self.project_sync.start(server, project_id, root, user)
+            self.statusBar().showMessage(f"Collab: downloading project '{project_id}'...", 5000)
+            QTimer.singleShot(20000, self._open_pending_project_doc)
+            return
+        self.collab.path = room
+        if CollabClient.is_ws_target(server):
+            self._connect_collab_with(f"{server}/{room}", room.split("/")[-1], user)
+        else:
+            self._connect_collab_with(server.strip(), room.strip() or "paper", user)
+
+    def _choose_project_folder(self, project_id: str) -> Path | None:
+        from collab_project import load_state
+        default = Path.home() / "agemacs-shared" / project_id
+        box = QMessageBox(self)
+        box.setWindowTitle("Join Shared Project")
+        box.setText(
+            f"This invite shares a whole project folder.\n\nFiles will be kept in sync in:\n  {default}\n\n"
+            "You can compile there as usual; your changes are sent back to the others."
+        )
+        ok_btn = box.addButton("Use This Folder", QMessageBox.ButtonRole.AcceptRole)
+        other_btn = box.addButton("Choose Folder...", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is ok_btn:
+            root = default
+        elif box.clickedButton() is other_btn:
+            picked = QFileDialog.getExistingDirectory(self, "Folder for the shared project", str(Path.home()))
+            if not picked:
+                return None
+            root = Path(picked)
+            st = load_state(root)
+            if any(root.iterdir()) and st.get("project") != project_id:
+                root = root / project_id
+        else:
+            return None
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "Collab Error", f"Cannot create {root}:\n{exc}")
+            return None
+        return root
+
+    def _open_pending_project_doc(self) -> None:
+        pend = getattr(self, "_pending_project_open", None)
+        if not pend:
+            return
+        self._pending_project_open = None
+        from collab_project import safe_local_path
+        path = safe_local_path(pend["root"], pend["rel"])
+        if path is None:
+            return
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+        self._collab_followed_rel = pend["rel"]
+        self.open_file(str(path))
+        self.collab.path = pend["rel"]
+        server = pend["server"]
+        if CollabClient.is_ws_target(server):
+            self._connect_collab_with(f"{server}/{pend['room']}", pend["room"], pend["user"])
+        else:
+            self._connect_collab_with(server, pend["room"], pend["user"])
+
+    def collab_quick_connect(self) -> None:
+        """One-click connect using saved collab address/room, or prompt if not saved yet."""
+        host_port = getattr(self, "_last_collab_host", "")
+        room = getattr(self, "_last_collab_room", "")
+        user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "author"
+        if host_port and room:
+            self._connect_collab_with(host_port, room, user)
+            return
+        self.collab_connect_dialog()
+
+    def _detect_lan_ip(self) -> str | None:
+        """Return this machine's LAN IPv4 address, if any."""
+        try:
+            import socket
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect(("8.8.8.8", 80))
+                return sock.getsockname()[0]
+        except Exception:
+            return None
+
+    def collab_host_server(self) -> None:
+        proc = getattr(self, "_collab_proc", None)
+        if proc is not None and proc.poll() is None:
+            lan_ip = self._detect_lan_ip()
+            port = getattr(self, "_collab_port", 8765)
+            lines = [f"Collab server is already running on port {port}."]
+            if lan_ip:
+                lines.append(f"Local LAN address: {lan_ip}:{port}")
+            QMessageBox.information(self, "Collab Server Running", "\n".join(lines))
+            return
+
+        port, ok = QInputDialog.getInt(self, "Host Collab Server", "TCP Port:", 8765, 1024, 65535)
+        if not ok:
+            return
+        srv_script = Path(__file__).resolve().parent / "collab_server.py"
+        if not srv_script.is_file():
+            QMessageBox.warning(self, "Collab Error", f"Server script not found:\n{srv_script}")
+            return
+        kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self._collab_proc = subprocess.Popen(
+            [sys.executable, str(srv_script), "--host", "0.0.0.0", "--port", str(port)],
+            **kwargs,
+        )
+        self._collab_port = port
+        lan_ip = self._detect_lan_ip()
+        lines = [f"Collab server started on port {port}."]
+        lines.append("\n(LAN only. For internet collaboration use Tools -> Set Cloud Relay URL.)")
+        if lan_ip:
+            lines.append(f"\nSame-Wi-Fi / LAN address:\n  {lan_ip}:{port}")
+        lines.append(f"\nConnect yourself to 127.0.0.1:{port} now?")
+        ans = QMessageBox.question(
+            self,
+            "Collab Server Started",
+            "\n".join(lines),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        self.statusBar().showMessage(f"Collab server listening on port {port}", 4000)
+        if ans == QMessageBox.StandardButton.Yes:
+            self._last_collab_host = f"127.0.0.1:{port}"
+            self.collab_connect_dialog()
+
+    def collab_stop_server(self) -> None:
+        proc = getattr(self, "_collab_proc", None)
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            self._collab_proc = None
+            self.statusBar().showMessage("Collab server stopped", 3000)
+        else:
+            self.statusBar().showMessage("No local collab server is running", 3000)
+        self._sync_collab_menu_state()
+
+    def collab_connect_dialog(self) -> None:
+        default_host = getattr(self, "_last_collab_host", "127.0.0.1:8765") or "127.0.0.1:8765"
+        host_port, ok1 = QInputDialog.getText(self, "Collab Host", "Server (host:port):", text=default_host)
+        if not ok1 or not host_port.strip():
+            return
+        default_room = getattr(self, "_last_collab_room", "") or (self.current_file.name if self.current_file else "paper")
+        room, ok2 = QInputDialog.getText(self, "Collab Room", "Room name:", text=default_room)
+        if not ok2 or not room.strip():
+            return
+        default_user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "author"
+        user, ok3 = QInputDialog.getText(self, "Collab Name", "Your name:", text=default_user)
+        if not ok3 or not user.strip():
+            return
+        self._connect_collab_with(host_port.strip(), room.strip(), user.strip())

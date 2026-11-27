@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -47,9 +48,13 @@ QM_CODE_DISPLAY: dict[str, str] = {
 }
 
 _NON_QM_INPUT_EXTS = {
-    ".tex", ".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".json",
-    ".log", ".out", ".pdf", ".sh", ".slurm", ".pbs", ".xyz", ".pdb",
-    ".molden", ".fchk", ".bib", ".cls", ".sty", ".rst", ".yaml", ".yml",
+    ".tex", ".ltx", ".dtx", ".md", ".markdown", ".html", ".htm", ".xhtml", ".svg", ".xml",
+    ".csv", ".tsv", ".json", ".log", ".out", ".pdf", ".sh", ".bash", ".zsh", ".ksh", ".fish",
+    ".bat", ".cmd", ".ps1", ".slurm", ".pbs", ".xyz", ".pdb", ".molden", ".fchk",
+    ".bib", ".cls", ".sty", ".rst", ".yaml", ".yml", ".txt", ".text", ".toml", ".ini",
+    ".cfg", ".conf", ".css", ".sql", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".r",
+    ".jl", ".lua", ".php", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx",
+    ".f90", ".f95", ".awk", ".tcl",
 }
 
 
@@ -251,6 +256,30 @@ _APPIMAGE_STRIP_VARS = (
 )
 
 
+_CONDA_PATH_TOKENS = ("conda", "anaconda", "miniconda", "mambaforge", "miniforge", "micromamba", "mamba")
+_CONDA_STRIP_VARS = (
+    "CONDA_PREFIX",
+    "CONDA_DEFAULT_ENV",
+    "CONDA_EXE",
+    "CONDA_PYTHON_EXE",
+    "CONDA_SHLVL",
+    "CONDA_PROMPT_MODIFIER",
+    "_CE_CONDA",
+    "_CE_M",
+    "MAMBA_ROOT_PREFIX",
+    "MAMBA_EXE",
+)
+
+
+def _is_conda_path(path_str: str) -> bool:
+    """Return True if path_str belongs to a Conda/Anaconda/Mamba installation."""
+    if not path_str:
+        return False
+    low = os.path.normpath(os.path.expanduser(path_str)).lower()
+    parts = [seg for seg in low.replace("\\", "/").split("/") if seg]
+    return any(tok in seg for seg in parts for tok in _CONDA_PATH_TOKENS)
+
+
 def _is_frozen_or_appimage() -> bool:
     return bool(getattr(sys, "frozen", False) or os.environ.get("APPIMAGE") or os.environ.get("APPDIR"))
 
@@ -274,6 +303,8 @@ def _strip_mount_entries(raw_val: str, extra_prefixes: list[str] | None = None) 
         if not p:
             continue
         norm = os.path.normpath(p)
+        if _is_conda_path(norm):
+            continue
         if any(norm == pref or norm.startswith(pref + os.sep) or "/.mount_" in norm for pref in prefixes):
             continue
         if norm not in seen:
@@ -283,10 +314,18 @@ def _strip_mount_entries(raw_val: str, extra_prefixes: list[str] | None = None) 
 
 
 def _clean_base_env() -> dict[str, str]:
-    """Return os.environ stripped of AppImage / PyInstaller library & Qt overrides."""
+    """Return os.environ stripped of AppImage/PyInstaller/Conda overrides and GUI LD_PRELOAD."""
     env = dict(os.environ)
-    for var in _APPIMAGE_STRIP_VARS:
+    for var in _APPIMAGE_STRIP_VARS + _CONDA_STRIP_VARS:
         env.pop(var, None)
+
+    if "_AGYMOLDEN_ORIG_LD_PRELOAD" in env:
+        orig_preload = env.pop("_AGYMOLDEN_ORIG_LD_PRELOAD", "")
+        env.pop("_AGYMOLDEN_LIBSTDCPP_CHECKED", None)
+        if orig_preload:
+            env["LD_PRELOAD"] = orig_preload
+        else:
+            env.pop("LD_PRELOAD", None)
 
     orig_ld = os.environ.get("APPIMAGE_ORIG_LD_LIBRARY_PATH")
     if orig_ld is not None:
@@ -380,6 +419,17 @@ def get_user_search_path(force_refresh: bool = False) -> str:
         except ImportError:
             pass
         parts.extend(_glob_candidates("~/AppData/Local/Programs/Python/Python3*", "~/scoop/shims"))
+        appdata = os.environ.get("APPDATA", "")
+        localapp = os.environ.get("LOCALAPPDATA", "")
+        win_extra = [
+            os.path.join(appdata, "TinyTeX", "bin", "windows") if appdata else "",
+            os.path.join(localapp, "Programs", "MiKTeX", "miktex", "bin", "x64") if localapp else "",
+            "C:/Program Files/MiKTeX/miktex/bin/x64",
+            "C:/Program Files/nodejs",
+            "C:/Program Files/Git/bin",
+            os.path.expanduser("~/.cargo/bin"),
+        ]
+        parts.extend(p for p in win_extra if p and os.path.isdir(p))
     else:
         shell = os.environ.get("SHELL", "")
         if not (shell and os.path.isfile(shell)):
@@ -410,8 +460,20 @@ def get_user_search_path(force_refresh: bool = False) -> str:
             )
             if os.path.isdir(p)
         )
+        if sys.platform == "darwin":
+            if os.path.isdir("/Library/TeX/texbin"):
+                parts.append("/Library/TeX/texbin")
+            parts.extend(p for p in _glob_candidates("~/Library/TinyTeX/bin/*") if os.path.isdir(p))
+        else:
+            parts.extend(
+                p for p in _glob_candidates("~/.TinyTeX/bin/*", "/usr/local/texlive/*/bin/*")
+                if os.path.isdir(p)
+            )
 
-    _USER_SEARCH_PATH_CACHE = _merge_path_entries(*parts)
+    merged_raw = _merge_path_entries(*parts)
+    _USER_SEARCH_PATH_CACHE = os.pathsep.join(
+        p for p in merged_raw.split(os.pathsep) if p and not _is_conda_path(p)
+    )
     return _USER_SEARCH_PATH_CACHE
 
 
@@ -462,6 +524,7 @@ def _check_python_pyscf(python_path: str) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             timeout=3,
+            env=_clean_base_env(),
         )
         if proc.returncode == 0:
             return True, f"PySCF v{proc.stdout.strip()}"
@@ -478,31 +541,6 @@ def _windows_drive_globs(*rel_patterns: str) -> list[str]:
         if os.path.isdir(drv + os.sep):
             for rel in rel_patterns:
                 pats.append(f"{drv}/{rel}")
-    return _glob_candidates(*pats)
-
-
-def _conda_env_bin_globs(*bin_names: str) -> list[str]:
-    roots = (
-        "~/miniconda3", "~/miniforge3", "~/mambaforge", "~/anaconda3",
-        "~/.conda", "~/micromamba", "~/.local/share/mamba",
-    )
-    pats: list[str] = []
-    for r in roots:
-        for b in bin_names:
-            if os.name == "nt":
-                pats.extend([
-                    f"{r}/{b}",
-                    f"{r}/Scripts/{b}",
-                    f"{r}/Library/bin/{b}",
-                    f"{r}/envs/*/{b}",
-                    f"{r}/envs/*/Scripts/{b}",
-                    f"{r}/envs/*/Library/bin/{b}",
-                ])
-            else:
-                pats.extend([f"{r}/bin/{b}", f"{r}/envs/*/bin/{b}"])
-    if os.name != "nt":
-        for b in bin_names:
-            pats.append(f"~/.pixi/bin/{b}")
     return _glob_candidates(*pats)
 
 
@@ -523,8 +561,8 @@ def _probe_paths(key: str) -> list[str]:
             "/Applications/orca*/orca", "/Applications/ORCA*/orca", "~/Applications/orca*/orca", "/opt/homebrew/bin/orca",
             "~/orca*/orca.exe", "~/Downloads/orca*/orca.exe", "~/Desktop/orca*/orca.exe",
         ) + _windows_drive_globs("orca*/orca.exe", "ORCA*/orca.exe", "Program Files/orca*/orca.exe", "Program Files/ORCA*/orca.exe")
-        return _dedupe_paths(env_c + [_which_in_user_path("orca") or ""] + globs)
-    if key == "gaussian":
+        cands = _dedupe_paths(env_c + [_which_in_user_path("orca") or ""] + globs)
+    elif key == "gaussian":
         env_c = _env_var_candidates(("g16root", "g09root", "g03root", "GAUSS_EXEDIR", "EBROOTGAUSSIAN"), bin_names)
         which_c = [_which_in_user_path(b) or "" for b in bin_names]
         globs = _glob_candidates(
@@ -539,9 +577,9 @@ def _probe_paths(key: str) -> list[str]:
             "/usr/local/bin/g16", "/usr/local/bin/g09", "/usr/bin/g16", "/usr/bin/g09",
             "/Applications/g16*/g16", "/Applications/g09*/g09",
         ) + _windows_drive_globs("G16W/g16.exe", "G09W/g09.exe", "Program Files/G16W/g16.exe", "Program Files (x86)/G16W/g16.exe")
-        return _dedupe_paths(env_c + which_c + globs)
-    if key == "pyscf":
-        cands = [
+        cands = _dedupe_paths(env_c + which_c + globs)
+    elif key == "pyscf":
+        base_cands = [
             "" if _is_frozen_or_appimage() else sys.executable,
             os.path.abspath(".venv/bin/python"),
             os.path.abspath("venv/bin/python"),
@@ -552,11 +590,15 @@ def _probe_paths(key: str) -> list[str]:
         ]
         envs = _glob_candidates(
             "~/.venv/bin/python", "~/venv/bin/python", "~/venvs/*/bin/python",
+            "~/programs/*/andres-venv/bin/python",
+            "~/program/*/andres-venv/bin/python",
+            "~/programs/*/bin/python",
+            "~/programs/*/.venv/bin/python",
             "~/Programs/*/.venv/bin/python",
             "~/.venv/Scripts/python.exe", "~/venv/Scripts/python.exe",
-        ) + _conda_env_bin_globs(*bin_names)
-        return _dedupe_paths(cands + envs)
-    if key == "openlowdin":
+        )
+        cands = _dedupe_paths(base_cands + envs)
+    elif key == "openlowdin":
         env_c = _env_var_candidates(("OPENLOWDIN_HOME", "LOWDIN_HOME", "OPENLOWDIN_DIR"), bin_names)
         globs = _glob_candidates(
             "~/openlowdin*/openlowdin", "~/openlowdin*/bin/openlowdin",
@@ -565,8 +607,8 @@ def _probe_paths(key: str) -> list[str]:
             "~/.local/bin/openlowdin", "/opt/openlowdin*/bin/openlowdin",
             "/usr/local/bin/openlowdin", "/usr/bin/openlowdin",
         )
-        return _dedupe_paths(env_c + [_which_in_user_path("openlowdin") or "", _which_in_user_path("lowdin") or ""] + globs)
-    if key == "xtb":
+        cands = _dedupe_paths(env_c + [_which_in_user_path("openlowdin") or "", _which_in_user_path("lowdin") or ""] + globs)
+    elif key == "xtb":
         env_c = _env_var_candidates(("XTBHOME", "XTB_HOME", "EBROOTXTB"), bin_names)
         globs = _glob_candidates(
             "~/.agymolden/bin/xtb", "~/.agymolden/bin/xtb*/bin/xtb",
@@ -574,25 +616,27 @@ def _probe_paths(key: str) -> list[str]:
             "~/.local/bin/xtb", "/opt/xtb*/bin/xtb", "/usr/local/bin/xtb", "/usr/bin/xtb",
             "/opt/homebrew/bin/xtb",
             "~/.agymolden/bin/xtb.exe",
-        ) + _conda_env_bin_globs(*bin_names) + _windows_drive_globs("xtb*/bin/xtb.exe", "xtb*/xtb.exe")
-        return _dedupe_paths(env_c + [_which_in_user_path("xtb") or ""] + globs)
-    if key == "qchem":
+        ) + _windows_drive_globs("xtb*/bin/xtb.exe", "xtb*/xtb.exe")
+        cands = _dedupe_paths(env_c + [_which_in_user_path("xtb") or ""] + globs)
+    elif key == "qchem":
         env_c = _env_var_candidates(("QC", "QCHEM_HOME", "EBROOTQCHEM"), bin_names)
         globs = _glob_candidates(
             "~/Programs/qchem*/bin/qchem", "~/programs/qchem*/bin/qchem",
             "~/.local/bin/qchem", "/opt/qchem*/bin/qchem", "/usr/local/bin/qchem", "/usr/bin/qchem",
             "/Applications/qchem*/bin/qchem", "/opt/homebrew/bin/qchem",
-        ) + _conda_env_bin_globs(*bin_names)
-        return _dedupe_paths(env_c + [_which_in_user_path("qchem") or ""] + globs)
-    if key == "psi4":
+        )
+        cands = _dedupe_paths(env_c + [_which_in_user_path("qchem") or ""] + globs)
+    elif key == "psi4":
         env_c = _env_var_candidates(("PSI4_HOME", "PSI_HOME", "EBROOTPSI4"), bin_names)
         globs = _glob_candidates(
             "~/Programs/psi4*/bin/psi4", "~/programs/psi4*/bin/psi4",
             "~/.local/bin/psi4", "/opt/psi4*/bin/psi4", "/usr/local/bin/psi4", "/usr/bin/psi4",
             "/opt/homebrew/bin/psi4",
-        ) + _conda_env_bin_globs(*bin_names)
-        return _dedupe_paths(env_c + [_which_in_user_path("psi4") or ""] + globs)
-    return _dedupe_paths([_which_in_user_path(b) or "" for b in bin_names] + _conda_env_bin_globs(*bin_names))
+        )
+        cands = _dedupe_paths(env_c + [_which_in_user_path("psi4") or ""] + globs)
+    else:
+        cands = _dedupe_paths([_which_in_user_path(b) or "" for b in bin_names])
+    return [c for c in cands if not _is_conda_path(c)]
 
 
 def _resolve_custom_route(route_to_try: str, key: str) -> tuple[str, str]:
@@ -618,6 +662,8 @@ def _is_valid_python_interpreter(path: str) -> bool:
     if not _check_binary(path):
         return False
     norm = os.path.normpath(os.path.abspath(path))
+    if _is_conda_path(norm):
+        return False
     if any(norm == pref or norm.startswith(pref + os.sep) for pref in _internal_mount_prefixes()):
         return False
     if _is_frozen_or_appimage() and norm == os.path.normpath(os.path.abspath(sys.executable)):
@@ -629,7 +675,9 @@ def _is_valid_python_interpreter(path: str) -> bool:
 def detect_python_executable(script_dir: Path | None = None, custom_route: str | None = None) -> QMExecutableInfo:
     """Resolve a Python interpreter for running .py scripts across OSes, venvs, and AppImage/frozen builds."""
     bin_name = " / ".join(_target_binary_names("python"))
-    route_to_try = (custom_route or "").strip() or get_qm_route("python")
+    explicit_custom = (custom_route or "").strip()
+    saved_route = "" if explicit_custom else get_qm_route("python")
+    route_to_try = explicit_custom or saved_route
     if route_to_try:
         first_token, normalized_route = _resolve_custom_route(route_to_try, "python")
         resolved = _which_in_user_path(first_token) or (
@@ -637,7 +685,8 @@ def detect_python_executable(script_dir: Path | None = None, custom_route: str |
         )
         if resolved and _is_valid_python_interpreter(resolved):
             return QMExecutableInfo("python", "Python", bin_name, True, normalized_route, "", f"Configured route found: {normalized_route}")
-        return QMExecutableInfo("python", "Python", bin_name, False, normalized_route, "", f"Configured Python not found: {route_to_try}")
+        if explicit_custom:
+            return QMExecutableInfo("python", "Python", bin_name, False, normalized_route, "", f"Configured Python not found: {route_to_try}")
 
     cands: list[str] = []
     if script_dir is not None:
@@ -648,17 +697,16 @@ def detect_python_executable(script_dir: Path | None = None, custom_route: str |
                 else:
                     cands.extend([str(base / vname / "bin" / "python"), str(base / vname / "bin" / "python3")])
 
-    for env_var in ("VIRTUAL_ENV", "CONDA_PREFIX"):
-        ev = os.environ.get(env_var, "").strip()
-        if ev and "agemacs_env" not in ev:
-            cands.append(os.path.join(ev, "Scripts", "python.exe") if os.name == "nt" else os.path.join(ev, "bin", "python"))
+    ev = os.environ.get("VIRTUAL_ENV", "").strip()
+    if ev and "agemacs_env" not in ev and not _is_conda_path(ev):
+        cands.append(os.path.join(ev, "Scripts", "python.exe") if os.name == "nt" else os.path.join(ev, "bin", "python"))
 
     if not _is_frozen_or_appimage() and "agemacs_env" not in sys.executable:
         cands.append(sys.executable)
 
     for b in _target_binary_names("python"):
         w = _which_in_user_path(b)
-        if w and "agemacs_env" not in w:
+        if w and "agemacs_env" not in w and not _is_conda_path(w):
             cands.append(w)
 
     if os.name == "nt":
@@ -666,7 +714,6 @@ def detect_python_executable(script_dir: Path | None = None, custom_route: str |
         cands.extend(_windows_drive_globs("Python3*/python.exe", "Program Files/Python3*/python.exe"))
     else:
         cands.extend(["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3", "/usr/bin/python"])
-    cands.extend(_conda_env_bin_globs(*_target_binary_names("python")))
 
     if not _is_frozen_or_appimage():
         cands.append(sys.executable)
@@ -694,23 +741,26 @@ def detect_qm_executable(
     disp = QM_CODE_DISPLAY.get(key, key.capitalize())
     bin_name = " / ".join(_target_binary_names(key))
 
-    route_to_try = (custom_route or "").strip() or get_qm_route(key)
-    if route_to_try:
+    explicit_custom = (custom_route or "").strip()
+    saved_route = "" if explicit_custom else get_qm_route(key)
+    route_to_try = explicit_custom or saved_route
+    if route_to_try and (explicit_custom or not _is_conda_path(route_to_try)):
         first_token, normalized_route = _resolve_custom_route(route_to_try, key)
         resolved_bin = _which_in_user_path(first_token) or (
             first_token if (os.path.isabs(first_token) or os.path.isfile(first_token)) else None
         )
         if key == "pyscf":
             ok, ver = _check_python_pyscf(first_token)
-            if ok:
+            if ok and not _is_conda_path(first_token):
                 return QMExecutableInfo(key, disp, bin_name, True, normalized_route, ver, f"Found {ver} at {normalized_route}")
-            if _check_binary(first_token):
+            if explicit_custom and _check_binary(first_token):
                 return QMExecutableInfo(key, disp, bin_name, False, normalized_route, "", f"Python at {first_token} cannot import pyscf")
         elif resolved_bin and _check_binary(resolved_bin):
             return QMExecutableInfo(key, disp, bin_name, True, normalized_route, "", f"Configured route found: {normalized_route}")
         elif _which_in_user_path(first_token):
             return QMExecutableInfo(key, disp, bin_name, True, normalized_route, "", f"Found in PATH: {normalized_route}")
-        return QMExecutableInfo(key, disp, bin_name, False, normalized_route, "", f"Configured route not found: {route_to_try}")
+        if explicit_custom:
+            return QMExecutableInfo(key, disp, bin_name, False, normalized_route, "", f"Configured route not found: {route_to_try}")
 
     for cand in _probe_paths(key):
         if not cand:
@@ -743,7 +793,7 @@ def search_qm_executable_anywhere(code_key: str, max_depth: int = 5, timeout_sec
 
     def _record(path: str) -> None:
         norm = os.path.normpath(os.path.abspath(path))
-        if norm in seen or not _check_binary(norm):
+        if norm in seen or _is_conda_path(norm) or not _check_binary(norm):
             return
         if key == "pyscf":
             ok, _ = _check_python_pyscf(norm)
@@ -783,7 +833,7 @@ def search_qm_executable_anywhere(code_key: str, max_depth: int = 5, timeout_sec
                         return
                     if entry.name in bin_set and entry.is_file():
                         _record(entry.path)
-                    elif entry.is_dir(follow_symlinks=False) and entry.name not in prune:
+                    elif entry.is_dir(follow_symlinks=False) and entry.name not in prune and not _is_conda_path(entry.path):
                         subs.append(entry.path)
                 subs.sort(key=lambda p: (0 if key in os.path.basename(p).lower() else 1, os.path.basename(p).lower()))
                 for sub in subs:
@@ -798,6 +848,235 @@ def search_qm_executable_anywhere(code_key: str, max_depth: int = 5, timeout_sec
     return found
 
 
+def _is_openmpi_mpirun(mpirun_path: str) -> bool:
+    """Return True if mpirun_path is an Open MPI launcher (not MPICH/Hydra)."""
+    try:
+        proc = subprocess.run(
+            [mpirun_path, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            env=_clean_base_env(),
+        )
+        out = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
+        return "open mpi" in out or "open-mpi" in out
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _resolve_orca_mpi_env(orca_exe: str | None = None) -> dict[str, str]:
+    """Ensure an OpenMPI mpirun + libmpi.so.40 are used on Linux and no Conda paths leak."""
+    if sys.platform != "linux":
+        return {}
+
+    clean_path_str = get_user_search_path()
+    clean_path_parts = [p for p in clean_path_str.split(os.pathsep) if p and not _is_conda_path(p)]
+    first_mpirun = shutil.which("mpirun", path=os.pathsep.join(clean_path_parts)) if clean_path_parts else None
+    if first_mpirun and _is_openmpi_mpirun(first_mpirun):
+        prefix = os.path.dirname(os.path.dirname(os.path.abspath(first_mpirun)))
+        sibling_lib = ""
+        for sub in ("lib", "lib64"):
+            cand_lib = os.path.join(prefix, sub)
+            if os.path.isfile(os.path.join(cand_lib, "libmpi.so.40")):
+                sibling_lib = cand_lib
+                break
+        out_env: dict[str, str] = {
+            "PATH": os.path.dirname(os.path.abspath(first_mpirun)),
+            "OMPI_MCA_rmaps_base_oversubscribe": "1",
+            "OMPI_MCA_btl_vader_single_copy_mechanism": "none",
+            "PMIX_MCA_gds": "hash",
+        }
+        if orca_exe and os.path.isfile(orca_exe):
+            out_env["PATH"] = f"{os.path.dirname(os.path.abspath(orca_exe))}{os.pathsep}{out_env['PATH']}"
+        if sibling_lib:
+            out_env["LD_LIBRARY_PATH"] = sibling_lib
+        return out_env
+
+    candidates: list[tuple[str, str]] = []
+    seen_bins: set[str] = set()
+
+    def _add_candidate(bin_dir: str, lib_dir: str) -> None:
+        if not bin_dir or bin_dir in seen_bins or _is_conda_path(bin_dir):
+            return
+        seen_bins.add(bin_dir)
+        candidates.append((bin_dir, lib_dir))
+
+    for p_dir in clean_path_parts:
+        if os.path.normpath(p_dir) in ("/usr/bin", "/bin"):
+            continue
+        cand_bin = os.path.join(p_dir, "mpirun")
+        if os.path.isfile(cand_bin) and os.access(cand_bin, os.X_OK):
+            prefix = os.path.dirname(os.path.normpath(p_dir))
+            lib_dir = ""
+            for sub in ("lib", "lib64"):
+                cand_lib = os.path.join(prefix, sub)
+                if os.path.isfile(os.path.join(cand_lib, "libmpi.so.40")):
+                    lib_dir = cand_lib
+                    break
+            _add_candidate(p_dir, lib_dir)
+
+    for prefix in sorted(glob.glob("/opt/openmpi*") + glob.glob("/usr/local/openmpi*")):
+        _add_candidate(os.path.join(prefix, "bin"), os.path.join(prefix, "lib"))
+
+    for prefix in ("/usr/lib64/openmpi", "/usr/lib/x86_64-linux-gnu/openmpi"):
+        _add_candidate(os.path.join(prefix, "bin"), os.path.join(prefix, "lib"))
+
+    _add_candidate("/usr/bin", "/usr/lib/x86_64-linux-gnu")
+
+    chosen: tuple[str, str] | None = None
+    fallback_match: tuple[str, str] | None = None
+    for bin_dir, lib_dir in candidates:
+        mpirun_bin = os.path.join(bin_dir, "mpirun")
+        if not (os.path.isfile(mpirun_bin) and os.access(mpirun_bin, os.X_OK)):
+            continue
+        if not _is_openmpi_mpirun(mpirun_bin):
+            continue
+        if lib_dir and os.path.isfile(os.path.join(lib_dir, "libmpi.so.40")):
+            chosen = (bin_dir, lib_dir)
+            break
+        if fallback_match is None:
+            fallback_match = (bin_dir, lib_dir)
+
+    chosen = chosen or fallback_match
+    if chosen is None:
+        return {}
+    bin_dir, lib_dir = chosen
+    env_out: dict[str, str] = {
+        "PATH": bin_dir,
+        "OMPI_MCA_rmaps_base_oversubscribe": "1",
+        "OMPI_MCA_btl_vader_single_copy_mechanism": "none",
+        "PMIX_MCA_gds": "hash",
+    }
+    if orca_exe and os.path.isfile(orca_exe):
+        orca_dir = os.path.dirname(os.path.abspath(orca_exe))
+        env_out["PATH"] = f"{orca_dir}{os.pathsep}{bin_dir}"
+        if lib_dir and os.path.isfile(os.path.join(lib_dir, "libmpi.so.40")):
+            env_out["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{orca_dir}"
+    elif lib_dir and os.path.isfile(os.path.join(lib_dir, "libmpi.so.40")):
+        env_out["LD_LIBRARY_PATH"] = lib_dir
+    return env_out
+
+
+def orca_requested_nprocs(text: str) -> int:
+    """Return the highest core count requested by %pal nprocs or ! PAL<N> in an ORCA input."""
+    max_n = 1
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith("!"):
+            for m in re.finditer(r"\bPAL(\d+)\b", s, re.IGNORECASE):
+                max_n = max(max_n, int(m.group(1)))
+    for m in re.finditer(r"%pal\b(.*?)\bend\b", text or "", re.IGNORECASE | re.DOTALL):
+        for nm in re.finditer(r"\bnprocs\s+(\d+)\b", m.group(1), re.IGNORECASE):
+            max_n = max(max_n, int(nm.group(1)))
+    return max_n
+
+
+def has_working_mpi(platform_name: str | None = None) -> bool:
+    """Return True if a compatible MPI runtime (OpenMPI on POSIX, MS-MPI on Windows) is available."""
+    plat = platform_name or sys.platform
+    if plat == "win32":
+        if _which_in_user_path("mpiexec.exe") or _which_in_user_path("mpiexec"):
+            return True
+        return os.path.isfile("C:/Program Files/Microsoft MPI/Bin/mpiexec.exe")
+    if plat == "darwin":
+        mpirun = _which_in_user_path("mpirun")
+        return bool(mpirun and _is_openmpi_mpirun(mpirun))
+    return bool(_resolve_orca_mpi_env().get("PATH"))
+
+
+def rewrite_orca_input_single_core(text: str) -> str:
+    """Rewrite an ORCA input so %pal nprocs is 1 and ! PAL<N> keywords are removed."""
+    out_lines: list[str] = []
+    for line in (text or "").splitlines(keepends=True):
+        if line.lstrip().startswith("!"):
+            cleaned = re.sub(r"\s*\bPAL\d+\b", "", line, flags=re.IGNORECASE)
+            out_lines.append(cleaned)
+        else:
+            out_lines.append(line)
+    rewritten = "".join(out_lines)
+    rewritten = re.sub(
+        r"(%pal\b.*?\bnprocs\s+)\d+(\b.*?\bend\b)",
+        r"\g<1>1\2",
+        rewritten,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return rewritten
+
+
+_MPI_FAILURE_PATTERNS = (
+    r"\bmpirun\b",
+    r"\bmpiexec\b",
+    r"libmpi\.so",
+    r"\bopenmpi\b",
+    r"\borte_error\b",
+    r"\bpmix\b",
+    r"not enough slots",
+    r"\bopal_init\b",
+    r"\bhydra\b",
+    r"\bmsmpi\b",
+    r"calling command:.*mpi",
+    r"error termination.*mpi",
+    r"unable to find.*mpi",
+)
+
+
+def is_mpi_failure_output(output_text: str) -> bool:
+    """Return True if ORCA output/stderr indicates an MPI launch or runtime failure."""
+    low = (output_text or "").lower()
+    return any(re.search(pat, low) for pat in _MPI_FAILURE_PATTERNS)
+
+
+def cleanup_orca_stale_files(input_file: Path) -> None:
+    """Remove stale ORCA guess/temp files before a run unless MORead/%moinp is requested."""
+    try:
+        inp_text = input_file.read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        return
+    if "moread" in inp_text or "moinp" in inp_text:
+        return
+    stem_path = input_file.with_suffix("")
+    for stale_ext in (".ges", ".gbw", ".prop", ".molden", ".molden.input"):
+        stale = Path(f"{stem_path}{stale_ext}")
+        if stale.is_file():
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+    stem_base = input_file.stem
+    try:
+        for entry in input_file.parent.iterdir():
+            if entry.name.startswith(stem_base) and entry.name.endswith(".tmp") and entry.is_file():
+                try:
+                    entry.unlink()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _xtb_env() -> dict[str, str]:
+    if not os.environ.get("OMP_STACKSIZE"):
+        return {"OMP_STACKSIZE": "4G"}
+    return {}
+
+
+def _qchem_env(exe: str, work_dir: str) -> dict[str, str]:
+    env: dict[str, str] = {}
+    if not os.environ.get("QC") and exe and os.path.isfile(exe):
+        q_bin_dir = os.path.dirname(os.path.abspath(exe))
+        q_root = os.path.dirname(q_bin_dir)
+        if os.path.basename(q_bin_dir) == "bin" and os.path.isdir(q_root):
+            env["QC"] = q_root
+    if not os.environ.get("QCSCRATCH"):
+        scr = os.path.join(work_dir, "qchem_scratch")
+        try:
+            os.makedirs(scr, exist_ok=True)
+        except OSError:
+            scr = work_dir
+        env["QCSCRATCH"] = scr
+    return env
+
+
 def _gaussian_env(exe: str, work_dir: str) -> dict[str, str]:
     env: dict[str, str] = {}
     exe_path = os.path.abspath(exe) if os.path.isabs(exe) else (_which_in_user_path(exe) or exe)
@@ -809,7 +1088,7 @@ def _gaussian_env(exe: str, work_dir: str) -> dict[str, str]:
         root_var = "g16root" if is_g16 else ("g09root" if is_g09 else "g03root")
         basis_var = "G16BASIS" if is_g16 else ("G09BASIS" if is_g09 else "G03BASIS")
         if not os.environ.get("GAUSS_EXEDIR"):
-            env["GAUSS_EXEDIR"] = f"{g_dir}/bsd:{g_dir}"
+            env["GAUSS_EXEDIR"] = f"{g_dir}/bsd{os.pathsep}{g_dir}"
             env[root_var] = g_root
             env["GAUSS_LEXEDIR"] = f"{g_dir}/linda-exe"
             env["GAUSS_ARCHDIR"] = f"{g_dir}/arch"
@@ -821,12 +1100,9 @@ def _gaussian_env(exe: str, work_dir: str) -> dict[str, str]:
         except OSError:
             scr_dir = work_dir
         env["GAUSS_SCRDIR"] = scr_dir
-        curr_path = os.environ.get("PATH", "")
-        if g_dir not in curr_path:
-            env["PATH"] = f"{g_root}/gauopen:{g_dir}/bsd:{g_dir}:{curr_path}"
-        curr_ld = os.environ.get("LD_LIBRARY_PATH", "")
-        if g_dir not in curr_ld:
-            env["LD_LIBRARY_PATH"] = f"{g_dir}/bsd:{g_dir}:{curr_ld}"
+        env["PATH"] = f"{g_root}/gauopen{os.pathsep}{g_dir}/bsd{os.pathsep}{g_dir}"
+        env["LD_LIBRARY_PATH"] = f"{g_dir}/bsd{os.pathsep}{g_dir}"
+        env["PGI_TERM"] = "trace,abort"
     return env
 
 
@@ -840,14 +1116,21 @@ def build_qm_command(
     info = detect_qm_executable(key, custom_route=custom_route)
     route_str = (info.resolved_path or _target_binary_names(key)[0]).strip()
     if os.path.isfile(route_str):
-        exe = route_str
+        exe = os.path.abspath(route_str)
         extra_args: list[str] = []
     else:
         tokens = shlex.split(route_str, posix=(os.name != "nt")) if route_str else []
-        exe = tokens[0] if tokens else key
-        extra_args = tokens[1:]
+        raw_exe = tokens[0] if tokens else key
+        resolved_exe = _which_in_user_path(raw_exe) or (raw_exe if os.path.isfile(raw_exe) else "")
+        exe = os.path.abspath(resolved_exe) if resolved_exe else raw_exe
+        extra_args = [
+            (os.path.abspath(_which_in_user_path(tok) or tok) if (tok.endswith("orca") and not os.path.isabs(tok) and _which_in_user_path(tok)) else tok)
+            for tok in tokens[1:]
+        ]
 
-    inp_str = str(input_file)
+    # Use relative filenames since QProcess workingDirectory is input_file.parent
+    # (critical for ORCA, which truncates paths containing spaces).
+    inp_arg = input_file.name
     stem_path = input_file.with_suffix("")
     use_stdin = False
     file_output_mode = False
@@ -860,28 +1143,37 @@ def build_qm_command(
             args: list[str] = []
             use_stdin = True
         else:
-            args = extra_args + [inp_str]
+            args = extra_args + [inp_arg]
+    elif key == "orca":
+        out_file = Path(f"{stem_path}.out")
+        extra_env = _resolve_orca_mpi_env(exe)
+        args = extra_args + [inp_arg]
     elif key == "pyscf":
         out_file = Path(f"{stem_path}.out")
-        args = extra_args + ["-u", inp_str]
+        args = extra_args + ["-u", inp_arg]
     elif key == "openlowdin":
         out_file = Path(f"{stem_path}.out")
-        args = extra_args + ["-i", inp_str]
+        args = extra_args + ["-i", inp_arg]
+    elif key == "xtb":
+        out_file = Path(f"{stem_path}.out")
+        extra_env = _xtb_env()
+        args = extra_args + [inp_arg]
     elif key == "qchem":
         out_file = Path(f"{stem_path}.out")
-        args = extra_args + [inp_str, str(out_file)]
+        extra_env = _qchem_env(exe, str(input_file.parent))
+        args = extra_args + [inp_arg, out_file.name]
         file_output_mode = True
     elif key == "psi4":
         out_file = Path(f"{stem_path}.out")
-        args = extra_args + [inp_str, str(out_file)]
+        args = extra_args + [inp_arg, out_file.name]
         file_output_mode = True
     elif key == "molpro":
         out_file = Path(f"{stem_path}.out")
-        args = extra_args + ["-o", str(out_file), inp_str]
+        args = extra_args + ["-o", out_file.name, inp_arg]
         file_output_mode = True
     else:
         out_file = Path(f"{stem_path}.out")
-        args = extra_args + [inp_str]
+        args = extra_args + [inp_arg]
 
     return exe, args, out_file, use_stdin, extra_env, file_output_mode
 
@@ -989,6 +1281,8 @@ class QMEnginesDialog(QDialog):
         btns.accepted.connect(self._save_and_accept)
         btns.rejected.connect(self.reject)
         vbox.addWidget(btns)
+        from theme_manager import fit_dialog_to_screen
+        fit_dialog_to_screen(self, 820, 480)
 
     def _refresh_row(self, key: str) -> None:
         ed = self._edits[key]
@@ -1051,3 +1345,175 @@ class QMEnginesDialog(QDialog):
         for key, ed in self._edits.items():
             save_qm_route(key, ed.text())
         self.accept()
+
+
+_RUNNABLE_SCRIPT_EXTS = {
+    ".sh", ".bash", ".zsh", ".ksh", ".fish",
+    ".bat", ".cmd", ".ps1",
+    ".js", ".mjs", ".cjs", ".ts",
+    ".rb", ".pl", ".r", ".jl", ".lua", ".php", ".go", ".awk", ".tcl",
+    ".c", ".cpp", ".cc", ".cxx", ".f90", ".f95",
+}
+
+_NON_SHEBANG_EXTS = {
+    ".tex", ".ltx", ".dtx", ".md", ".markdown",
+    ".html", ".htm", ".xhtml", ".svg",
+    ".csv", ".tsv", ".json", ".xyz", ".out", ".log",
+}
+
+
+def has_python_shebang(text: str) -> bool:
+    """Return True if the first line is a #! shebang invoking Python or PyPy."""
+    first = (text or "").splitlines()[0].strip() if (text or "").strip() else ""
+    if not first.startswith("#!"):
+        return False
+    low = first.lower()
+    return "python" in low or "pypy" in low
+
+
+def is_runnable_script(file_path: Path | None, text: str = "") -> bool:
+    """Return True if file_path or its #! shebang represents a runnable script/program."""
+    ext = file_path.suffix.lower() if file_path is not None else ""
+    if ext in _RUNNABLE_SCRIPT_EXTS:
+        return True
+    if ext in _NON_SHEBANG_EXTS:
+        return False
+    first = (text or "").splitlines()[0].strip() if (text or "").strip() else ""
+    return first.startswith("#!")
+
+
+def _resolve_shebang_command(
+    file_path: Path, text: str,
+) -> tuple[str | None, list[str], str, str | None]:
+    first = (text or "").splitlines()[0].strip()
+    if not first.startswith("#!"):
+        return None, [], "Script", f"Cannot run {file_path.name}: no interpreter or shebang found"
+    body = first[2:].strip()
+    try:
+        tokens = shlex.split(body)
+    except ValueError:
+        tokens = body.split()
+    if not tokens:
+        return None, [], "Script", f"Cannot run {file_path.name}: empty shebang"
+    if os.path.basename(tokens[0]) == "env":
+        idx = 1
+        while idx < len(tokens) and tokens[idx].startswith("-"):
+            idx += 1
+        if idx >= len(tokens):
+            return None, [], "Script", f"Cannot run {file_path.name}: missing command after env"
+        cmd_name = tokens[idx]
+        extra_args = tokens[idx + 1 :]
+    else:
+        cmd_name = tokens[0]
+        extra_args = tokens[1:]
+
+    resolved = _which_in_user_path(cmd_name) or (
+        cmd_name if os.path.isabs(cmd_name) and _check_binary(cmd_name) else None
+    )
+    if not resolved and os.path.isabs(cmd_name):
+        resolved = _which_in_user_path(os.path.basename(cmd_name))
+    if not resolved:
+        return None, [], os.path.basename(cmd_name), f"Cannot run {file_path.name}: '{cmd_name}' not found in PATH"
+    return resolved, extra_args + [str(file_path)], os.path.basename(cmd_name), None
+
+
+def build_script_command(
+    file_path: Path,
+    text: str = "",
+    platform_name: str | None = None,
+) -> tuple[str | None, list[str], str, str | None]:
+    """Build (exe, args, label, error_msg) to execute a script or single-file program."""
+    plat = platform_name or sys.platform
+    is_win = plat == "win32"
+    ext = file_path.suffix.lower()
+    fpath_str = str(file_path)
+
+    if ext in (".bat", ".cmd"):
+        if not is_win:
+            return None, [], "Batch", "Windows batch scripts (.bat/.cmd) require Windows"
+        return "cmd.exe", ["/c", fpath_str], "Batch", None
+
+    if ext == ".ps1":
+        pwsh = _which_in_user_path("pwsh")
+        if pwsh:
+            return pwsh, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fpath_str], "PowerShell", None
+        if is_win:
+            ps = _which_in_user_path("powershell") or "powershell.exe"
+            return ps, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fpath_str], "PowerShell", None
+        return None, [], "PowerShell", f"Cannot run {file_path.name}: 'pwsh' not found in PATH"
+
+    if ext in (".sh", ".bash", ".zsh", ".ksh", ".fish"):
+        shell_name = "bash" if ext == ".sh" else ext.lstrip(".")
+        label = shell_name
+        exe = _which_in_user_path(shell_name)
+        if not exe and ext == ".sh":
+            exe = _which_in_user_path("sh")
+        if not exe and is_win and ext in (".sh", ".bash"):
+            git_bash = "C:/Program Files/Git/bin/bash.exe"
+            if os.path.isfile(git_bash):
+                exe = git_bash
+        if not exe:
+            return None, [], label, f"Cannot run {file_path.name}: '{shell_name}' not found in PATH"
+        return exe, [fpath_str], label, None
+
+    if ext in (".js", ".mjs", ".cjs"):
+        for cand in ("node", "bun"):
+            exe = _which_in_user_path(cand)
+            if exe:
+                return exe, [fpath_str], cand, None
+        deno = _which_in_user_path("deno")
+        if deno:
+            return deno, ["run", fpath_str], "deno", None
+        return None, [], "Node.js", f"Cannot run {file_path.name}: 'node' not found in PATH"
+
+    if ext == ".ts":
+        for cand in ("tsx", "bun", "ts-node"):
+            exe = _which_in_user_path(cand)
+            if exe:
+                return exe, [fpath_str], cand, None
+        deno = _which_in_user_path("deno")
+        if deno:
+            return deno, ["run", fpath_str], "deno", None
+        return None, [], "TypeScript", f"Cannot run {file_path.name}: 'tsx' not found in PATH"
+
+    simple_map: dict[str, tuple[str, list[str], str]] = {
+        ".rb": ("ruby", [fpath_str], "Ruby"),
+        ".pl": ("perl", [fpath_str], "Perl"),
+        ".r": ("Rscript", [fpath_str], "R"),
+        ".jl": ("julia", [fpath_str], "Julia"),
+        ".lua": ("lua", [fpath_str], "Lua"),
+        ".php": ("php", [fpath_str], "PHP"),
+        ".go": ("go", ["run", fpath_str], "Go"),
+        ".awk": ("awk", ["-f", fpath_str], "AWK"),
+        ".tcl": ("tclsh", [fpath_str], "Tcl"),
+    }
+    if ext in simple_map:
+        bin_name, args, label = simple_map[ext]
+        exe = _which_in_user_path(bin_name)
+        if not exe:
+            return None, [], label, f"Cannot run {file_path.name}: '{bin_name}' not found in PATH"
+        return exe, args, label, None
+
+    compiled_map: dict[str, tuple[tuple[str, ...], str]] = {
+        ".c": (("cc", "gcc", "clang"), "C"),
+        ".cpp": (("c++", "g++", "clang++"), "C++"),
+        ".cc": (("c++", "g++", "clang++"), "C++"),
+        ".cxx": (("c++", "g++", "clang++"), "C++"),
+        ".f90": (("gfortran",), "Fortran"),
+        ".f95": (("gfortran",), "Fortran"),
+    }
+    if ext in compiled_map:
+        compilers, label = compiled_map[ext]
+        comp_exe = next((_which_in_user_path(c) for c in compilers if _which_in_user_path(c)), None)
+        if not comp_exe:
+            return None, [], label, f"Cannot run {file_path.name}: '{compilers[0]}' not found in PATH"
+        suffix = ".exe" if is_win else ""
+        out_bin = os.path.join(tempfile.gettempdir(), f"agemacs_run_{file_path.stem}{suffix}")
+        if is_win:
+            cmd_line = f'"{comp_exe}" "{fpath_str}" -o "{out_bin}" && "{out_bin}"'
+            return "cmd.exe", ["/c", cmd_line], label, None
+        sh_exe = _which_in_user_path("sh") or "/bin/sh"
+        cmd_line = f"{shlex.quote(comp_exe)} {shlex.quote(fpath_str)} -o {shlex.quote(out_bin)} && {shlex.quote(out_bin)}"
+        return sh_exe, ["-c", cmd_line], label, None
+
+    return _resolve_shebang_command(file_path, text)

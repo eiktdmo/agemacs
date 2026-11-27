@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -439,6 +440,38 @@ def find_chem_outline_items(text: str) -> list[tuple[int, str]]:
     return items
 
 
+def _find_agymolden_appimage(search_dirs: list[Path]) -> str | None:
+    """Search candidate directories for an AgyMolden AppImage (newest mtime first)."""
+    if os.name == "nt":
+        return None
+    matches: list[tuple[float, str]] = []
+    seen: set[Path] = set()
+    for d in search_dirs:
+        if not d or not d.is_dir():
+            continue
+        try:
+            rd = d.resolve()
+        except OSError:
+            rd = d
+        if rd in seen:
+            continue
+        seen.add(rd)
+        try:
+            for appimg in rd.glob("AgyMolden*.AppImage"):
+                if appimg.is_file():
+                    try:
+                        mt = appimg.stat().st_mtime
+                    except OSError:
+                        mt = 0.0
+                    matches.append((mt, str(appimg)))
+        except OSError:
+            continue
+    if not matches:
+        return None
+    matches.sort(reverse=True)
+    return matches[0][1]
+
+
 def _resolve_agymolden_in_dir(d: Path) -> list[str] | None:
     if not d.is_dir():
         return None
@@ -541,6 +574,12 @@ def find_agymolden_command(extra_dirs: list[Path] | None = None) -> list[str] | 
                         return found
         except OSError:
             continue
+
+    appimg = _find_agymolden_appimage(
+        [r for r in roots if isinstance(r, Path)] + [home / "Applications", Path("/opt")]
+    )
+    if appimg:
+        return [appimg]
 
     if os.name == "nt":
         for desk in (home / "Desktop", home / "OneDrive" / "Desktop"):
@@ -726,12 +765,18 @@ class ChemToolsMixin:
             act_t.triggered.connect(lambda _c=False, t=tmpl: self.editor.textCursor().insertText(t))
             tmpl_menu.addAction(act_t)
 
-    def _launch_or_send_agymolden(self, file_path: Path, prompt_if_missing: bool = True) -> bool:
+    def _launch_or_send_agymolden(
+        self,
+        file_path: Path,
+        prompt_if_missing: bool = True,
+        _server_name: str = "agymolden_companion_ipc",
+    ) -> bool:
         """Send file_path to a running AgyMolden via IPC, or launch AgyMolden as a fallback."""
+        abs_file = str(file_path.resolve())
         sock = QLocalSocket(self)
-        sock.connectToServer("agymolden_companion_ipc")
+        sock.connectToServer(_server_name)
         if sock.waitForConnected(800):
-            payload = json.dumps({"action": "open", "file": str(file_path)}).encode("utf-8")
+            payload = json.dumps({"action": "open", "file": abs_file}).encode("utf-8")
             sock.write(payload)
             sock.flush()
             sock.waitForBytesWritten(800)
@@ -757,8 +802,18 @@ class ChemToolsMixin:
             from qm_runner import build_clean_subprocess_env
             cwd = str(Path(cmd[-1]).parent) if cmd[-1].endswith("run.py") else str(Path(cmd[0]).parent)
             env = build_clean_subprocess_env(cmd[0])
+            env.pop("QT_QPA_PLATFORM", None)
             launch_cmd = (["cmd", "/c", cmd[0]] + cmd[1:]) if (os.name == "nt" and cmd[0].lower().endswith(".bat")) else cmd
-            subprocess.Popen(launch_cmd + [str(file_path)], cwd=cwd, env=env)
+            popen_kwargs: dict[str, object] = {
+                "cwd": cwd,
+                "env": env,
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            if os.name != "nt":
+                popen_kwargs["start_new_session"] = True
+            subprocess.Popen(launch_cmd + [abs_file], **popen_kwargs)
             return True
 
         self.statusBar().showMessage("AgyMolden not found (set AGYMOLDEN_DIR or add agymolden to PATH)", 3500)
@@ -804,8 +859,17 @@ class ChemToolsMixin:
 
     def open_in_agymolden(self) -> None:
         if not self.current_file:
-            self.statusBar().showMessage("Save or open a structure/output file first", 2500)
+            raw = self.editor.toPlainText().strip()
+            if not raw:
+                self.statusBar().showMessage("Save or open a structure/output file first", 2500)
+                return
+            tmp = Path(tempfile.gettempdir()) / "agemacs_unsaved.xyz"
+            tmp.write_text(raw + "\n", encoding="utf-8")
+            if self._launch_or_send_agymolden(tmp):
+                self.statusBar().showMessage("Opened unsaved buffer in AgyMolden", 2500)
             return
+        if self.editor.document().isModified():
+            self.save_file()
         if self._launch_or_send_agymolden(self.current_file):
             self.statusBar().showMessage(f"Opened {self.current_file.name} in AgyMolden", 2500)
 
@@ -853,6 +917,8 @@ class ChemToolsMixin:
         row.addStretch(1)
         row.addWidget(btn_close)
         lay.addLayout(row)
+        from theme_manager import fit_dialog_to_screen
+        fit_dialog_to_screen(dlg, 520, 340)
         dlg.exec()
 
     def chem_extract_geometry(self) -> None:
@@ -887,6 +953,8 @@ class ChemToolsMixin:
         btn = QPushButton("Jump to Selected Line")
         btn.clicked.connect(lambda: (self.editor.goto_line(lst.currentItem().data(256)) if lst.currentItem() else None, dlg.accept()))
         lay.addWidget(btn)
+        from theme_manager import fit_dialog_to_screen
+        fit_dialog_to_screen(dlg, 540, 260)
         dlg.exec()
 
     def chem_convert_units(self) -> None:
@@ -969,7 +1037,6 @@ class ChemToolsMixin:
             return
         dlg = QDialog(self)
         dlg.setWindowTitle("Relative Energies & Boltzmann Weights (298.15 K)")
-        dlg.resize(620, 340)
         lay = QVBoxLayout(dlg)
         txt = QTextEdit()
         txt.setReadOnly(True)
@@ -987,6 +1054,8 @@ class ChemToolsMixin:
         row.addStretch(1)
         row.addWidget(btn_close)
         lay.addLayout(row)
+        from theme_manager import fit_dialog_to_screen
+        fit_dialog_to_screen(dlg, 620, 340)
         dlg.exec()
 
     def chem_extract_last_xyz_frame(self) -> None:
@@ -1018,18 +1087,99 @@ class ChemToolsMixin:
         proc = getattr(self, "_qm_process", None)
         if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
             proc.kill()
+            if hasattr(self, "_set_run_button_running"):
+                self._set_run_button_running(False)
             self.statusBar().showMessage("Stopped running QM job", 3000)
         else:
             self.statusBar().showMessage("No QM job is currently running", 2000)
 
-    def run_qm_input(self, forced_code: str | None = None) -> bool:
+    def _start_streaming_process(
+        self,
+        exe: str,
+        args: list[str],
+        work_dir: str,
+        out_ed,
+        label: str,
+        clean_env: dict[str, str],
+        on_chunk=None,
+        on_finished=None,
+        stdin_file: str | None = None,
+    ) -> QProcess | None:
+        """Launch an async QProcess with clean env, merged output streaming, and Run/Stop button sync."""
+        qproc = QProcess(self)
+        qproc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        qproc.setWorkingDirectory(work_dir)
+        qenv = QProcessEnvironment()
+        for k, v in clean_env.items():
+            qenv.insert(k, v)
+        qproc.setProcessEnvironment(qenv)
+        if stdin_file:
+            qproc.setStandardInputFile(stdin_file)
+        self._qm_process = qproc
+        if hasattr(self, "_set_run_button_running"):
+            self._set_run_button_running(True)
+
+        def _append_chunk(chunk: str) -> None:
+            if not chunk:
+                return
+            sb = out_ed.verticalScrollBar()
+            at_bottom = sb.value() >= max(0, sb.maximum() - 24)
+            c = out_ed.textCursor()
+            c.movePosition(QTextCursor.MoveOperation.End)
+            c.insertText(chunk)
+            if at_bottom:
+                sb.setValue(sb.maximum())
+
+        def _on_ready_read() -> None:
+            raw = bytes(qproc.readAllStandardOutput()).decode("utf-8", errors="replace")
+            if not raw:
+                return
+            if on_chunk is not None:
+                on_chunk(raw, _append_chunk)
+            else:
+                _append_chunk(raw)
+
+        def _on_error(err) -> None:
+            _append_chunk(f"\n# Process error ({err}): {qproc.errorString()}\n")
+            self.statusBar().showMessage(f"{label} process error: {qproc.errorString()}", 5000)
+
+        def _handle_finished(exit_code: int, exit_status) -> None:
+            _on_ready_read()
+            if self._qm_process is qproc:
+                self._qm_process = None
+            if hasattr(self, "_set_run_button_running"):
+                self._set_run_button_running(False)
+            if on_finished is not None:
+                on_finished(exit_code, exit_status, _append_chunk)
+
+        qproc.readyReadStandardOutput.connect(_on_ready_read)
+        qproc.errorOccurred.connect(_on_error)
+        qproc.finished.connect(_handle_finished)
+        qproc.start(exe, args)
+        if not qproc.waitForStarted(3000):
+            _append_chunk(f"\n# Failed to start {label}: {exe}\n# {qproc.errorString()}\n")
+            if self._qm_process is qproc:
+                self._qm_process = None
+            if hasattr(self, "_set_run_button_running"):
+                self._set_run_button_running(False)
+            self.statusBar().showMessage(f"Failed to start {label}: {exe} ({qproc.errorString()})", 5000)
+            return None
+        return qproc
+
+    def run_qm_input(self, forced_code: str | None = None, _force_single_core: bool = False) -> bool:
         """Detect QM program from current input, run it asynchronously, and stream output to right pane."""
         from qm_runner import (
             QM_CODE_DISPLAY,
+            _which_in_user_path,
             build_clean_subprocess_env,
             build_qm_command,
+            cleanup_orca_stale_files,
             detect_qm_executable,
             detect_qm_input_code,
+            has_working_mpi,
+            is_mpi_failure_output,
+            orca_requested_nprocs,
+            rewrite_orca_input_single_core,
         )
 
         proc = getattr(self, "_qm_process", None)
@@ -1058,17 +1208,43 @@ class ChemToolsMixin:
             if not info.found:
                 return False
 
+        orig_input_file = self.current_file
+        run_input_file = orig_input_file
+        run_single_core = False
+        req_nprocs = 1
+        serial_inp: Path | None = None
+
+        if code_key == "orca":
+            cleanup_orca_stale_files(orig_input_file)
+            try:
+                inp_text = orig_input_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                inp_text = self.editor.toPlainText()
+            req_nprocs = orca_requested_nprocs(inp_text)
+            run_single_core = _force_single_core or (req_nprocs > 1 and not has_working_mpi())
+            if run_single_core:
+                serial_inp = orig_input_file.parent / f"{orig_input_file.stem}__serial.inp"
+                serial_inp.write_text(rewrite_orca_input_single_core(inp_text), encoding="utf-8")
+                run_input_file = serial_inp
+
         exe, args, output_file, use_stdin, extra_env, file_output_mode = build_qm_command(
             code_key,
-            self.current_file,
+            run_input_file,
         )
+        if run_single_core and serial_inp is not None:
+            output_file = orig_input_file.with_suffix(".out")
         disp = QM_CODE_DISPLAY.get(code_key, code_key.upper())
         self._last_qm_output_file = output_file
         out_ed = self._get_or_create_right_pane(
             output_file=output_file,
             title=f"{output_file.name} [Running]",
         )
-        out_ed.setPlainText(f"# Running {disp}: {exe} {' '.join(args)}\n# Output -> {output_file.name}\n\n")
+        header_note = (
+            f"# Note: MPI unavailable or failed — automatically running ORCA on 1 core (serial mode)\n"
+            if run_single_core
+            else ""
+        )
+        out_ed.setPlainText(f"# Running {disp}: {exe} {' '.join(args)}\n{header_note}# Output -> {output_file.name}\n\n")
         out_ed.document().setModified(False)
 
         out_fh = None
@@ -1076,40 +1252,17 @@ class ChemToolsMixin:
             try:
                 out_fh = open(output_file, "w", encoding="utf-8", errors="replace")
             except OSError as exc:
+                if serial_inp is not None and serial_inp.is_file():
+                    serial_inp.unlink(missing_ok=True)
                 self.statusBar().showMessage(f"Cannot write {output_file.name}: {exc}", 4000)
                 return False
 
-        qproc = QProcess(self)
-        qproc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        qproc.setWorkingDirectory(str(self.current_file.parent))
         clean_env = build_clean_subprocess_env(exe, extra_env)
-        qenv = QProcessEnvironment()
-        for k, v in clean_env.items():
-            qenv.insert(k, v)
-        qproc.setProcessEnvironment(qenv)
-        if use_stdin:
-            qproc.setStandardInputFile(str(self.current_file))
-
-        self._qm_process = qproc
         self._qm_out_fh = out_fh
         self._qm_tail_pos = 0
         self._qm_tail_timer = None
 
-        def _append_chunk(chunk: str) -> None:
-            if not chunk:
-                return
-            sb = out_ed.verticalScrollBar()
-            at_bottom = sb.value() >= max(0, sb.maximum() - 24)
-            c = out_ed.textCursor()
-            c.movePosition(QTextCursor.MoveOperation.End)
-            c.insertText(chunk)
-            if at_bottom:
-                sb.setValue(sb.maximum())
-
-        def _on_ready_read() -> None:
-            raw = bytes(qproc.readAllStandardOutput()).decode("utf-8", errors="replace")
-            if not raw:
-                return
+        def _on_chunk(raw: str, append_fn) -> None:
             if self._qm_out_fh is not None:
                 try:
                     self._qm_out_fh.write(raw)
@@ -1117,7 +1270,7 @@ class ChemToolsMixin:
                 except OSError:
                     pass
             if not file_output_mode:
-                _append_chunk(raw)
+                append_fn(raw)
 
         def _tail_output_file() -> None:
             if not output_file.is_file():
@@ -1128,7 +1281,13 @@ class ChemToolsMixin:
                     chunk = fh.read()
                     self._qm_tail_pos = fh.tell()
                 if chunk:
-                    _append_chunk(chunk)
+                    sb = out_ed.verticalScrollBar()
+                    at_bottom = sb.value() >= max(0, sb.maximum() - 24)
+                    c = out_ed.textCursor()
+                    c.movePosition(QTextCursor.MoveOperation.End)
+                    c.insertText(chunk)
+                    if at_bottom:
+                        sb.setValue(sb.maximum())
             except OSError:
                 pass
 
@@ -1139,8 +1298,7 @@ class ChemToolsMixin:
             tail_timer.start()
             self._qm_tail_timer = tail_timer
 
-        def _on_finished(exit_code: int, _exit_status) -> None:
-            _on_ready_read()
+        def _on_qm_finished(exit_code: int, _exit_status, append_chunk) -> None:
             if self._qm_tail_timer is not None:
                 self._qm_tail_timer.stop()
                 self._qm_tail_timer = None
@@ -1153,6 +1311,66 @@ class ChemToolsMixin:
                 self._qm_out_fh = None
             if file_output_mode:
                 _tail_output_file()
+            if serial_inp is not None:
+                serial_stem = serial_inp.with_suffix("")
+                orig_stem = orig_input_file.with_suffix("")
+                for art_ext in (".gbw", ".xyz", ".opt", ".molden", ".molden.input", ".hess", ".property.txt"):
+                    src_art = Path(f"{serial_stem}{art_ext}")
+                    if src_art.is_file():
+                        try:
+                            shutil.move(str(src_art), str(Path(f"{orig_stem}{art_ext}")))
+                        except OSError:
+                            pass
+                serial_inp.unlink(missing_ok=True)
+            if exit_code != 0 and code_key == "orca" and req_nprocs > 1 and not run_single_core and is_mpi_failure_output(out_ed.toPlainText()):
+                append_chunk("\n# Parallel MPI failed — automatically retrying ORCA on 1 core (serial mode)...\n")
+                self.statusBar().showMessage("ORCA MPI failed; retrying on 1 core...", 4000)
+                QTimer.singleShot(50, lambda: self.run_qm_input(forced_code="orca", _force_single_core=True))
+                return
+            if exit_code == 0 and code_key == "orca":
+                stem_path = orig_input_file.with_suffix("")
+                gbw_file = Path(f"{stem_path}.gbw")
+                orca_dir = os.path.dirname(exe) if os.path.isfile(exe) else ""
+                mkl_name = "orca_2mkl.exe" if os.name == "nt" else "orca_2mkl"
+                orca_2mkl = (os.path.join(orca_dir, mkl_name) if orca_dir else None)
+                if not (orca_2mkl and os.path.isfile(orca_2mkl)):
+                    orca_2mkl = _which_in_user_path(mkl_name)
+                if gbw_file.is_file() and orca_2mkl and os.path.isfile(orca_2mkl):
+                    try:
+                        subprocess.run(
+                            [orca_2mkl, stem_path.name, "-molden"],
+                            cwd=str(orig_input_file.parent),
+                            env=clean_env,
+                            capture_output=True,
+                            timeout=30,
+                        )
+                        molden_inp = Path(f"{stem_path}.molden.input")
+                        molden_std = Path(f"{stem_path}.molden")
+                        if molden_inp.is_file():
+                            shutil.copy2(molden_inp, molden_std)
+                    except (subprocess.SubprocessError, OSError):
+                        pass
+            elif exit_code == 0 and code_key == "gaussian":
+                stem_path = orig_input_file.with_suffix("")
+                for chk_cand in (Path(f"{stem_path}.chk"), orig_input_file.parent / "checkpoint.chk"):
+                    if chk_cand.is_file():
+                        g_dir = os.path.dirname(exe) if os.path.isfile(exe) else ""
+                        fchk_name = "formchk.exe" if os.name == "nt" else "formchk"
+                        formchk_bin = (os.path.join(g_dir, fchk_name) if g_dir else None)
+                        if not (formchk_bin and os.path.isfile(formchk_bin)):
+                            formchk_bin = _which_in_user_path(fchk_name)
+                        if formchk_bin and os.path.isfile(formchk_bin):
+                            try:
+                                subprocess.run(
+                                    [formchk_bin, chk_cand.name, f"{stem_path.name}.fchk"],
+                                    cwd=str(orig_input_file.parent),
+                                    env=clean_env,
+                                    capture_output=True,
+                                    timeout=30,
+                                )
+                            except (subprocess.SubprocessError, OSError):
+                                pass
+                        break
             out_ed._file_path = output_file
             out_ed.document().setModified(False)
             right_pane = self._pane_for_editor(out_ed)
@@ -1162,17 +1380,25 @@ class ChemToolsMixin:
                 self.qm_nav.load_text(out_ed.toPlainText(), output_file)
             self.statusBar().showMessage(f"{disp} finished (exit {exit_code}) -> {output_file.name}", 5000)
 
-        qproc.readyReadStandardOutput.connect(_on_ready_read)
-        qproc.finished.connect(_on_finished)
-        qproc.start(exe, args)
-        if not qproc.waitForStarted(2000):
+        if self._start_streaming_process(
+            exe,
+            args,
+            str(orig_input_file.parent),
+            out_ed,
+            disp,
+            clean_env,
+            on_chunk=_on_chunk,
+            on_finished=_on_qm_finished,
+            stdin_file=str(orig_input_file) if use_stdin else None,
+        ) is None:
             if self._qm_out_fh is not None:
                 self._qm_out_fh.close()
                 self._qm_out_fh = None
             if self._qm_tail_timer is not None:
                 self._qm_tail_timer.stop()
                 self._qm_tail_timer = None
-            self.statusBar().showMessage(f"Failed to start {disp}: {exe}", 4000)
+            if serial_inp is not None:
+                serial_inp.unlink(missing_ok=True)
             return False
 
         self.statusBar().showMessage(f"Running {disp} -> {output_file.name}...", 4000)
@@ -1205,8 +1431,16 @@ class ChemToolsMixin:
             if not info.found:
                 return False
 
-        exe = info.resolved_path
-        args = ["-u", str(script_path)]
+        resolved_str = info.resolved_path.strip()
+        if os.path.isfile(resolved_str):
+            exe = resolved_str
+            extra_args: list[str] = []
+        else:
+            tokens = shlex.split(resolved_str, posix=(os.name != "nt")) if resolved_str else []
+            exe = tokens[0] if tokens else resolved_str
+            extra_args = tokens[1:]
+        args = extra_args + ["-u", str(script_path)]
+        clean_env = build_clean_subprocess_env(exe)
         out_ed = self._get_or_create_right_pane(
             title=f"{script_path.name} [Running]",
             scratch_key=f"py_run:{script_path.resolve()}",
@@ -1214,47 +1448,73 @@ class ChemToolsMixin:
         out_ed.setPlainText(f"# Running Python: {exe} {' '.join(args)}\n\n")
         out_ed.document().setModified(False)
 
-        qproc = QProcess(self)
-        qproc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        qproc.setWorkingDirectory(str(script_path.parent))
-        clean_env = build_clean_subprocess_env(exe)
-        qenv = QProcessEnvironment()
-        for k, v in clean_env.items():
-            qenv.insert(k, v)
-        qproc.setProcessEnvironment(qenv)
-        self._qm_process = qproc
-
-        def _append_chunk(chunk: str) -> None:
-            if not chunk:
-                return
-            sb = out_ed.verticalScrollBar()
-            at_bottom = sb.value() >= max(0, sb.maximum() - 24)
-            c = out_ed.textCursor()
-            c.movePosition(QTextCursor.MoveOperation.End)
-            c.insertText(chunk)
-            if at_bottom:
-                sb.setValue(sb.maximum())
-
-        def _on_ready_read() -> None:
-            raw = bytes(qproc.readAllStandardOutput()).decode("utf-8", errors="replace")
-            if raw:
-                _append_chunk(raw)
-
-        def _on_finished(exit_code: int, _exit_status) -> None:
-            _on_ready_read()
+        def _on_py_finished(exit_code: int, _exit_status, _append_chunk) -> None:
             out_ed.document().setModified(False)
             right_pane = self._pane_for_editor(out_ed)
             if right_pane is not None:
                 right_pane.title_label.setText(f"{script_path.name} [Exit {exit_code}]")
             self.statusBar().showMessage(f"Python finished (exit {exit_code}): {script_path.name}", 5000)
 
-        qproc.readyReadStandardOutput.connect(_on_ready_read)
-        qproc.finished.connect(_on_finished)
-        qproc.start(exe, args)
-        if not qproc.waitForStarted(2000):
-            self.statusBar().showMessage(f"Failed to start Python: {exe}", 4000)
+        if self._start_streaming_process(
+            exe,
+            args,
+            str(script_path.parent),
+            out_ed,
+            "Python",
+            clean_env,
+            on_finished=_on_py_finished,
+        ) is None:
             return False
 
         self.statusBar().showMessage(f"Running {script_path.name}...", 4000)
+        self.editor.setFocus()
+        return True
+
+    def run_script_document(self) -> bool:
+        """Run a shell/batch/PowerShell/Node/Ruby/Perl/compiled script asynchronously in right pane."""
+        from qm_runner import build_clean_subprocess_env, build_script_command
+
+        proc = getattr(self, "_qm_process", None)
+        if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
+            self.statusBar().showMessage("A job is already running (use Chem -> Stop Running QM Job)", 3500)
+            return False
+
+        if not self.save_file() or self.current_file is None:
+            return False
+
+        script_path = self.current_file
+        exe, args, label, error_msg = build_script_command(script_path, self.editor.toPlainText())
+        if exe is None:
+            self.statusBar().showMessage(error_msg or f"Cannot run {script_path.name}", 5000)
+            return False
+
+        out_ed = self._get_or_create_right_pane(
+            title=f"{script_path.name} [Running]",
+            scratch_key=f"script_run:{script_path.resolve()}",
+        )
+        out_ed.setPlainText(f"# Running {label}: {exe} {' '.join(args)}\n\n")
+        out_ed.document().setModified(False)
+
+        clean_env = build_clean_subprocess_env(exe)
+
+        def _on_script_finished(exit_code: int, _exit_status, _append_chunk) -> None:
+            out_ed.document().setModified(False)
+            right_pane = self._pane_for_editor(out_ed)
+            if right_pane is not None:
+                right_pane.title_label.setText(f"{script_path.name} [Exit {exit_code}]")
+            self.statusBar().showMessage(f"{label} finished (exit {exit_code}): {script_path.name}", 5000)
+
+        if self._start_streaming_process(
+            exe,
+            args,
+            str(script_path.parent),
+            out_ed,
+            label,
+            clean_env,
+            on_finished=_on_script_finished,
+        ) is None:
+            return False
+
+        self.statusBar().showMessage(f"Running {script_path.name} ({label})...", 4000)
         self.editor.setFocus()
         return True
