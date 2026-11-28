@@ -1,0 +1,59 @@
+---
+name: agemacs-workflow
+description: >-
+  Maintainer runbook and cross-OS checklist for AgyEditor (agemacs). Use when
+  setting up local/global agemacs executables and Desktop/Applications launchers,
+  updating real-time/async collaboration (Cloudflare WebSocket relay or Tailscale),
+  fixing Qt6 dark/light mode or Python 3.10+ compatibility issues, adding proactive
+  self-service dependency notices, or packaging/uploading distribution .zip bundles
+  on explicit user request.
+---
+
+# AgyEditor (`agemacs`) Maintainer & Cross-OS Workflow
+
+## 1. Canonical Location & Global Install
+- **Canonical repo**: `/home/andres/Programs/agemacs` (branch `main`).
+- Never hardcode `Desktop` or `Insync` paths in source files (`chem_tools.py`, `README.md`).
+- **No Conda / Anaconda**: Use standard Python `>=3.9` and `.venv`.
+- **Global CLI & Launchers (Linux/macOS/Windows)**:
+  - `./install.sh` links `~/.local/bin/agemacs -> <repo>/agemacs`, creates `~/.local/share/applications/agemacs.desktop`, and ensures `~/.local/bin` is in `PATH`.
+  - Every OS installer (`install.sh`, `windows-installer.bat`) must create both a **Desktop one-click runner** and an **Applications / Start Menu entry**.
+
+## 2. Cross-OS Compatibility & Safety Rules
+1. **Python >= 3.10 Syntax**:
+   - Never put backslashes inside `{...}` in f-strings (breaks Python 3.10 on Ubuntu 22.04 / WSL).
+   - Verify before every release:
+     ```bash
+     python3 -c "import ast, pathlib; [ast.parse(p.read_text(), filename=str(p), feature_version=(3,10)) for p in pathlib.Path('.').rglob('*.py') if '.venv' not in p.parts]"
+     ```
+2. **Qt6 Dark & Light Themes**:
+   - Style `QApplication.instance()` in `MainWindow.set_theme()` with explicit `color`, `background-color`, `selection-background-color`, `selection-color`, `QToolBar`, `QToolButton`, `QMenu`, `QDialog`, `QTreeView`, `QListWidget`, `QComboBox`, `QHeaderView::section`, and `QToolTip`.
+   - Always set `selection-color` on `QPlainTextEdit` in `CodeEditor.set_theme()`.
+   - Test both dark and light modes so buttons/icons/labels never become invisible; keep `Share` and `Join` near the left of the toolbar so they never clip behind `>>`.
+3. **Subprocess, Encoding & File Safety**:
+   - Use `sys.executable` (quoted) rather than bare `python3` when running `.py` scripts.
+   - Never silently revert a file changed on disk by another program; never crash on non-UTF-8 output from LaTeX or QM tools.
+   - Pre-fill `<room>.tex` / `document.tex` in `save_file_as()` so LaTeX compilation works immediately after saving from an untitled/collab buffer.
+
+## 3. Proactive Self-Service Dependency Notices
+- Anticipate missing tools (e.g., LaTeX/`pdflatex`, `mpirun`, QM binaries, `agymol` companion) and present clear, actionable in-app notices with 1-click install prompts or exact OS commands so students can resolve issues themselves without messaging the maintainer.
+
+## 4. Collaboration Architecture (Overleaf Replacement)
+- **Primary (1-Click Cloud Relay — `wss://`, no Tailscale needed)**:
+  - Cloudflare Worker + Durable Objects in `relay/worker.js` & `relay/wrangler.toml` persists rooms 24/7 for both synchronous and asynchronous editing.
+  - Deploy updates to Cloudflare (only when `relay/worker.js` changes): `cd relay && npx wrangler deploy`.
+  - Keep `.wrangler/` in `.gitignore`.
+- **Local / Tailscale Fallback**:
+  - `collab_server.py` (TCP) and `relay/ws_relay.py` (local stdlib WebSocket).
+  - `Tools -> Collab Setup (Tailscale)...` uses `TerminalPane` on Linux/macOS (`&& exit`) and `cmd /k` on Windows.
+- **Multi-User Cursors**:
+  - `CodeEditor.paintEvent()` draws Overleaf-style 2px colored vertical carets + floating name badges; `CollabClient` broadcasts throttled `cursor` messages (100 ms).
+
+## 5. On-Request Packaging & Verification Checklist
+- Run after code changes before pushing:
+  ```bash
+  QT_QPA_PLATFORM=offscreen .venv/bin/python test_agemacs.py
+  .venv/bin/python doctor.py
+  ```
+- **Only** run `./scripts/make_oneclick_bundle.sh` or upload distribution `.zip` bundles to GitHub when the user **explicitly requests** it.
+- Keep zip naming/layout unified with `agymol`, keep CI manual-only (`workflow_dispatch`) for heavy builds, and ensure `README.md` stays in `pyproject.toml` `[tool.setuptools.data-files]`.

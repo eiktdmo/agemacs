@@ -6,10 +6,15 @@ on:
       - 'v*'
   workflow_dispatch:
 
+concurrency:
+  group: release-oneclick-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   bundle:
     name: Build & Release One-Click Universal Bundle
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
 
@@ -34,11 +39,12 @@ jobs:
           ./scripts/make_oneclick_bundle.sh
 
       - name: Upload Artifact
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: Agemacs_OneClick_Bundle
           path: Agemacs_OneClick_Bundle.zip
-          retention-days: 7
+          retention-days: 1
           if-no-files-found: error
 
       - name: Create GitHub Release

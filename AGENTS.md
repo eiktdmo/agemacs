@@ -1,0 +1,59 @@
+# AgyEditor (`agemacs`) Project Rules
+
+## 1. Purpose & Ecosystem Role
+
+- **AgyEditor (`agemacs`)** is a scientific text, LaTeX, Markdown, and Quantum Chemistry (QM) companion editor with a QM Output Navigator, QM Runner, and real-time/async collaboration.
+- Its independent companion application is **AgyMolden (`agymol`)** (`/home/andres/Programs/agymolden`). Keep the two repositories separate, but treat **cross-app compatibility** as a first-class contract: never change IPC payloads, CLI invocation, bundle discovery, or QM diagnostic conventions without checking how `agymol` interacts with them.
+
+## 2. Codebase Map
+
+- **Core editor & UI**:
+  - `editor.py`, `mainwindow.py`, `codeeditor.py`, `editor_widgets.py`, `highlighter.py`, `keybindings.py`, `keymodes.py`, `command_palette.py`.
+- **Companion & QM modules**:
+  - `chem_tools.py`: `find_agymolden_command()`, `_resolve_agymolden_in_dir()`, `agymol` discovery (`PATH`, AppImage, Windows bundle `agymolden_env/Scripts/agymolden.exe`, `AGYMOLDEN_DIR`).
+  - `mainwindow.py`: `agemacs_companion_ipc` (`QLocalServer`) listener, `open_calculation_in_agymolden`, `_open_xyz_text_in_agymolden`, `_resolve_agymolden_calc_file`.
+  - `qm_navigator.py`: QM Output Navigator (ORCA, openLOWDIN, PySCF/newBRORSEN, Gaussian, Psi4, Q-Chem) + QC Doctor diagnostic parity with `agymol`.
+  - `qm_runner.py`: Async QM/Python execution (`Ctrl+Enter`).
+- **LaTeX, preview & terminal**:
+  - `tex_tools.py`, `pdf_pane.py` (zero-Pillow `pypdfium2`), `preview_pane.py`, `terminal_pane.py`.
+- **Collaboration**:
+  - `collab_client.py`, `collab_project.py`, `collab_server.py`, `relay/` (Cloudflare Worker + local WebSocket relay).
+- **Installers & verification**:
+  - `install.sh`, `install.bat`, `agemacs`, `agemacs.bat`, `agemacs.command`, `doctor.py`, `test_agemacs.py`, `pyproject.toml`, `scripts/make_oneclick_bundle.sh`.
+
+## 3. Non-Negotiable Invariants ("Never Break These")
+
+1. **No Conda / Anaconda**:
+   - All installers must work with standard Python `>=3.9` and `.venv` — never require Conda or Anaconda. Never hardcode `Desktop` or `Insync` paths in source files.
+2. **Python >= 3.10 Syntax Compatibility**:
+   - Never put backslashes inside `{...}` in f-strings (breaks Python 3.10 on Ubuntu 22.04 / WSL).
+3. **Qt6 Dark & Light Themes**:
+   - Style `QApplication.instance()` in `MainWindow.set_theme()` with explicit readable foreground, background, and selection colors across all widgets (`QToolBar`, `QToolButton`, `QMenu`, `QDialog`, `QTreeView`, `QListWidget`, `QComboBox`, `QHeaderView::section`, `QToolTip`, `QPlainTextEdit`).
+   - Always test both dark and light modes so buttons, icons, and labels never disappear.
+4. **File Safety & Encoding**:
+   - Never silently revert a file changed on disk by another program.
+   - Never crash on non-UTF-8 output from LaTeX or QM tools.
+   - Use `sys.executable` (quoted) when running `.py` scripts.
+5. **Companion Compatibility with `agymol`**:
+   - Any change to `agemacs_companion_ipc`, CLI arguments, `chem_tools.py`, `qm_navigator.py`, `qm_runner.py`, or bundle paths MUST be checked against `/home/andres/Programs/agymolden` (`agymolden/companion.py`, `agymolden/calc_runner/diagnostics.py`).
+6. **Uninstalled QM Codes Rule**:
+   - When updating `qm_navigator.py` or `qm_runner.py` for QM codes not installed locally, cross-check authoritative companion reference codes (`cclib`, `ASE`, `QCEngine`, official documentation) and add fixture-based tests in `test_agemacs.py`.
+7. **Unified Distribution & One-Click Launchers**:
+   - Share consistent `.zip` naming structure and internal layout/features with `agymol`.
+   - Every OS installer must create both a **Desktop one-click launcher** and an **Applications / Start Menu entry** so users can launch directly after installing.
+8. **Proactive Self-Service Notices**:
+   - Anticipate missing tools/dependencies (e.g., LaTeX, MPI/`mpirun`, QM binaries, `agymol` companion) and present clear, actionable in-app notices with 1-click install/fix prompts or exact OS commands so students can resolve issues themselves without messaging the maintainer.
+9. **Clean, Low-Usage GitHub & On-Request Zip Builds**:
+   - Keep CI lightweight and manual-only (`workflow_dispatch`) for heavy/cross-OS builds to stay well under the 0.5 GB Actions storage limit.
+   - Store rules (`AGENTS.md`) and skills (`.agents/skills/*/SKILL.md`) inside the Git repo so `git pull` / `git push` syncs them across all machines.
+   - Only generate, update, or upload distribution `.zip` files to GitHub when the user explicitly requests it.
+
+## 4. Verification Commands
+
+Run after code changes before declaring work complete:
+
+```bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python test_agemacs.py
+.venv/bin/python doctor.py
+python3 -c "import ast, pathlib; [ast.parse(p.read_text(), filename=str(p), feature_version=(3,10)) for p in pathlib.Path('.').rglob('*.py') if '.venv' not in p.parts]"
+```
