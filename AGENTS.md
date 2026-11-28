@@ -47,6 +47,17 @@
    - Keep CI lightweight and manual-only (`workflow_dispatch`) for heavy/cross-OS builds to stay well under the 0.5 GB Actions storage limit.
    - Store rules (`AGENTS.md`) and skills (`.agents/skills/*/SKILL.md`) inside the Git repo so `git pull` / `git push` syncs them across all machines.
    - Only generate, update, or upload distribution `.zip` files to GitHub when the user explicitly requests it.
+10. **Stringent Testing & Regression Discipline**:
+    - Always run stringent tests before declaring work complete. Whenever a bug or issue is found and fixed, **add a targeted regression test** (with isolated state/`QSettings`) so it never recurs.
+11. **Clean, Extensible Architecture (Refactor Early)**:
+    - Keep code modular and easily extensible; do not wait to refactor when files, mixins, or dialogs become entangled.
+12. **Anti-Clutter, Small-Screen & Intuitive Menu Policy**:
+    - Proactively prevent UI clutter—especially on small/laptop screens (predict responsive layouts, collapsible panes, clean spacing, UI scaling/font controls).
+    - Keep menus intuitive and user-configurable so each user can tailor how the app looks and persist preferences cleanly.
+13. **Depth Over Bloat & Top-Tier Benchmarking**:
+    - `agemacs` already covers a wide feature set—avoid adding disconnected features; instead polish and strengthen existing workflows, benchmarking against top web/standalone tools (e.g., Overleaf, VS Code, Emacs) and checking GitHub/reference ecosystems.
+14. **Ample, Sufficient User Guides**:
+    - Keep `README.md` (and in-app `F1` help) thorough, clear, and updated whenever user-facing behavior changes.
 
 ## 4. Verification Commands
 
