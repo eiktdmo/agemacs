@@ -57,3 +57,9 @@ description: >-
   ```
 - **Only** run `./scripts/make_oneclick_bundle.sh` or upload distribution `.zip` bundles to GitHub when the user **explicitly requests** it.
 - Keep zip naming/layout unified with `agymol`, keep CI manual-only (`workflow_dispatch`) for heavy builds, and ensure `README.md` stays in `pyproject.toml` `[tool.setuptools.data-files]`.
+
+## 6. Quality, Anti-Clutter & Full Audits
+- **Regression tests**: Always add an isolated regression test (using temporary `QSettings` / temp dirs) in `test_agemacs.py` whenever fixing a bug.
+- **Refactor early**: Keep `mainwindow.py` mixins, `theme_manager.py`, `collab_dialogs.py`, and QM modules modular and extensible—do not wait to refactor when code becomes entangled.
+- **Anti-clutter & depth over bloat**: Optimize for small/laptop screens, keep menus intuitive and user-configurable, strengthen existing workflows against top web/standalone tools (Overleaf, VS Code, Emacs) rather than adding disconnected features, and keep `README.md` / `F1` help ample and up to date.
+- **Full audits**: Load `agy-full-audit` when asked to "run a full audit on agemacs".

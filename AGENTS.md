@@ -68,3 +68,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python test_agemacs.py
 .venv/bin/python doctor.py
 python3 -c "import ast, pathlib; [ast.parse(p.read_text(), filename=str(p), feature_version=(3,10)) for p in pathlib.Path('.').rglob('*.py') if '.venv' not in p.parts]"
 ```
+
+## 5. Repo Skills (`.agents/skills/`)
+
+- `agemacs-workflow`: Maintainer runbook, launchers, Python 3.10+/Qt themes, collaboration, self-service notices, and on-request `.zip` checklist.
+- `agy-companion-ecosystem`: `agymol` ↔ `agemacs` compatibility contract and uninstalled QM code reference-verification protocol.
+- `agy-full-audit`: 7-pillar audit runbook (say *"run a full audit on agemacs"* to activate).
