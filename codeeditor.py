@@ -740,6 +740,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             mods = event.modifiers()
             ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
             shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+            if ctrl and not shift and event.key() == Qt.Key.Key_W:
+                self.close_current_pane_requested.emit()
+                return
             if ctrl and event.key() == Qt.Key.Key_Slash:
                 self.toggle_comment()
                 return

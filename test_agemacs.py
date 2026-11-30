@@ -1817,6 +1817,47 @@ def run_tests() -> None:
             _sqr("orca", prev_orca_53)
             win.close_other_panes()
 
+        # 54. Every pane has an X close button and mode-specific close key
+        from PyQt6.QtTest import QTest as _QTest54
+        for side_w in (win.file_tree, win.outline_list, win.qm_nav, win.md_preview, win.pdf_preview, win.tex_log_list):
+            assert hasattr(side_w, "_pane_close_btn")
+            side_w.show()
+            app.processEvents()
+            assert side_w.isVisible()
+            side_w._pane_close_btn.click()
+            app.processEvents()
+            assert side_w.isHidden()
+
+        # Standard mode: Ctrl+W closes split pane and updates tooltip
+        win.set_mode("standard")
+        assert "Ctrl+W" in win._all_editor_panes()[0].btn_close_pane.toolTip()
+        win.split_pane(Qt.Orientation.Horizontal)
+        assert len(win._all_editor_panes()) == 2
+        _QTest54.keyClick(win.editor, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
+        app.processEvents()
+        assert len(win._all_editor_panes()) == 1
+
+        # Emacs mode: C-x 0 closes split pane
+        win.set_mode("emacs")
+        assert "C-x 0" in win._all_editor_panes()[0].btn_close_pane.toolTip()
+        win.split_pane(Qt.Orientation.Horizontal)
+        assert len(win._all_editor_panes()) == 2
+        _QTest54.keyClick(win.editor, Qt.Key.Key_X, Qt.KeyboardModifier.ControlModifier)
+        _QTest54.keyClick(win.editor, Qt.Key.Key_0)
+        app.processEvents()
+        assert len(win._all_editor_panes()) == 1
+
+        # Vim mode: C-w c closes split pane
+        win.set_mode("vim")
+        assert "C-w c" in win._all_editor_panes()[0].btn_close_pane.toolTip()
+        win.split_pane(Qt.Orientation.Horizontal)
+        assert len(win._all_editor_panes()) == 2
+        _QTest54.keyClick(win.editor, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
+        _QTest54.keyClick(win.editor, Qt.Key.Key_C)
+        app.processEvents()
+        assert len(win._all_editor_panes()) == 1
+        win.set_mode("emacs")
+
     print("ALL SAFEGUARD TESTS PASSED")
 
 

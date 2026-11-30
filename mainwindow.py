@@ -164,6 +164,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         )
         self.splitter.addWidget(self.pdf_preview)
         self.splitter.splitterMoved.connect(self._on_splitter_resized)
+        self._pane_close_prefix = ""
+        self._attach_pane_close_button(self.file_tree, lambda: (self.file_tree.hide(), self.editor.setFocus()))
+        self._attach_pane_close_button(self.outline_list, lambda: (self.outline_list.hide(), self.editor.setFocus()))
+        self._attach_pane_close_button(self.qm_nav, lambda: (self.qm_nav.hide(), setattr(self, "_qm_nav_user_hidden", True), self.editor.setFocus()))
+        self._attach_pane_close_button(self.md_preview, lambda: (self.toggle_markdown_preview(False), self.editor.setFocus()))
+        self._attach_pane_close_button(self.pdf_preview, lambda: (self.pdf_preview.hide(), self.editor.setFocus()))
         self.find_bar = FindBar(self.editor)
         self.minibuffer = Minibuffer(self)
         self._theme = "dark"
@@ -212,6 +218,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.tex_log_list.itemClicked.connect(self._on_tex_error_clicked)
         self.tex_log_list.hide()
         layout.addWidget(self.tex_log_list)
+        self._attach_pane_close_button(self.tex_log_list, lambda: (self.toggle_tex_log_panel(False), self.editor.setFocus()))
         layout.addWidget(self.find_bar)
         layout.addWidget(self.minibuffer)
         self.emacs_hint_bar.hide()
@@ -725,7 +732,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         help_menu.addAction(act_doctor)
 
         help_menu.addSeparator()
-        act_about = QAction("&About AgyEditor (agemacs)", self)
+        act_about = QAction("&About agemacs", self)
         act_about.triggered.connect(self.open_about_dialog)
         help_menu.addAction(act_about)
 
@@ -938,7 +945,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             QMessageBox.information(self, "User Guide", "README.md was not found in this installation.")
             return
         dlg = QDialog(self)
-        dlg.setWindowTitle("AgyEditor (agemacs) — User Guide & Workflows")
+        dlg.setWindowTitle("agemacs — User Guide & Workflows")
         dlg.resize(820, 620)
         lay = QVBoxLayout(dlg)
         browser = QTextBrowser(dlg)
@@ -959,8 +966,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def open_about_dialog(self) -> None:
         QMessageBox.about(
             self,
-            "About AgyEditor (agemacs)",
-            "<b>AgyEditor (agemacs)</b><br>"
+            "About agemacs",
+            "<b>agemacs</b><br>"
             "Scientific LaTeX, Markdown & Quantum Chemistry Companion Editor.<br><br>"
             "Supports Standard, Emacs, and Vim keybinding modes.",
         )
@@ -1631,6 +1638,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 term._close_self()
                 self.editor.setFocus()
                 return
+        if fw is self.qm_nav or (fw is not None and self.qm_nav.isAncestorOf(fw)):
+            self.qm_nav.hide()
+            self._qm_nav_user_hidden = True
+            self.editor.setFocus()
+            return
+        if fw is self.file_tree or (fw is not None and self.file_tree.isAncestorOf(fw)):
+            self.file_tree.hide()
+            self.editor.setFocus()
+            return
+        if fw is self.outline_list or (fw is not None and self.outline_list.isAncestorOf(fw)):
+            self.outline_list.hide()
+            self.editor.setFocus()
+            return
+        if fw is self.tex_log_list or (fw is not None and self.tex_log_list.isAncestorOf(fw)):
+            self.toggle_tex_log_panel(False)
+            self.editor.setFocus()
+            return
         if len(self.panes) <= 1:
             terms = [t for t in self.findChildren(TerminalPane) if not t.isHidden()]
             if terms:
@@ -1682,6 +1706,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 act_m.setChecked(mk == mode)
         if hasattr(self, "emacs_modeline"):
             self.emacs_modeline.setVisible(mode != "standard")
+        tip = self._close_pane_tooltip(mode)
+        for pane in self._all_editor_panes() if hasattr(self, "editor_splitter") else []:
+            pane.btn_close_pane.setToolTip(tip)
+        for w in getattr(self, "_closable_side_panes", ()):
+            btn = getattr(w, "_pane_close_btn", None)
+            if btn is not None:
+                btn.setToolTip(tip)
         if hasattr(self, "_keybinding_registry"):
             self._apply_all_keybindings(mode=mode)
 
@@ -1744,7 +1775,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def _update_title(self) -> None:
         name = self.current_file.name if self.current_file else "Untitled"
         mod = "*" if self.editor.document().isModified() else ""
-        self.setWindowTitle(f"{name}{mod} - AgyEditor")
+        self.setWindowTitle(f"{name}{mod} - agemacs")
         active = self._active_pane() if hasattr(self, "panes") else None
         for pane in self._all_editor_panes() if hasattr(self, "panes") else []:
             pane.update_header(is_active=(pane is active))
@@ -1831,7 +1862,81 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             sp.setSizes([side_w, rest_w])
             QTimer.singleShot(0, lambda s=sp, sw=side_w, d=dlg: s.setSizes([sw, max(460, d.width() - sw - 24)]))
 
+    @staticmethod
+    def _close_pane_tooltip(mode: str) -> str:
+        if mode == "vim":
+            return "Close Pane (C-w c / C-w q)"
+        if mode == "standard":
+            return "Close Pane (Ctrl+W)"
+        return "Close Pane (C-x 0)"
+
+    def _attach_pane_close_button(self, pane: QWidget, on_close) -> None:
+        btn = QPushButton("✕", pane)
+        btn.setFixedSize(20, 20)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip(self._close_pane_tooltip(getattr(self.editor, "mode", "emacs")))
+        btn.setStyleSheet(
+            "QPushButton { background: rgba(128,128,128,0.22); border: 1px solid rgba(128,128,128,0.35); "
+            "border-radius: 3px; font-size: 11px; font-weight: bold; padding: 0; }"
+            "QPushButton:hover { background: rgba(220,60,60,0.85); color: white; }"
+        )
+        btn.clicked.connect(on_close)
+        btn.move(max(0, pane.width() - 24), 4)
+        btn.raise_()
+        pane._pane_close_btn = btn
+        if not hasattr(self, "_closable_side_panes"):
+            self._closable_side_panes: list[QWidget] = []
+        self._closable_side_panes.append(pane)
+        pane.installEventFilter(self)
+        if hasattr(pane, "viewport") and callable(pane.viewport):
+            pane.viewport().installEventFilter(self)
+
+    def _handle_side_pane_close_key(self, event) -> bool:
+        mode = getattr(self.editor, "mode", "emacs")
+        key = event.key()
+        mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+
+        if mode == "standard":
+            if ctrl and not shift and not alt and key == Qt.Key.Key_W:
+                self.close_current_pane()
+                return True
+            return False
+
+        if mode == "emacs":
+            if self._pane_close_prefix == "C-x":
+                self._pane_close_prefix = ""
+                if not ctrl and not alt and key == Qt.Key.Key_0:
+                    self.close_current_pane()
+                    return True
+                return False
+            if ctrl and not shift and not alt and key == Qt.Key.Key_X:
+                self._pane_close_prefix = "C-x"
+                self.statusBar().showMessage("C-x-", 2000)
+                return True
+            return False
+
+        if mode == "vim":
+            if self._pane_close_prefix == "C-w":
+                self._pane_close_prefix = ""
+                if not ctrl and not alt and key in (Qt.Key.Key_C, Qt.Key.Key_Q):
+                    self.close_current_pane()
+                    return True
+                return False
+            if ctrl and not shift and not alt and key == Qt.Key.Key_W:
+                self._pane_close_prefix = "C-w"
+                self.statusBar().showMessage("C-w-", 2000)
+                return True
+            return False
+        return False
+
     def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Resize and hasattr(obj, "_pane_close_btn"):
+            btn = obj._pane_close_btn
+            btn.move(max(0, obj.width() - 24), 4)
+            btn.raise_()
         if isinstance(obj, QFileDialog) and event.type() == QEvent.Type.Show:
             self._polish_file_dialog(obj)
         if event.type() == QEvent.Type.ShortcutOverride:
@@ -1896,16 +2001,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                     return True
             if mods == Qt.KeyboardModifier.ControlModifier:
                 if key == Qt.Key.Key_Left:
-                    self.resize_active_pane(-40, Qt.Orientation.Horizontal)
-                    return True
-                if key == Qt.Key.Key_Right:
                     self.resize_active_pane(40, Qt.Orientation.Horizontal)
                     return True
+                if key == Qt.Key.Key_Right:
+                    self.resize_active_pane(-40, Qt.Orientation.Horizontal)
+                    return True
                 if key == Qt.Key.Key_Up:
-                    self.resize_active_pane(-40, Qt.Orientation.Vertical)
+                    self.resize_active_pane(40, Qt.Orientation.Vertical)
                     return True
                 if key == Qt.Key.Key_Down:
-                    self.resize_active_pane(40, Qt.Orientation.Vertical)
+                    self.resize_active_pane(-40, Qt.Orientation.Vertical)
                     return True
                 if key == Qt.Key.Key_Tab:
                     self.next_tab()
@@ -1914,6 +2019,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if md_p is not None and obj in (md_p, md_p.viewport()) and event.type() == QEvent.Type.MouseButtonDblClick:
             self._on_md_preview_double_clicked(event)
             return True
+        if event.type() == QEvent.Type.KeyPress:
+            for sp in getattr(self, "_closable_side_panes", ()):
+                vp = sp.viewport() if hasattr(sp, "viewport") and callable(sp.viewport) else None
+                if obj is sp or (vp is not None and obj is vp):
+                    if self._handle_side_pane_close_key(event):
+                        return True
+                    break
         pdf_p = getattr(self, "pdf_preview", None)
         if pdf_p is not None and obj in (pdf_p, pdf_p.viewport()):
             if event.type() == QEvent.Type.Wheel and (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
@@ -2359,7 +2471,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 except Exception:
                     pass
             exe_cand = Path(sys.prefix) / "Scripts" / "agemacs.exe"
-            lnk_path = desk_dir / "AgyEditor (agemacs).lnk"
+            lnk_path = desk_dir / "agemacs.lnk"
             if exe_cand.is_file():
                 target_exe = str(exe_cand)
                 args_str = ""
@@ -2375,7 +2487,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 f"$s.TargetPath = '{target_exe.replace(chr(39), chr(39)*2)}'; "
                 f"$s.Arguments = '{args_str.replace(chr(39), chr(39)*2)}'; "
                 f"$s.WorkingDirectory = '{workdir.replace(chr(39), chr(39)*2)}'; "
-                "$s.Description = 'AgyEditor (agemacs)'; $s.Save()"
+                "$s.Description = 'agemacs'; $s.Save()"
             )
             try:
                 res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True, text=True, timeout=8)
@@ -2424,12 +2536,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         else:
             exec_line = f'"{sys.executable}" "{editor_py}" %F'
         content = (
-            "[Desktop Entry]\nVersion=1.0\nType=Application\nName=AgyEditor (agemacs)\n"
+            "[Desktop Entry]\nVersion=1.0\nType=Application\nName=agemacs\n"
             "Comment=Scientific LaTeX, Markdown & Quantum Chemistry Editor\n"
             f"Exec={exec_line}\nIcon=accessories-text-editor\nTerminal=false\n"
             "Categories=Utility;TextEditor;Science;Chemistry;\nStartupNotify=true\n"
         )
-        desktop_file = desk_dir / "AgyEditor.desktop"
+        desktop_file = desk_dir / "agemacs.desktop"
         try:
             desktop_file.write_text(content, encoding="utf-8")
             os.chmod(desktop_file, os.stat(desktop_file).st_mode | stat.S_IXUSR | stat.S_IRUSR)

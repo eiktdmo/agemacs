@@ -802,7 +802,14 @@ class ChemToolsMixin:
             from qm_runner import build_clean_subprocess_env
             cwd = str(Path(cmd[-1]).parent) if cmd[-1].endswith("run.py") else str(Path(cmd[0]).parent)
             env = build_clean_subprocess_env(cmd[0])
-            env.pop("QT_QPA_PLATFORM", None)
+            for var in (
+                "QT_QPA_PLATFORM",
+                "PYOPENGL_PLATFORM",
+                "QT_SCALE_FACTOR",
+                "QT_SCREEN_SCALE_FACTORS",
+                "QT_AUTO_SCREEN_SCALE_FACTOR",
+            ):
+                env.pop(var, None)
             launch_cmd = (["cmd", "/c", cmd[0]] + cmd[1:]) if (os.name == "nt" and cmd[0].lower().endswith(".bat")) else cmd
             popen_kwargs: dict[str, object] = {
                 "cwd": cwd,
