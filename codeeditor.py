@@ -286,7 +286,37 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             extra_selections.extend(self._matching_brace_selections())
             extra_selections.extend(self._remote_cursor_selections())
             extra_selections.extend(self._rect_selections())
+            extra_selections.extend(self._comment_selections())
         self.setExtraSelections(extra_selections)
+
+    def set_comment_highlights(self, ranges: list[tuple[int, int, int]]) -> None:
+        self._comment_ranges = list(ranges)
+        self.highlight_current_line()
+
+    def _comment_selections(self) -> list[QTextEdit.ExtraSelection]:
+        ranges = getattr(self, "_comment_ranges", None)
+        if not ranges:
+            return []
+        doc = self.document()
+        max_pos = max(0, doc.characterCount() - 1)
+        out: list[QTextEdit.ExtraSelection] = []
+        bg = QColor(255, 215, 0, 55)
+        for line, start, end in ranges:
+            sel = QTextEdit.ExtraSelection()
+            sel.format.setBackground(bg)
+            c = self.textCursor()
+            if start >= 0 and end > start and start <= max_pos:
+                c.setPosition(start)
+                c.setPosition(min(end, max_pos), QTextCursor.MoveMode.KeepAnchor)
+            else:
+                blk = doc.findBlockByLineNumber(max(0, line - 1))
+                if not blk.isValid():
+                    continue
+                c.setPosition(blk.position())
+                sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+            sel.cursor = c
+            out.append(sel)
+        return out
 
     def set_remote_cursor(self, sender: str, line: int, col: int) -> None:
         self._remote_cursors[sender] = (line, col)
@@ -523,11 +553,13 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         cur_hit = self._misspelled_at_cursor(self.cursorForPosition(vpos))
         if cur_hit != hit:
             return
-        from PyQt6.QtWidgets import QMenu
-        menu = QMenu(self)
-        self._populate_spell_menu(menu, *hit)
+        from PyQt6.QtWidgets import QToolTip
+        from highlighter import suggest_spelling
+        word = hit[2]
+        suggs = suggest_spelling(word)[:4]
+        hint = f"Suggestions: {', '.join(suggs)}" if suggs else "No suggestions"
         self._last_hover_span = hit
-        self._spell_menu = menu
+        QToolTip.showText(gpos, f"Misspelled '{word}' — {hint} (Right-click to fix)", self)
         menu.popup(gpos)
 
     def build_context_menu(self, pos):
@@ -588,6 +620,25 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                 act_open_m = menu.addAction("Open in AgyMolden")
                 act_open_m.triggered.connect(win.open_in_agymolden)
 
+        win = self.window()
+        if hasattr(win, "add_comment_at_cursor"):
+            menu.addSeparator()
+            act_comment = menu.addAction("Add Comment at Line...")
+            def _add_comment_here() -> None:
+                if not self.textCursor().hasSelection():
+                    self.setTextCursor(self.cursorForPosition(pos))
+                win.add_comment_at_cursor()
+            act_comment.triggered.connect(_add_comment_here)
+            if hasattr(win, "toggle_comments_panel"):
+                act_toggle_comments = menu.addAction("Toggle Comments Panel")
+                act_toggle_comments.triggered.connect(win.toggle_comments_panel)
+        if self.textCursor().hasSelection():
+            if hasattr(win, "grammar_check_languagetool"):
+                act_gram_sel = menu.addAction("Check Grammar on Selection (LanguageTool)")
+                act_gram_sel.triggered.connect(lambda: win.grammar_check_languagetool(selection_only=True))
+            if hasattr(win, "grammar_check_proselint"):
+                act_prose_sel = menu.addAction("Check Prose on Selection (proselint)")
+                act_prose_sel.triggered.connect(lambda: win.grammar_check_proselint(selection_only=True))
         return menu
 
     def contextMenuEvent(self, event) -> None:
@@ -721,10 +772,10 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
     # ------------------------------------------------------------------
     def _insert_completion(self, completion: str) -> None:
         c = self.textCursor()
-        extra = len(completion) - len(self._completer.completionPrefix())
-        c.movePosition(QTextCursor.MoveOperation.Left)
-        c.movePosition(QTextCursor.MoveOperation.EndOfWord)
-        c.insertText(completion[-extra:] if extra > 0 else "")
+        prefix = self._completer.completionPrefix()
+        if prefix:
+            c.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, len(prefix))
+        c.insertText(completion)
         self.setTextCursor(c)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:

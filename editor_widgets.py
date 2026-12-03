@@ -122,11 +122,18 @@ class Minibuffer(QWidget):
         self.input = _MinibufferLineEdit(self._tab_complete)
         self.input.returnPressed.connect(self._submit)
 
-        QShortcut(QKeySequence("Escape"), self, self.cancel)
-        QShortcut(QKeySequence("Ctrl+G"), self, self.cancel)
+        sc_esc = QShortcut(QKeySequence("Escape"), self, self.cancel)
+        sc_esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_cg = QShortcut(QKeySequence("Ctrl+G"), self, self.cancel)
+        sc_cg.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
         row.addWidget(self.prompt_label)
         row.addWidget(self.input)
+        btn_cancel = QPushButton("×")
+        btn_cancel.setFixedWidth(24)
+        btn_cancel.setToolTip("Close minibuffer (Esc / Ctrl+G)")
+        btn_cancel.clicked.connect(self.cancel)
+        row.addWidget(btn_cancel)
         outer.addWidget(self.completions_scroll)
         outer.addLayout(row)
         self.hide()
@@ -152,8 +159,12 @@ class Minibuffer(QWidget):
         self._callback = None
         self.completions_scroll.hide()
         self.hide()
-        if self.parent():
-            self.parent().setFocus()
+        p = self.parent()
+        if p is not None:
+            if hasattr(p, "editor"):
+                p.editor.setFocus()
+            else:
+                p.setFocus()
 
     def _tab_complete(self) -> None:
         raw = os.path.expanduser(self.input.text())

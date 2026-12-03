@@ -1887,6 +1887,19 @@ def run_tests() -> None:
         assert reloaded.delete_thread(t["id"])
         assert len(CommentStore(root).threads) == 0
 
+    # 57. Session preferences persistence (pdf_dpi, pdf_invert_colors, tex_engine)
+    win.set_pdf_dpi(300)
+    win.pdf_preview.set_invert_colors(True)
+    win.set_tex_engine("xelatex")
+    win.save_preferences()
+    win._pdf_dpi = 150
+    win.pdf_preview.invert_colors = False
+    win._tex_engine = "pdflatex"
+    win.load_preferences()
+    assert win._pdf_dpi == 300, f"expected 300, got {win._pdf_dpi}"
+    assert win.pdf_preview.invert_colors is True, "expected invert_colors True"
+    assert win._tex_engine == "xelatex", f"expected xelatex, got {win._tex_engine}"
+
     print("ALL SAFEGUARD TESTS PASSED")
 
 

@@ -85,6 +85,8 @@ class CommentStore:
         author: str,
         text: str,
         quote: str = "",
+        start: int | None = None,
+        end: int | None = None,
     ) -> dict[str, Any]:
         thread: dict[str, Any] = {
             "id": uuid.uuid4().hex[:8],
@@ -100,6 +102,9 @@ class CommentStore:
                 }
             ],
         }
+        if start is not None and end is not None and end > start:
+            thread["start"] = int(start)
+            thread["end"] = int(end)
         self.threads.append(thread)
         self.save()
         return thread
@@ -138,7 +143,8 @@ class CommentStore:
 class CommentsPanel(QWidget):
     """Compact panel for viewing, replying to, and resolving inline comments."""
 
-    jump_requested = pyqtSignal(str, int)
+    jump_requested = pyqtSignal(str, int, int, int)
+    threads_changed = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -159,7 +165,8 @@ class CommentsPanel(QWidget):
 
         self.thread_list = QListWidget()
         self.thread_list.currentItemChanged.connect(self._on_select_thread)
-        self.thread_list.itemDoubleClicked.connect(self._on_double_click)
+        self.thread_list.itemClicked.connect(self._on_click_thread)
+        self.thread_list.itemDoubleClicked.connect(self._on_click_thread)
         layout.addWidget(self.thread_list, 2)
 
         self.thread_view = QTextEdit()
@@ -231,10 +238,15 @@ class CommentsPanel(QWidget):
     def _on_select_thread(self, *_args: Any) -> None:
         self._render_current_thread()
 
-    def _on_double_click(self, item: QListWidgetItem) -> None:
+    def _on_click_thread(self, item: QListWidgetItem) -> None:
         t = self._get_thread(item.data(Qt.ItemDataRole.UserRole))
         if t:
-            self.jump_requested.emit(str(t.get("file", "")), int(t.get("line", 1)))
+            self.jump_requested.emit(
+                str(t.get("file", "")),
+                int(t.get("line", 1)),
+                int(t.get("start", -1)),
+                int(t.get("end", -1)),
+            )
 
     def _render_current_thread(self) -> None:
         t = self._get_thread(self._current_thread_id())
@@ -266,6 +278,7 @@ class CommentsPanel(QWidget):
             return
         self.store.set_resolved(t["id"], not bool(t.get("resolved")))
         self.refresh()
+        self.threads_changed.emit()
 
     def _on_delete(self) -> None:
         tid = self._current_thread_id()
@@ -273,3 +286,4 @@ class CommentsPanel(QWidget):
             return
         self.store.delete_thread(tid)
         self.refresh()
+        self.threads_changed.emit()

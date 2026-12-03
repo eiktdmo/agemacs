@@ -328,6 +328,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.act_save_as.triggered.connect(self.save_file_as)
         file_menu.addAction(self.act_save_as)
 
+        act_history = QAction("Version &History && Diff...", self)
+        act_history.triggered.connect(self.show_history_viewer)
+        file_menu.addAction(act_history)
+
         self.recent_menu = file_menu.addMenu("&Recent Files")
         self._recent_files: list[str] = []
 
@@ -689,6 +693,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         tools_menu.addAction(act_add_comment)
 
         act_toggle_comments = QAction("Toggle Co&mments Panel", self)
+        act_toggle_comments.setShortcut("Ctrl+Alt+C")
         act_toggle_comments.triggered.connect(self.toggle_comments_panel)
         tools_menu.addAction(act_toggle_comments)
 
@@ -1100,6 +1105,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.collab_button.setToolTip("Click for Collab connection info or Quick Connect")
         self.collab_button.clicked.connect(self.show_collab_info_dialog)
 
+        self.comments_button = QPushButton("Comments")
+        self.comments_button.setFlat(True)
+        self.comments_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.comments_button.setToolTip("Toggle Comments Panel (Ctrl+Alt+C)")
+        self.comments_button.clicked.connect(self.toggle_comments_panel)
+
         self.agymolden_button = QPushButton("AgyMolden")
         self.agymolden_button.setFlat(True)
         self.agymolden_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1122,6 +1133,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         sb.addPermanentWidget(self.run_button)
         sb.addPermanentWidget(self.agymolden_button)
         sb.addPermanentWidget(self.collab_button)
+        sb.addPermanentWidget(self.comments_button)
         sb.addPermanentWidget(self.pos_label)
         sb.addPermanentWidget(self.visual_button)
         sb.addPermanentWidget(self.ui_scale_button)
@@ -2231,7 +2243,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def set_pdf_dpi(self, dpi: int) -> None:
         self._pdf_dpi = dpi
+        if hasattr(self, "save_preferences"):
+            self.save_preferences()
         self.statusBar().showMessage(f"PDF Render Quality: {dpi} DPI", 2500)
+        cur_pdf = getattr(self.pdf_preview, "current_pdf_path", None)
+        if cur_pdf and Path(cur_pdf).exists() and not self.pdf_preview.isHidden():
+            self._show_pdf_in_pane(Path(cur_pdf))
 
     def _ensure_source_pane_for_visual_jump(self, src_path: Path | None, line_num: int | None = None) -> None:
         """Ensure source editor pane is visible alongside the visual pane and open/focus src_path."""
@@ -2368,23 +2385,139 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if dlg.exec() and lst.currentItem():
             self.open_file(lst.currentItem().text())
 
-    def _show_grammar_results(self, title: str, items: list[tuple[int, str]]) -> None:
+    def show_history_viewer(self) -> None:
+        import difflib
+        if not self.current_file:
+            QMessageBox.information(self, "Version History", "Open or save a file first.")
+            return
+        hist_dir = self.current_file.parent / ".agemacs_history"
+        if not hist_dir.is_dir():
+            hist_dir = self.current_file.parent / ".agemacs_snapshots"
+        snaps = sorted(hist_dir.glob(f"{self.current_file.name}.*.bak"), reverse=True) if hist_dir.is_dir() else []
+        if not snaps:
+            QMessageBox.information(
+                self,
+                "Version History",
+                f"No snapshots found yet for {self.current_file.name}.\nSnapshots are saved automatically when compiling.",
+            )
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Version History & Diff — {self.current_file.name}")
+        dlg.resize(820, 520)
+        lay = QVBoxLayout(dlg)
+        split = QSplitter(Qt.Orientation.Horizontal)
+        lst = QListWidget()
+        diff_view = QPlainTextEdit()
+        diff_view.setReadOnly(True)
+        diff_view.setFont(self.editor.font())
+        for s in snaps:
+            parts = s.stem.split(".")
+            stamp = parts[-1] if len(parts) >= 2 else s.name
+            label = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}" if len(stamp) >= 15 and "_" in stamp else stamp
+            it = QListWidgetItem(label)
+            it.setData(Qt.ItemDataRole.UserRole, str(s))
+            lst.addItem(it)
+        split.addWidget(lst)
+        split.addWidget(diff_view)
+        split.setSizes([220, 580])
+        lay.addWidget(split, 1)
+
+        cur_lines = self.editor.toPlainText().splitlines(keepends=True)
+
+        def _on_select(it: QListWidgetItem) -> None:
+            p = Path(str(it.data(Qt.ItemDataRole.UserRole)))
+            snap_lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            diff = list(difflib.unified_diff(snap_lines, cur_lines, fromfile=it.text(), tofile="Current"))
+            diff_view.setPlainText("".join(diff) if diff else "(No differences from current version)")
+
+        def _restore() -> None:
+            it = lst.currentItem()
+            if not it:
+                return
+            p = Path(str(it.data(Qt.ItemDataRole.UserRole)))
+            self.editor.setPlainText(p.read_text(encoding="utf-8", errors="replace"))
+            self.statusBar().showMessage(f"Restored snapshot {it.text()}", 3000)
+            dlg.accept()
+
+        btn_row = QHBoxLayout()
+        btn_restore = QPushButton("Restore Selected Version")
+        btn_restore.clicked.connect(_restore)
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(dlg.reject)
+        btn_row.addStretch(1)
+        btn_row.addWidget(btn_restore)
+        btn_row.addWidget(btn_close)
+        lay.addLayout(btn_row)
+        lst.itemClicked.connect(_on_select)
+        if lst.count() > 0:
+            lst.setCurrentRow(0)
+            _on_select(lst.item(0))
+        dlg.exec()
+
+    def _show_grammar_results(self, title: str, items: list[tuple[int, str]], fixes: list[dict] | None = None) -> None:
         self._highlight_grammar_lines(items)
         if not items:
             QMessageBox.information(self, title, "No grammar or prose issues found.")
             return
         dlg = QDialog(self)
         dlg.setWindowTitle(f"{title} ({len(items)} issue(s))")
-        dlg.resize(620, 380)
+        dlg.resize(660, 420)
         lay = QVBoxLayout(dlg)
         lst = QListWidget()
-        for line_no, msg in items:
+        for idx, (line_no, msg) in enumerate(items):
             it = QListWidgetItem(f"Line {line_no}: {msg}")
-            it.setData(Qt.ItemDataRole.UserRole, line_no)
+            it.setData(Qt.ItemDataRole.UserRole, (line_no, idx))
             lst.addItem(it)
-        lst.itemClicked.connect(lambda it: self.editor.goto_line(int(it.data(Qt.ItemDataRole.UserRole))))
-        lst.itemDoubleClicked.connect(lambda _it: dlg.accept())
         lay.addWidget(lst)
+
+        fix_row = QHBoxLayout()
+        fix_combo = QComboBox()
+        btn_apply = QPushButton("Apply Fix")
+        btn_apply.setEnabled(False)
+        fix_row.addWidget(QLabel("Suggestion:"))
+        fix_row.addWidget(fix_combo, 1)
+        fix_row.addWidget(btn_apply)
+        lay.addLayout(fix_row)
+
+        def _on_select(it: QListWidgetItem) -> None:
+            line_no, idx = it.data(Qt.ItemDataRole.UserRole)
+            self.editor.goto_line(int(line_no))
+            fix_combo.clear()
+            f = fixes[idx] if fixes and idx < len(fixes) else None
+            repls = f.get("replacements", []) if f else []
+            if repls and not f.get("applied"):
+                fix_combo.addItems(repls)
+                btn_apply.setEnabled(True)
+            else:
+                btn_apply.setEnabled(False)
+
+        def _apply_fix() -> None:
+            it = lst.currentItem()
+            if not it or not fixes:
+                return
+            _line_no, idx = it.data(Qt.ItemDataRole.UserRole)
+            f = fixes[idx]
+            repl = fix_combo.currentText()
+            if not repl or f.get("applied"):
+                return
+            start = int(f["start"])
+            length = int(f["length"])
+            c = self.editor.textCursor()
+            c.setPosition(start)
+            c.setPosition(start + length, c.MoveMode.KeepAnchor)
+            c.insertText(repl)
+            self.editor.setTextCursor(c)
+            delta = len(repl) - length
+            f["applied"] = True
+            for other in fixes:
+                if not other.get("applied") and int(other["start"]) > start:
+                    other["start"] = int(other["start"]) + delta
+            it.setText(f"[Fixed] {it.text()}")
+            btn_apply.setEnabled(False)
+
+        lst.itemClicked.connect(_on_select)
+        lst.itemDoubleClicked.connect(lambda _it: dlg.accept())
+        btn_apply.clicked.connect(_apply_fix)
         dlg.exec()
 
     def grammar_check_lightweight(self) -> None:
@@ -2443,12 +2576,22 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         cleaned = re.sub(r"\\[a-zA-Z]+\*?", " ", cleaned)
         return cleaned
 
-    def grammar_check_languagetool(self) -> None:
+    def grammar_check_languagetool(self, selection_only: bool = False) -> None:
         import urllib.parse
         import urllib.request
         from PyQt6.QtCore import QThread, pyqtSignal
 
-        raw_text = self.editor.toPlainText()
+        cursor = self.editor.textCursor()
+        line_offset = 0
+        char_offset = 0
+        if selection_only and cursor.hasSelection():
+            raw_text = cursor.selectedText().replace("\u2029", "\n")
+            char_offset = cursor.selectionStart()
+            c_start = self.editor.textCursor()
+            c_start.setPosition(char_offset)
+            line_offset = c_start.blockNumber()
+        else:
+            raw_text = self.editor.toPlainText()
         if not raw_text.strip():
             return
         text = self._strip_latex_for_grammar(raw_text)
@@ -2479,21 +2622,34 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 QMessageBox.warning(self, "LanguageTool API Error", f"Could not reach LanguageTool API:\n{err}")
                 return
             items: list[tuple[int, str]] = []
+            fixes: list[dict] = []
             for m in data.get("matches", []):
                 offset = int(m.get("offset", 0))
-                line_no = text[:offset].count("\n") + 1
+                length = int(m.get("length", 0))
+                line_no = line_offset + text[:offset].count("\n") + 1
                 msg = m.get("message", "Grammar issue")
                 repls = [r.get("value", "") for r in m.get("replacements", [])[:3] if r.get("value")]
                 hint = f" (Suggestions: {', '.join(repls)})" if repls else ""
                 items.append((line_no, f"{msg}{hint}"))
-            self._show_grammar_results("LanguageTool API Grammar Check (LaTeX-stripped)", items)
+                fixes.append({"start": char_offset + offset, "length": length, "replacements": repls})
+            self._show_grammar_results("LanguageTool API Grammar Check (LaTeX-stripped)", items, fixes=fixes)
 
         self._lt_worker = _LtWorker(self)
         self._lt_worker.done.connect(_on_done)
         self._lt_worker.start()
 
-    def grammar_check_proselint(self) -> None:
-        raw_text = self.editor.toPlainText()
+    def grammar_check_proselint(self, selection_only: bool = False) -> None:
+        cursor = self.editor.textCursor()
+        line_offset = 0
+        char_offset = 0
+        if selection_only and cursor.hasSelection():
+            raw_text = cursor.selectedText().replace("\u2029", "\n")
+            char_offset = cursor.selectionStart()
+            c_start = self.editor.textCursor()
+            c_start.setPosition(char_offset)
+            line_offset = c_start.blockNumber()
+        else:
+            raw_text = self.editor.toPlainText()
         if not raw_text.strip():
             return
         try:
@@ -2505,15 +2661,47 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 "Install proselint in your environment:\n\n.venv/bin/pip install proselint",
             )
             return
+        import tempfile
         cleaned = self._strip_latex_for_grammar(raw_text)
-        suggestions = proselint.tools.lint(cleaned)
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8", delete=False) as tf:
+            tf.write(cleaned)
+            tmp_path = tf.name
+        try:
+            res = subprocess.run(
+                [sys.executable, "-m", "proselint", "check", "--output-format", "json", tmp_path],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            QMessageBox.warning(self, "proselint Error", str(exc))
+            return
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
+        try:
+            data = json.loads(res.stdout or "{}")
+        except json.JSONDecodeError:
+            data = {}
         items: list[tuple[int, str]] = []
-        for err in suggestions:
-            # proselint returns (check, message, line, column, start, end, extent, severity, replacements)
-            line_no = int(err[2]) if len(err) > 2 else 1
-            msg = str(err[1]) if len(err) > 1 else str(err)
-            items.append((line_no, msg))
-        self._show_grammar_results("proselint Academic Prose Check (Offline)", items)
+        fixes: list[dict] = []
+        for file_res in (data.get("result") or {}).values():
+            for d in file_res.get("diagnostics") or []:
+                pos = d.get("pos") or [1, 1]
+                line_no = line_offset + int(pos[0])
+                msg = str(d.get("message") or "Prose issue")
+                span = d.get("span") or [0, 0]
+                repl = d.get("replacements")
+                repls = [str(repl)] if isinstance(repl, str) and repl else (
+                    [str(r) for r in repl[:3] if r] if isinstance(repl, list) else []
+                )
+                items.append((line_no, msg))
+                fixes.append({
+                    "start": char_offset + int(span[0]),
+                    "length": max(0, int(span[1]) - int(span[0])),
+                    "replacements": repls,
+                })
+        self._show_grammar_results("proselint Academic Prose Check (Offline)", items, fixes=fixes)
 
     def show_grammar_help_dialog(self) -> None:
         QMessageBox.information(
@@ -3155,6 +3343,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         panel = CommentsPanel(dock)
         panel.set_author_provider(lambda: getattr(self, "_collab_username", "") or os.getenv("USER", "User"))
         panel.jump_requested.connect(self._jump_to_comment)
+        panel.threads_changed.connect(self._refresh_comment_highlights)
         dock.setWidget(panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         self._comments_dock = dock
@@ -3162,7 +3351,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         panel.set_root(self._comments_root())
         return dock
 
-    def _jump_to_comment(self, rel_file: str, line: int) -> None:
+    def _jump_to_comment(self, rel_file: str, line: int, start: int = -1, end: int = -1) -> None:
         root = self._comments_root()
         if root and rel_file:
             target = (root / rel_file).resolve()
@@ -3170,11 +3359,18 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.load_file(target)
         if hasattr(self, "editor"):
             cursor = self.editor.textCursor()
-            block = self.editor.document().findBlockByLineNumber(max(0, line - 1))
-            if block.isValid():
-                cursor.setPosition(block.position())
+            max_pos = max(0, self.editor.document().characterCount() - 1)
+            if start >= 0 and end > start and start <= max_pos:
+                cursor.setPosition(start)
+                cursor.setPosition(min(end, max_pos), cursor.MoveMode.KeepAnchor)
                 self.editor.setTextCursor(cursor)
                 self.editor.centerCursor()
+            else:
+                block = self.editor.document().findBlockByLineNumber(max(0, line - 1))
+                if block.isValid():
+                    cursor.setPosition(block.position())
+                    self.editor.setTextCursor(cursor)
+                    self.editor.centerCursor()
 
     def toggle_comments_panel(self) -> None:
         dock = self._ensure_comments_dock()
@@ -3184,6 +3380,28 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self._comments_panel.set_root(self._comments_root())
             dock.show()
             dock.raise_()
+
+    def _refresh_comment_highlights(self) -> None:
+        if not hasattr(self, "editor") or not hasattr(self.editor, "set_comment_highlights"):
+            return
+        panel = getattr(self, "_comments_panel", None)
+        cur_file = getattr(self, "current_file", None)
+        if not panel or not cur_file:
+            self.editor.set_comment_highlights([])
+            return
+        root = self._comments_root()
+        try:
+            rel_file = str(Path(cur_file).relative_to(root)) if root else Path(cur_file).name
+        except ValueError:
+            rel_file = Path(cur_file).name
+        ranges: list[tuple[int, int, int]] = []
+        for t in panel.store.threads:
+            if t.get("resolved"):
+                continue
+            if t.get("file") != rel_file:
+                continue
+            ranges.append((int(t.get("line", 1)), int(t.get("start", -1)), int(t.get("end", -1))))
+        self.editor.set_comment_highlights(ranges)
 
     def add_comment_at_cursor(self) -> None:
         if not getattr(self, "current_file", None):
@@ -3195,11 +3413,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         root = self._comments_root()
         self._comments_panel.set_root(root)
         cursor = self.editor.textCursor()
-        line_num = cursor.blockNumber() + 1
-        quote = cursor.block().text().strip()
+        has_sel = cursor.hasSelection()
+        if has_sel:
+            start = cursor.selectionStart()
+            end = cursor.selectionEnd()
+            c_line = self.editor.textCursor()
+            c_line.setPosition(start)
+            line_num = c_line.blockNumber() + 1
+            quote = cursor.selectedText().replace("\u2029", "\n").strip()
+            title = f"Add Comment on Selection (Line {line_num})"
+        else:
+            start, end = None, None
+            line_num = cursor.blockNumber() + 1
+            quote = cursor.block().text().strip()
+            title = f"Add Comment (Line {line_num})"
         text, ok = QInputDialog.getMultiLineText(
             self,
-            f"Add Comment (Line {line_num})",
+            title,
             "Comment:",
             "",
         )
@@ -3210,8 +3440,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         except ValueError:
             rel_file = Path(self.current_file).name
         author = getattr(self, "_collab_username", "") or os.getenv("USER", "User")
-        self._comments_panel.store.add_thread(rel_file, line_num, author, text.strip(), quote=quote)
+        self._comments_panel.store.add_thread(
+            rel_file, line_num, author, text.strip(), quote=quote, start=start, end=end
+        )
         self._comments_panel.refresh()
+        self._refresh_comment_highlights()
         dock.show()
         dock.raise_()
 
@@ -3512,6 +3745,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         panel = CommentsPanel(dock)
         panel.set_author_provider(lambda: getattr(self, "_collab_username", "") or os.getenv("USER", "User"))
         panel.jump_requested.connect(self._jump_to_comment)
+        panel.threads_changed.connect(self._refresh_comment_highlights)
         dock.setWidget(panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         self._comments_dock = dock
@@ -3519,7 +3753,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         panel.set_root(self._comments_root())
         return dock
 
-    def _jump_to_comment(self, rel_file: str, line: int) -> None:
+    def _jump_to_comment(self, rel_file: str, line: int, start: int = -1, end: int = -1) -> None:
         root = self._comments_root()
         if root and rel_file:
             target = (root / rel_file).resolve()
@@ -3527,11 +3761,18 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.load_file(target)
         if hasattr(self, "editor"):
             cursor = self.editor.textCursor()
-            block = self.editor.document().findBlockByLineNumber(max(0, line - 1))
-            if block.isValid():
-                cursor.setPosition(block.position())
+            max_pos = max(0, self.editor.document().characterCount() - 1)
+            if start >= 0 and end > start and start <= max_pos:
+                cursor.setPosition(start)
+                cursor.setPosition(min(end, max_pos), cursor.MoveMode.KeepAnchor)
                 self.editor.setTextCursor(cursor)
                 self.editor.centerCursor()
+            else:
+                block = self.editor.document().findBlockByLineNumber(max(0, line - 1))
+                if block.isValid():
+                    cursor.setPosition(block.position())
+                    self.editor.setTextCursor(cursor)
+                    self.editor.centerCursor()
 
     def toggle_comments_panel(self) -> None:
         dock = self._ensure_comments_dock()
@@ -3541,6 +3782,28 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self._comments_panel.set_root(self._comments_root())
             dock.show()
             dock.raise_()
+
+    def _refresh_comment_highlights(self) -> None:
+        if not hasattr(self, "editor") or not hasattr(self.editor, "set_comment_highlights"):
+            return
+        panel = getattr(self, "_comments_panel", None)
+        cur_file = getattr(self, "current_file", None)
+        if not panel or not cur_file:
+            self.editor.set_comment_highlights([])
+            return
+        root = self._comments_root()
+        try:
+            rel_file = str(Path(cur_file).relative_to(root)) if root else Path(cur_file).name
+        except ValueError:
+            rel_file = Path(cur_file).name
+        ranges: list[tuple[int, int, int]] = []
+        for t in panel.store.threads:
+            if t.get("resolved"):
+                continue
+            if t.get("file") != rel_file:
+                continue
+            ranges.append((int(t.get("line", 1)), int(t.get("start", -1)), int(t.get("end", -1))))
+        self.editor.set_comment_highlights(ranges)
 
     def add_comment_at_cursor(self) -> None:
         if not getattr(self, "current_file", None):
@@ -3552,11 +3815,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         root = self._comments_root()
         self._comments_panel.set_root(root)
         cursor = self.editor.textCursor()
-        line_num = cursor.blockNumber() + 1
-        quote = cursor.block().text().strip()
+        has_sel = cursor.hasSelection()
+        if has_sel:
+            start = cursor.selectionStart()
+            end = cursor.selectionEnd()
+            c_line = self.editor.textCursor()
+            c_line.setPosition(start)
+            line_num = c_line.blockNumber() + 1
+            quote = cursor.selectedText().replace("\u2029", "\n").strip()
+            title = f"Add Comment on Selection (Line {line_num})"
+        else:
+            start, end = None, None
+            line_num = cursor.blockNumber() + 1
+            quote = cursor.block().text().strip()
+            title = f"Add Comment (Line {line_num})"
         text, ok = QInputDialog.getMultiLineText(
             self,
-            f"Add Comment (Line {line_num})",
+            title,
             "Comment:",
             "",
         )
@@ -3567,8 +3842,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         except ValueError:
             rel_file = Path(self.current_file).name
         author = getattr(self, "_collab_username", "") or os.getenv("USER", "User")
-        self._comments_panel.store.add_thread(rel_file, line_num, author, text.strip(), quote=quote)
+        self._comments_panel.store.add_thread(
+            rel_file, line_num, author, text.strip(), quote=quote, start=start, end=end
+        )
         self._comments_panel.refresh()
+        self._refresh_comment_highlights()
         dock.show()
         dock.raise_()
 
@@ -3595,6 +3873,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             "font_size": self.editor.font().pointSize(),
             "ui_scale": round(float(getattr(self, "_ui_scale", 1.0)), 2),
             "pdf_zoom": self._pdf_zoom,
+            "pdf_dpi": int(self._pdf_dpi),
+            "pdf_invert_colors": bool(getattr(self.pdf_preview, "invert_colors", False)),
+            "tex_engine": getattr(self, "_tex_engine", "pdflatex"),
             "keybindings": getattr(self, "_custom_keybindings", {}),
             "show_compile_log": bool(getattr(self, "_show_compile_log", False)),
         })
@@ -3646,6 +3927,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self._pdf_zoom = max(0.3, min(3.0, float(data["pdf_zoom"])))
             if hasattr(self.pdf_preview, "zoom_label"):
                 self.pdf_preview.zoom_label.setText(f"{int(round(self._pdf_zoom * 100))}%")
+        if data.get("pdf_dpi") in (150, 200, 300):
+            self._pdf_dpi = int(data["pdf_dpi"])
+        if isinstance(data.get("pdf_invert_colors"), bool) and hasattr(self.pdf_preview, "set_invert_colors"):
+            self.pdf_preview.set_invert_colors(data["pdf_invert_colors"])
+        if hasattr(self.pdf_preview, "btn_invert"):
+            self.pdf_preview.btn_invert.toggled.connect(lambda _c: self.save_preferences())
+        if data.get("tex_engine") in ("pdflatex", "xelatex", "lualatex"):
+            self.set_tex_engine(data["tex_engine"])
         if isinstance(data.get("show_compile_log"), bool):
             self.toggle_tex_log_panel(data["show_compile_log"], remember=False)
         if hasattr(self, "_keybinding_registry"):
@@ -3673,6 +3962,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         panel = CommentsPanel(dock)
         panel.set_author_provider(lambda: getattr(self, "_collab_username", "") or os.getenv("USER", "User"))
         panel.jump_requested.connect(self._jump_to_comment)
+        panel.threads_changed.connect(self._refresh_comment_highlights)
         dock.setWidget(panel)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         self._comments_dock = dock
@@ -3680,7 +3970,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         panel.set_root(self._comments_root())
         return dock
 
-    def _jump_to_comment(self, rel_file: str, line: int) -> None:
+    def _jump_to_comment(self, rel_file: str, line: int, start: int = -1, end: int = -1) -> None:
         root = self._comments_root()
         if root and rel_file:
             target = (root / rel_file).resolve()
@@ -3688,11 +3978,18 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.load_file(target)
         if hasattr(self, "editor"):
             cursor = self.editor.textCursor()
-            block = self.editor.document().findBlockByLineNumber(max(0, line - 1))
-            if block.isValid():
-                cursor.setPosition(block.position())
+            max_pos = max(0, self.editor.document().characterCount() - 1)
+            if start >= 0 and end > start and start <= max_pos:
+                cursor.setPosition(start)
+                cursor.setPosition(min(end, max_pos), cursor.MoveMode.KeepAnchor)
                 self.editor.setTextCursor(cursor)
                 self.editor.centerCursor()
+            else:
+                block = self.editor.document().findBlockByLineNumber(max(0, line - 1))
+                if block.isValid():
+                    cursor.setPosition(block.position())
+                    self.editor.setTextCursor(cursor)
+                    self.editor.centerCursor()
 
     def toggle_comments_panel(self) -> None:
         dock = self._ensure_comments_dock()
@@ -3702,6 +3999,28 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self._comments_panel.set_root(self._comments_root())
             dock.show()
             dock.raise_()
+
+    def _refresh_comment_highlights(self) -> None:
+        if not hasattr(self, "editor") or not hasattr(self.editor, "set_comment_highlights"):
+            return
+        panel = getattr(self, "_comments_panel", None)
+        cur_file = getattr(self, "current_file", None)
+        if not panel or not cur_file:
+            self.editor.set_comment_highlights([])
+            return
+        root = self._comments_root()
+        try:
+            rel_file = str(Path(cur_file).relative_to(root)) if root else Path(cur_file).name
+        except ValueError:
+            rel_file = Path(cur_file).name
+        ranges: list[tuple[int, int, int]] = []
+        for t in panel.store.threads:
+            if t.get("resolved"):
+                continue
+            if t.get("file") != rel_file:
+                continue
+            ranges.append((int(t.get("line", 1)), int(t.get("start", -1)), int(t.get("end", -1))))
+        self.editor.set_comment_highlights(ranges)
 
     def add_comment_at_cursor(self) -> None:
         if not getattr(self, "current_file", None):
@@ -3713,11 +4032,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         root = self._comments_root()
         self._comments_panel.set_root(root)
         cursor = self.editor.textCursor()
-        line_num = cursor.blockNumber() + 1
-        quote = cursor.block().text().strip()
+        has_sel = cursor.hasSelection()
+        if has_sel:
+            start = cursor.selectionStart()
+            end = cursor.selectionEnd()
+            c_line = self.editor.textCursor()
+            c_line.setPosition(start)
+            line_num = c_line.blockNumber() + 1
+            quote = cursor.selectedText().replace("\u2029", "\n").strip()
+            title = f"Add Comment on Selection (Line {line_num})"
+        else:
+            start, end = None, None
+            line_num = cursor.blockNumber() + 1
+            quote = cursor.block().text().strip()
+            title = f"Add Comment (Line {line_num})"
         text, ok = QInputDialog.getMultiLineText(
             self,
-            f"Add Comment (Line {line_num})",
+            title,
             "Comment:",
             "",
         )
@@ -3728,8 +4059,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         except ValueError:
             rel_file = Path(self.current_file).name
         author = getattr(self, "_collab_username", "") or os.getenv("USER", "User")
-        self._comments_panel.store.add_thread(rel_file, line_num, author, text.strip(), quote=quote)
+        self._comments_panel.store.add_thread(
+            rel_file, line_num, author, text.strip(), quote=quote, start=start, end=end
+        )
         self._comments_panel.refresh()
+        self._refresh_comment_highlights()
         dock.show()
         dock.raise_()
 
@@ -3771,6 +4105,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             data["font_family"] = self.editor.font().family()
             data["font_size"] = self.editor.font().pointSize()
             data["pdf_zoom"] = self._pdf_zoom
+            data["pdf_dpi"] = int(self._pdf_dpi)
+            data["pdf_invert_colors"] = bool(getattr(self.pdf_preview, "invert_colors", False))
+            data["tex_engine"] = getattr(self, "_tex_engine", "pdflatex")
             data["recent_files"] = self._recent_files
             if self.current_file:
                 data["last_file"] = str(self.current_file)

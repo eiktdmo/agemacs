@@ -357,7 +357,11 @@ class PdfViewerPane(QScrollArea):
                         img = pm.toImage()
                         img.invertPixels()
                         pm = QPixmap.fromImage(img)
-                    lbl.setPixmap(pm.scaledToWidth(target_w, Qt.TransformationMode.SmoothTransformation))
+                    dpr = max(1.0, float(self.devicePixelRatioF()))
+                    phys_w = max(target_w, int(round(target_w * dpr)))
+                    scaled_pm = pm.scaledToWidth(phys_w, Qt.TransformationMode.SmoothTransformation)
+                    scaled_pm.setDevicePixelRatio(dpr)
+                    lbl.setPixmap(scaled_pm)
                     lbl._scaled_w = target_w
         if hasattr(self, "page_label"):
             self.page_label.setText(f"Page {current_page} / {len(self.pixmaps)}")
