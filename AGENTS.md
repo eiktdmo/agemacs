@@ -15,7 +15,7 @@
   - `qm_navigator.py`: QM Output Navigator (ORCA, openLOWDIN, PySCF/newBRORSEN, Gaussian, Psi4, Q-Chem) + QC Doctor diagnostic parity with `agymol`.
   - `qm_runner.py`: Async QM/Python execution (`Ctrl+Enter`).
 - **LaTeX, preview & terminal**:
-  - `tex_tools.py`, `pdf_pane.py` (zero-Pillow `pypdfium2`), `preview_pane.py`, `terminal_pane.py`.
+  - `tex_tools.py` (auto-BibTeX when `.aux`/`.bib` need it), `pdf_pane.py` (zero-Pillow `pypdfium2`, color inversion, Save PDF), `preview_pane.py`, `terminal_pane.py`, `comments_pane.py` (Overleaf-style inline comment threads in `.agemacs_comments.json`).
 - **Collaboration**:
   - `collab_client.py`, `collab_project.py`, `collab_server.py`, `relay/` (Cloudflare Worker + local WebSocket relay).
 - **Installers & verification**:

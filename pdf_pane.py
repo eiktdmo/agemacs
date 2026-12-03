@@ -160,6 +160,7 @@ class PdfViewerPane(QScrollArea):
         self.pixmaps: list[QPixmap] = []
         self.zoom_factor: float = 1.0
         self.dpi: int = 200
+        self.invert_colors: bool = False
         self.current_pdf_path: Path | None = None
         self._cx_prefix: bool = False
         self._worker: _PdfRenderWorker | None = None
@@ -196,9 +197,20 @@ class PdfViewerPane(QScrollArea):
         btn_in.clicked.connect(lambda: self.zoom(1.18))
         self.zoom_label = QLabel("100%")
         self.page_label = QLabel("Page 0 / 0")
+        self.btn_invert = QPushButton("Invert")
+        self.btn_invert.setCheckable(True)
+        self.btn_invert.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_invert.setToolTip("Invert PDF colors (Overleaf-style dark PDF)")
+        self.btn_invert.toggled.connect(self.set_invert_colors)
+        self.btn_save_pdf = QPushButton("Save PDF")
+        self.btn_save_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save_pdf.setToolTip("Save a copy of the compiled PDF")
+        self.btn_save_pdf.clicked.connect(self.save_pdf_as)
         toolbar.addWidget(btn_out)
         toolbar.addWidget(btn_fit)
         toolbar.addWidget(btn_in)
+        toolbar.addWidget(self.btn_invert)
+        toolbar.addWidget(self.btn_save_pdf)
         toolbar.addWidget(self.zoom_label)
         toolbar.addStretch()
         toolbar.addWidget(self.page_label)
@@ -268,6 +280,30 @@ class PdfViewerPane(QScrollArea):
         self._worker = worker
         worker.start()
 
+    def save_pdf_as(self) -> None:
+        if not self.current_pdf_path or not self.current_pdf_path.exists():
+            return
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+
+        dest, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save PDF As",
+            str(self.current_pdf_path.name),
+            "PDF Files (*.pdf);;All Files (*)",
+        )
+        if not dest:
+            return
+        try:
+            shutil.copy2(self.current_pdf_path, dest)
+        except OSError as exc:
+            QMessageBox.warning(self, "Save PDF Failed", str(exc))
+
+    def set_invert_colors(self, enabled: bool) -> None:
+        self.invert_colors = bool(enabled)
+        if hasattr(self, "btn_invert") and self.btn_invert.isChecked() != self.invert_colors:
+            self.btn_invert.setChecked(self.invert_colors)
+        self.render_pages()
+
     def zoom(self, factor: float) -> None:
         self.zoom_factor = 1.0 if factor == 0.0 else max(0.3, min(3.0, self.zoom_factor * factor))
         if hasattr(self, "zoom_label"):
@@ -317,6 +353,10 @@ class PdfViewerPane(QScrollArea):
             if (y + h >= win_top and y <= win_bot) or len(self.pixmaps) <= 5:
                 if getattr(lbl, "_scaled_w", 0) != target_w:
                     pm = self.pixmaps[i - 1]
+                    if self.invert_colors:
+                        img = pm.toImage()
+                        img.invertPixels()
+                        pm = QPixmap.fromImage(img)
                     lbl.setPixmap(pm.scaledToWidth(target_w, Qt.TransformationMode.SmoothTransformation))
                     lbl._scaled_w = target_w
         if hasattr(self, "page_label"):

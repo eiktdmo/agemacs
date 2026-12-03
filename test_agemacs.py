@@ -1858,6 +1858,35 @@ def run_tests() -> None:
         assert len(win._all_editor_panes()) == 1
         win.set_mode("emacs")
 
+    # 55. Auto-BibTeX detection (_needs_bibtex)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        from tex_tools import _needs_bibtex
+        p = Path(tmpdir)
+        tex = p / "main.tex"
+        tex.write_text("\\documentclass{article}\\begin{document}\\cite{a}\\bibliography{refs}\\end{document}", encoding="utf-8")
+        assert not _needs_bibtex(tex), "no .aux yet -> False"
+        (p / "main.aux").write_text("\\citation{a}\n\\bibdata{refs}\n", encoding="utf-8")
+        assert _needs_bibtex(tex), "missing .bbl with citation -> True"
+        (p / "refs.bib").write_text("@article{a, title={X}}\n", encoding="utf-8")
+        (p / "main.bbl").write_text("\\begin{thebibliography}{1}\\end{thebibliography}\n", encoding="utf-8")
+        assert not _needs_bibtex(tex), "up-to-date .bbl -> False"
+
+    # 56. Overleaf-style inline comments & replies (CommentStore)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        from comments_pane import CommentStore
+        root = Path(tmpdir)
+        store = CommentStore(root)
+        t = store.add_thread("main.tex", 42, "Alice", "Check this citation", quote="\\cite{a}")
+        assert len(store.threads) == 1
+        assert store.add_reply(t["id"], "Bob", "Fixed!")
+        assert store.set_resolved(t["id"], True)
+        reloaded = CommentStore(root)
+        assert len(reloaded.threads) == 1
+        assert len(reloaded.threads[0]["messages"]) == 2
+        assert reloaded.threads[0]["resolved"] is True
+        assert reloaded.delete_thread(t["id"])
+        assert len(CommentStore(root).threads) == 0
+
     print("ALL SAFEGUARD TESTS PASSED")
 
 

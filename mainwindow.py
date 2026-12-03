@@ -637,6 +637,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_gram_lt.triggered.connect(self.grammar_check_languagetool)
         tex_menu.addAction(act_gram_lt)
 
+        act_gram_prose = QAction("Academic Prose Check (&proselint Offline)", self)
+        act_gram_prose.triggered.connect(self.grammar_check_proselint)
+        tex_menu.addAction(act_gram_prose)
+
+        act_gram_info = QAction("Grammar Checker &Help / Comparison...", self)
+        act_gram_info.triggered.connect(self.show_grammar_help_dialog)
+        tex_menu.addAction(act_gram_info)
+
         tex_menu.addSeparator()
         act_tex_clean = QAction("Clean &Aux Files", self)
         act_tex_clean.triggered.connect(self.tex_clean_aux)
@@ -675,6 +683,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.act_collab_disc = act_collab_disc
 
         tools_menu.addSeparator()
+        act_add_comment = QAction("Add &Comment at Line...", self)
+        act_add_comment.setShortcut("Ctrl+Alt+M")
+        act_add_comment.triggered.connect(self.add_comment_at_cursor)
+        tools_menu.addAction(act_add_comment)
+
+        act_toggle_comments = QAction("Toggle Co&mments Panel", self)
+        act_toggle_comments.triggered.connect(self.toggle_comments_panel)
+        tools_menu.addAction(act_toggle_comments)
+
         self.collab_adv_menu = tools_menu.addMenu("&Advanced Collaboration")
 
         act_collab_relay = QAction("Cloud Sharing &Setup (LAN only)...", self)
@@ -2414,41 +2431,104 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         self._show_grammar_results("Lightweight Grammar & Prose Check", items)
 
+    @staticmethod
+    def _strip_latex_for_grammar(text: str) -> str:
+        """Replace common LaTeX commands/math with spaces while preserving line numbers."""
+        def _blank(m: re.Match) -> str:
+            return re.sub(r"[^\n]", " ", m.group(0))
+
+        cleaned = re.sub(r"%[^\n]*", _blank, text)
+        cleaned = re.sub(r"\$\$[\s\S]*?\$\$|\$[^$\n]+\$", _blank, cleaned)
+        cleaned = re.sub(r"\\(?:cite|ref|eqref|label|usepackage|documentclass|begin|end)\b(?:\[[^\]]*\])?(?:\{[^}]*\})?", _blank, cleaned)
+        cleaned = re.sub(r"\\[a-zA-Z]+\*?", " ", cleaned)
+        return cleaned
+
     def grammar_check_languagetool(self) -> None:
         import urllib.parse
         import urllib.request
+        from PyQt6.QtCore import QThread, pyqtSignal
 
-        text = self.editor.toPlainText()
-        if not text.strip():
+        raw_text = self.editor.toPlainText()
+        if not raw_text.strip():
             return
+        text = self._strip_latex_for_grammar(raw_text)
         if len(text) > 20000:
             text = text[:20000]
             self.statusBar().showMessage("LanguageTool API: checking first 20,000 characters", 3000)
-        payload = urllib.parse.urlencode({"text": text, "language": "auto"}).encode("utf-8")
-        req = urllib.request.Request(
-            "https://api.languagetool.org/v2/check",
-            data=payload,
-            headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "agemacs/1.0"},
-        )
-        self.statusBar().showMessage("Checking grammar with LanguageTool API...", 5000)
-        from PyQt6.QtWidgets import QApplication
-        QApplication.processEvents()
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            QMessageBox.warning(self, "LanguageTool API Error", f"Could not reach LanguageTool API:\n{exc}")
-            return
+        self.statusBar().showMessage("Checking grammar with LanguageTool API (async)...", 5000)
 
+        class _LtWorker(QThread):
+            done = pyqtSignal(object, str)
+
+            def run(self_w) -> None:
+                payload = urllib.parse.urlencode({"text": text, "language": "auto"}).encode("utf-8")
+                req = urllib.request.Request(
+                    "https://api.languagetool.org/v2/check",
+                    data=payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "agemacs/1.0"},
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    self_w.done.emit(data, "")
+                except Exception as exc:
+                    self_w.done.emit(None, str(exc))
+
+        def _on_done(data, err: str) -> None:
+            if err or data is None:
+                QMessageBox.warning(self, "LanguageTool API Error", f"Could not reach LanguageTool API:\n{err}")
+                return
+            items: list[tuple[int, str]] = []
+            for m in data.get("matches", []):
+                offset = int(m.get("offset", 0))
+                line_no = text[:offset].count("\n") + 1
+                msg = m.get("message", "Grammar issue")
+                repls = [r.get("value", "") for r in m.get("replacements", [])[:3] if r.get("value")]
+                hint = f" (Suggestions: {', '.join(repls)})" if repls else ""
+                items.append((line_no, f"{msg}{hint}"))
+            self._show_grammar_results("LanguageTool API Grammar Check (LaTeX-stripped)", items)
+
+        self._lt_worker = _LtWorker(self)
+        self._lt_worker.done.connect(_on_done)
+        self._lt_worker.start()
+
+    def grammar_check_proselint(self) -> None:
+        raw_text = self.editor.toPlainText()
+        if not raw_text.strip():
+            return
+        try:
+            import proselint  # type: ignore[import-not-found]
+        except ImportError:
+            QMessageBox.information(
+                self,
+                "proselint Not Installed",
+                "Install proselint in your environment:\n\n.venv/bin/pip install proselint",
+            )
+            return
+        cleaned = self._strip_latex_for_grammar(raw_text)
+        suggestions = proselint.tools.lint(cleaned)
         items: list[tuple[int, str]] = []
-        for m in data.get("matches", []):
-            offset = int(m.get("offset", 0))
-            line_no = text[:offset].count("\n") + 1
-            msg = m.get("message", "Grammar issue")
-            repls = [r.get("value", "") for r in m.get("replacements", [])[:3] if r.get("value")]
-            hint = f" (Suggestions: {', '.join(repls)})" if repls else ""
-            items.append((line_no, f"{msg}{hint}"))
-        self._show_grammar_results("LanguageTool API Grammar Check", items)
+        for err in suggestions:
+            # proselint returns (check, message, line, column, start, end, extent, severity, replacements)
+            line_no = int(err[2]) if len(err) > 2 else 1
+            msg = str(err[1]) if len(err) > 1 else str(err)
+            items.append((line_no, msg))
+        self._show_grammar_results("proselint Academic Prose Check (Offline)", items)
+
+    def show_grammar_help_dialog(self) -> None:
+        QMessageBox.information(
+            self,
+            "Grammar & Prose Checkers in AgyEditor",
+            "<h3>Available Grammar & Prose Checkers</h3>"
+            "<p><b>1. LanguageTool API (LaTeX-stripped, Async)</b><br>"
+            "• <i>Pros:</i> Zero extra install, full grammar/spelling rules, strips LaTeX commands/math.<br>"
+            "• <i>Cons:</i> Requires internet, 20,000-char limit per check, sends text to languagetool.org.</p>"
+            "<p><b>2. proselint (Offline)</b><br>"
+            "• <i>Pros:</i> 100% offline/private, instant, catches academic prose issues (clichés, wordiness, consistency).<br>"
+            "• <i>Cons:</i> Focuses on style/prose rather than full spelling/grammar.</p>"
+            "<p><b>3. Lightweight Check</b><br>"
+            "• Built-in fast regex check for repeated words and common typos.</p>",
+        )
 
     def create_desktop_shortcut(self, target_dir: Path | None = None, silent: bool = False) -> Path | None:
         """Create a native Desktop shortcut for AgyEditor (Windows .lnk, Linux .desktop, macOS .command)."""
@@ -3058,6 +3138,83 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.editor.clear_remote_cursors()
         self._sync_collab_menu_state()
 
+    def _comments_root(self) -> Path | None:
+        if getattr(self, "project_root", None):
+            return Path(self.project_root)
+        if getattr(self, "current_file", None):
+            return Path(self.current_file).parent
+        return None
+
+    def _ensure_comments_dock(self):
+        if getattr(self, "_comments_dock", None) is not None:
+            return self._comments_dock
+        from PyQt6.QtWidgets import QDockWidget
+        from comments_pane import CommentsPanel
+
+        dock = QDockWidget("Comments", self)
+        panel = CommentsPanel(dock)
+        panel.set_author_provider(lambda: getattr(self, "_collab_username", "") or os.getenv("USER", "User"))
+        panel.jump_requested.connect(self._jump_to_comment)
+        dock.setWidget(panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        self._comments_dock = dock
+        self._comments_panel = panel
+        panel.set_root(self._comments_root())
+        return dock
+
+    def _jump_to_comment(self, rel_file: str, line: int) -> None:
+        root = self._comments_root()
+        if root and rel_file:
+            target = (root / rel_file).resolve()
+            if target.exists() and target != getattr(self, "current_file", None):
+                self.load_file(target)
+        if hasattr(self, "editor"):
+            cursor = self.editor.textCursor()
+            block = self.editor.document().findBlockByLineNumber(max(0, line - 1))
+            if block.isValid():
+                cursor.setPosition(block.position())
+                self.editor.setTextCursor(cursor)
+                self.editor.centerCursor()
+
+    def toggle_comments_panel(self) -> None:
+        dock = self._ensure_comments_dock()
+        if dock.isVisible():
+            dock.hide()
+        else:
+            self._comments_panel.set_root(self._comments_root())
+            dock.show()
+            dock.raise_()
+
+    def add_comment_at_cursor(self) -> None:
+        if not getattr(self, "current_file", None):
+            self.statusBar().showMessage("Open or save a file first to add a comment", 2500)
+            return
+        from PyQt6.QtWidgets import QInputDialog
+
+        dock = self._ensure_comments_dock()
+        root = self._comments_root()
+        self._comments_panel.set_root(root)
+        cursor = self.editor.textCursor()
+        line_num = cursor.blockNumber() + 1
+        quote = cursor.block().text().strip()
+        text, ok = QInputDialog.getMultiLineText(
+            self,
+            f"Add Comment (Line {line_num})",
+            "Comment:",
+            "",
+        )
+        if not ok or not text.strip():
+            return
+        try:
+            rel_file = str(Path(self.current_file).relative_to(root)) if root else Path(self.current_file).name
+        except ValueError:
+            rel_file = Path(self.current_file).name
+        author = getattr(self, "_collab_username", "") or os.getenv("USER", "User")
+        self._comments_panel.store.add_thread(rel_file, line_num, author, text.strip(), quote=quote)
+        self._comments_panel.refresh()
+        dock.show()
+        dock.raise_()
+
     def _sync_collab_menu_state(self) -> None:
         if not hasattr(self, "act_collab_disc"):
             return
@@ -3338,6 +3495,83 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.presence_bar.set_users([])
         self._sync_collab_menu_state()
 
+    def _comments_root(self) -> Path | None:
+        if getattr(self, "project_root", None):
+            return Path(self.project_root)
+        if getattr(self, "current_file", None):
+            return Path(self.current_file).parent
+        return None
+
+    def _ensure_comments_dock(self):
+        if getattr(self, "_comments_dock", None) is not None:
+            return self._comments_dock
+        from PyQt6.QtWidgets import QDockWidget
+        from comments_pane import CommentsPanel
+
+        dock = QDockWidget("Comments", self)
+        panel = CommentsPanel(dock)
+        panel.set_author_provider(lambda: getattr(self, "_collab_username", "") or os.getenv("USER", "User"))
+        panel.jump_requested.connect(self._jump_to_comment)
+        dock.setWidget(panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        self._comments_dock = dock
+        self._comments_panel = panel
+        panel.set_root(self._comments_root())
+        return dock
+
+    def _jump_to_comment(self, rel_file: str, line: int) -> None:
+        root = self._comments_root()
+        if root and rel_file:
+            target = (root / rel_file).resolve()
+            if target.exists() and target != getattr(self, "current_file", None):
+                self.load_file(target)
+        if hasattr(self, "editor"):
+            cursor = self.editor.textCursor()
+            block = self.editor.document().findBlockByLineNumber(max(0, line - 1))
+            if block.isValid():
+                cursor.setPosition(block.position())
+                self.editor.setTextCursor(cursor)
+                self.editor.centerCursor()
+
+    def toggle_comments_panel(self) -> None:
+        dock = self._ensure_comments_dock()
+        if dock.isVisible():
+            dock.hide()
+        else:
+            self._comments_panel.set_root(self._comments_root())
+            dock.show()
+            dock.raise_()
+
+    def add_comment_at_cursor(self) -> None:
+        if not getattr(self, "current_file", None):
+            self.statusBar().showMessage("Open or save a file first to add a comment", 2500)
+            return
+        from PyQt6.QtWidgets import QInputDialog
+
+        dock = self._ensure_comments_dock()
+        root = self._comments_root()
+        self._comments_panel.set_root(root)
+        cursor = self.editor.textCursor()
+        line_num = cursor.blockNumber() + 1
+        quote = cursor.block().text().strip()
+        text, ok = QInputDialog.getMultiLineText(
+            self,
+            f"Add Comment (Line {line_num})",
+            "Comment:",
+            "",
+        )
+        if not ok or not text.strip():
+            return
+        try:
+            rel_file = str(Path(self.current_file).relative_to(root)) if root else Path(self.current_file).name
+        except ValueError:
+            rel_file = Path(self.current_file).name
+        author = getattr(self, "_collab_username", "") or os.getenv("USER", "User")
+        self._comments_panel.store.add_thread(rel_file, line_num, author, text.strip(), quote=quote)
+        self._comments_panel.refresh()
+        dock.show()
+        dock.raise_()
+
     def _prefs_path(self) -> Path:
         if os.name == "nt":
             base = Path(os.environ.get("APPDATA") or (Path.home() / ".config"))
@@ -3421,6 +3655,83 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._recent_files = data.get("recent_files", [])
         self._refresh_recent_menu()
         self._sync_collab_menu_state()
+
+    def _comments_root(self) -> Path | None:
+        if getattr(self, "project_root", None):
+            return Path(self.project_root)
+        if getattr(self, "current_file", None):
+            return Path(self.current_file).parent
+        return None
+
+    def _ensure_comments_dock(self):
+        if getattr(self, "_comments_dock", None) is not None:
+            return self._comments_dock
+        from PyQt6.QtWidgets import QDockWidget
+        from comments_pane import CommentsPanel
+
+        dock = QDockWidget("Comments", self)
+        panel = CommentsPanel(dock)
+        panel.set_author_provider(lambda: getattr(self, "_collab_username", "") or os.getenv("USER", "User"))
+        panel.jump_requested.connect(self._jump_to_comment)
+        dock.setWidget(panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        self._comments_dock = dock
+        self._comments_panel = panel
+        panel.set_root(self._comments_root())
+        return dock
+
+    def _jump_to_comment(self, rel_file: str, line: int) -> None:
+        root = self._comments_root()
+        if root and rel_file:
+            target = (root / rel_file).resolve()
+            if target.exists() and target != getattr(self, "current_file", None):
+                self.load_file(target)
+        if hasattr(self, "editor"):
+            cursor = self.editor.textCursor()
+            block = self.editor.document().findBlockByLineNumber(max(0, line - 1))
+            if block.isValid():
+                cursor.setPosition(block.position())
+                self.editor.setTextCursor(cursor)
+                self.editor.centerCursor()
+
+    def toggle_comments_panel(self) -> None:
+        dock = self._ensure_comments_dock()
+        if dock.isVisible():
+            dock.hide()
+        else:
+            self._comments_panel.set_root(self._comments_root())
+            dock.show()
+            dock.raise_()
+
+    def add_comment_at_cursor(self) -> None:
+        if not getattr(self, "current_file", None):
+            self.statusBar().showMessage("Open or save a file first to add a comment", 2500)
+            return
+        from PyQt6.QtWidgets import QInputDialog
+
+        dock = self._ensure_comments_dock()
+        root = self._comments_root()
+        self._comments_panel.set_root(root)
+        cursor = self.editor.textCursor()
+        line_num = cursor.blockNumber() + 1
+        quote = cursor.block().text().strip()
+        text, ok = QInputDialog.getMultiLineText(
+            self,
+            f"Add Comment (Line {line_num})",
+            "Comment:",
+            "",
+        )
+        if not ok or not text.strip():
+            return
+        try:
+            rel_file = str(Path(self.current_file).relative_to(root)) if root else Path(self.current_file).name
+        except ValueError:
+            rel_file = Path(self.current_file).name
+        author = getattr(self, "_collab_username", "") or os.getenv("USER", "User")
+        self._comments_panel.store.add_thread(rel_file, line_num, author, text.strip(), quote=quote)
+        self._comments_panel.refresh()
+        dock.show()
+        dock.raise_()
 
     def _confirm_discard(self) -> bool:
         if not self.editor.document().isModified():

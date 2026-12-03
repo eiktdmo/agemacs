@@ -29,6 +29,43 @@ from PyQt6.QtWidgets import (
 from pdf_pane import _PdfPageLabel, has_pdf_backend
 
 
+def _needs_bibtex(target: Path, output: str = "") -> bool:
+    """Return True when the .tex target needs a bibtex pass to resolve citations."""
+    aux_path = target.with_suffix(".aux")
+    if not aux_path.exists():
+        return False
+    try:
+        aux_text = aux_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if "\\bibdata{" not in aux_text:
+        return False
+    if "\\citation{" not in aux_text and "\\abx@aux@cite" not in aux_text:
+        return False
+    bbl_path = target.with_suffix(".bbl")
+    if not bbl_path.exists():
+        return True
+    try:
+        bbl_mtime = bbl_path.stat().st_mtime
+    except OSError:
+        return True
+    for m in re.finditer(r"\\bibdata\{([^}]+)\}", aux_text):
+        for name in m.group(1).split(","):
+            name = name.strip()
+            if not name:
+                continue
+            bib_file = target.parent / (name if name.endswith(".bib") else f"{name}.bib")
+            if bib_file.exists():
+                try:
+                    if bib_file.stat().st_mtime > bbl_mtime:
+                        return True
+                except OSError:
+                    pass
+    if any(tok in output for tok in ("Citation `", "There were undefined citations", "Please (re)run BibTeX")):
+        return True
+    return False
+
+
 def find_tex_executable(engine: str = "pdflatex") -> str | None:
     """Locate a LaTeX engine in PATH or common TinyTeX / TeX Live / MiKTeX / MacTeX directories."""
     from qm_runner import get_user_search_path
@@ -265,7 +302,27 @@ class TexToolsMixin:
                         timeout=60,
                         **_win_no_window_kwargs(),
                     )
-                    self_w.done.emit(res.returncode, res.stdout + "\n" + res.stderr)
+                    out = res.stdout + "\n" + res.stderr
+                    if res.returncode == 0 and not _from_auto and _needs_bibtex(target, out):
+                        bibtex_bin = find_tex_executable("bibtex") or "bibtex"
+                        for cmd in (
+                            [bibtex_bin, target.stem],
+                            [engine_bin, "-synctex=1", "-interaction=nonstopmode", target.name],
+                            [engine_bin, "-synctex=1", "-interaction=nonstopmode", target.name],
+                        ):
+                            res = subprocess.run(
+                                cmd,
+                                cwd=cwd,
+                                env=env,
+                                capture_output=True,
+                                text=True, errors="replace",
+                                timeout=60,
+                                **_win_no_window_kwargs(),
+                            )
+                            out = res.stdout + "\n" + res.stderr
+                            if res.returncode != 0 and cmd[0] == engine_bin:
+                                break
+                    self_w.done.emit(res.returncode, out)
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     self_w.done.emit(1, str(exc))
 
