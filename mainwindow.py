@@ -3098,6 +3098,63 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         sig = self._disk_sig(p)
         if sig:
             self._disk_known[str(Path(p).resolve())] = sig
+            if not hasattr(self, "_disk_text"):
+                self._disk_text = {}
+            try:
+                self._disk_text[str(Path(p).resolve())] = Path(p).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                pass
+
+    def _apply_text_edits(self, new_text: str) -> None:
+        """Turn the buffer into new_text with minimal edits (one undo step). The edits go
+        through the normal typing path, so live collaborators receive them as deltas."""
+        from textmerge import char_edits
+        doc = self.editor.document()
+        cur = self.editor.textCursor()
+        cur.beginEditBlock()
+        try:
+            for pos, removed, inserted in char_edits(self.editor.toPlainText(), new_text):
+                cur.setPosition(pos)
+                cur.setPosition(pos + removed, cur.MoveMode.KeepAnchor)
+                cur.insertText(inserted)
+        finally:
+            cur.endEditBlock()
+        if self.editor.toPlainText() != new_text:  # safety net; should not happen
+            self.editor.setPlainText(new_text)
+            if self.collab.is_connected():
+                self._send_collab_update()
+        _ = doc
+
+    def _merge_from_disk(self, p: Path) -> bool:
+        """Merge a changed file on disk into the open buffer (Overleaf-like, no dialog).
+        Disk wins where both changed the same lines; the buffer is then backed up."""
+        from textmerge import merge3
+        try:
+            disk = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        mine = self.editor.toPlainText()
+        key = str(p.resolve())
+        if disk == mine:
+            self._remember_disk(p)
+            self.editor.document().setModified(False)
+            self._update_title()
+            return True
+        base = getattr(self, "_disk_text", {}).get(key)
+        if base is None:
+            base = disk if self.editor.document().isModified() else mine
+        merged, conflict = merge3(base, mine, disk)
+        backup = self._collab_backup(mine, "mine") if conflict else None
+        self._apply_text_edits(merged)
+        self._remember_disk(p)
+        self.editor.document().setModified(merged != disk)
+        self._update_title()
+        if backup is not None:
+            self.statusBar().showMessage(
+                f"{p.name} changed on disk; merged (same lines edited: disk kept, yours saved as {backup.name})", 10000)
+        else:
+            self.statusBar().showMessage(f"Merged changes to {p.name} from disk", 3000)
+        return True
 
     def _disk_changed_externally(self, p: Path) -> bool:
         known = getattr(self, "_disk_known", {}).get(str(Path(p).resolve()))
@@ -3130,36 +3187,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def _on_external_file_changed(self, path: str) -> None:
         self._rearm_watch(path)
-        if getattr(self, "_saving_self", False):
-            return
+        # Our own saves are recognised by content hash (_remember_disk), not a time window,
+        # so an agent writing right after a save is not missed.
         p = Path(path)
         if not p.exists() or self.current_file is None or Path(path).resolve() != self.current_file.resolve():
             return
-        if self.editor.document().isModified():
-            if self._disk_changed_externally(p):
-                self.statusBar().showMessage(
-                    f"{p.name} was changed on disk by another program; you will be asked before saving over it.", 10000
-                )
+        if not self._disk_changed_externally(p):
             return
-        try:
-            new_text = p.read_text(encoding="utf-8")
-            if new_text == self.editor.toPlainText():
-                self._remember_disk(p)
-                return
-            pos = self.editor.textCursor().position()
-            vpos = self.editor.verticalScrollBar().value()
-            self.editor.setPlainText(new_text)
-            c = self.editor.textCursor()
-            c.setPosition(min(pos, len(new_text)))
-            self.editor.setTextCursor(c)
-            self.editor.verticalScrollBar().setValue(vpos)
-            self.editor.document().setModified(False)
-            self._remember_disk(p)
-            if self.collab.is_connected():
-                self._send_collab_update()
-            self.statusBar().showMessage(f"Auto-reloaded {p.name}", 2000)
-        except OSError:
-            pass
+        vpos = self.editor.verticalScrollBar().value()
+        self._merge_from_disk(p)
+        self.editor.verticalScrollBar().setValue(vpos)
 
     def quick_open_minibuffer(self) -> None:
         base = self.current_file.parent if self.current_file else Path.cwd()
@@ -3203,39 +3240,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if self.current_file is None:
             return self.save_file_as()
         if self.current_file.exists() and self._disk_changed_externally(self.current_file):
-            name = self.current_file.name
-            if not self.editor.document().isModified():
-                # Nothing of ours to save: take the newer disk version instead of reverting it.
-                try:
-                    self._reload_from_disk(self.current_file)
-                except (OSError, UnicodeDecodeError):
-                    pass
-                self.statusBar().showMessage(f"{name} changed on disk; loaded the newer version", 4000)
-                return True
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setWindowTitle("File Changed on Disk")
-            box.setText(
-                f"{name} was changed on disk by another program since agemacs loaded it.\n\n"
-                "Saving now would overwrite those changes."
-            )
-            keep_btn = box.addButton("Load Disk Version (keep mine as a copy)", QMessageBox.ButtonRole.AcceptRole)
-            over_btn = box.addButton("Overwrite Disk", QMessageBox.ButtonRole.DestructiveRole)
-            box.addButton(QMessageBox.StandardButton.Cancel)
-            box.setDefaultButton(keep_btn)
-            box.exec()
-            if box.clickedButton() is keep_btn:
-                copy = self.current_file.with_name(f"{self.current_file.stem}.agemacs-unsaved{self.current_file.suffix}")
-                try:
-                    copy.write_text(self.editor.toPlainText(), encoding="utf-8")
-                    self._reload_from_disk(self.current_file)
-                except (OSError, UnicodeDecodeError) as exc:
-                    QMessageBox.critical(self, "Error", f"Could not reload:\n{exc}")
-                    return False
-                self.statusBar().showMessage(f"Loaded disk version; your edits are in {copy.name}", 8000)
-                return True
-            if box.clickedButton() is not over_btn:
+            # Someone else (an AI agent, another editor) changed the file: merge, then save.
+            if not self._merge_from_disk(self.current_file):
                 return False
+            if not self.editor.document().isModified():
+                return True
         self._saving_self = True
         try:
             self.current_file.write_text(self.editor.toPlainText(), encoding="utf-8")
@@ -3483,6 +3492,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         added_text = self.editor.toPlainText()[pos : pos + added] if added > 0 else ""
         c = self.editor.textCursor()
         self.collab.send_delta(pos, removed, added_text, c.blockNumber() + 1, c.positionInBlock() + 1)
+        self._collab_shared = self.editor.toPlainText()
 
     def _on_collab_remote_delta(self, pos: int, removed: int, added: str, sender: str, line: int, col: int) -> None:
         self._applying_remote = True
@@ -3502,6 +3512,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.editor.setTextCursor(c)
         finally:
             self._applying_remote = False
+        self._collab_shared = self.editor.toPlainText()
         self.editor.set_remote_cursor(sender, line, col)
         self._note_remote_peer(sender, line, col)
         self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
@@ -3529,9 +3540,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def _send_collab_update(self) -> None:
         c = self.editor.textCursor()
         self.collab.send_update(self.editor.toPlainText(), c.blockNumber() + 1, c.positionInBlock() + 1)
+        self._collab_shared = self.editor.toPlainText()
 
     def _on_collab_remote_update(self, text: str, sender: str, line: int, col: int) -> None:
         if text == self.editor.toPlainText():
+            self._collab_shared = text
             if sender != "server":
                 self.editor.set_remote_cursor(sender, line, col)
                 self._note_remote_peer(sender, line, col)
@@ -3542,11 +3555,24 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self._send_collab_update()
             self.statusBar().showMessage("Collab: room updated from the newer shared file", 4000)
             return
-        if sender == "server" and self.editor.document().isModified() and self.editor.toPlainText().strip():
-            self.split_pane(Qt.Orientation.Horizontal)
-            self.panes[-1].setPlainText(text)
-            self.statusBar().showMessage("Collab conflict: Server version opened in right pane", 5000)
+        local = self.editor.toPlainText()
+        if sender == "server" and local.strip():
+            # Joining a room that holds different text (an earlier session, or a collaborator's
+            # older copy): never replace this document silently.
+            self._resolve_join_conflict(text)
             return
+        shared = getattr(self, "_collab_shared", None)
+        if sender != "server" and local.strip() and shared is not None and local != shared:
+            # This buffer holds text the room never received (edited while disconnected).
+            self._collab_backup(local, "mine")
+        self._apply_collab_text(text)
+        self._collab_shared = text
+        if sender != "server":
+            self.editor.set_remote_cursor(sender, line, col)
+            self._note_remote_peer(sender, line, col)
+            self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
+
+    def _apply_collab_text(self, text: str) -> None:
         self._applying_remote = True
         try:
             c = self.editor.textCursor()
@@ -3556,10 +3582,69 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.editor.setTextCursor(c)
         finally:
             self._applying_remote = False
-        if sender != "server":
-            self.editor.set_remote_cursor(sender, line, col)
-            self._note_remote_peer(sender, line, col)
-            self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
+
+    def _collab_backup(self, text: str, label: str) -> Path | None:
+        """Save text that is about to be replaced, next to the document (never shared)."""
+        import time as _time
+        stamp = _time.strftime("%Y%m%d-%H%M%S")
+        f = self.current_file
+        if f is not None:
+            dest = f.with_name(f"{f.stem}.agemacs-conflict-{label}-{stamp}{f.suffix}")
+        else:
+            dest = Path.home() / f"agemacs-unsaved.agemacs-conflict-{label}-{stamp}.txt"
+        try:
+            dest.write_text(text, encoding="utf-8")
+        except OSError:
+            return None
+        return dest
+
+    def _resolve_join_conflict(self, room_text: str) -> None:
+        """The room has a different version than this editor: ask which to keep, back up the other."""
+        import time as _time
+        local = self.editor.toPlainText()
+        room_ms = int(getattr(self.collab, "last_sync_ts", 0) or 0)
+        local_ms = 0
+        if self.editor.document().isModified():
+            local_ms = int(_time.time() * 1000)
+        elif self.current_file is not None:
+            try:
+                local_ms = int(self.current_file.stat().st_mtime * 1000)
+            except OSError:
+                local_ms = 0
+        mine_newer = local_ms >= room_ms
+
+        def when(ms: int) -> str:
+            return _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(ms / 1000)) if ms else "unknown"
+
+        name = self.current_file.name if self.current_file else "this document"
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Different Version in Shared Session")
+        box.setText(
+            f"The shared session has a different version of {name} than yours.\n\n"
+            f"Yours: last changed {when(local_ms)}\n"
+            f"Shared session: last changed {when(room_ms)}\n\n"
+            f"The {'yours' if mine_newer else 'shared'} version is newer. "
+            "Whichever version you do not keep is saved as a backup copy next to the file."
+        )
+        keep_btn = box.addButton("Keep Mine (send to everyone)", QMessageBox.ButtonRole.AcceptRole)
+        use_btn = box.addButton("Use Shared Version", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(keep_btn if mine_newer else use_btn)
+        box.exec()
+        use_shared = (box.clickedButton() or box.defaultButton()) is use_btn
+        box.deleteLater()
+        if use_shared:
+            saved = self._collab_backup(local, "mine")
+            self._apply_collab_text(room_text)
+            self._collab_shared = room_text
+            msg = "Collab: using the shared version"
+        else:
+            saved = self._collab_backup(room_text, "shared")
+            self._send_collab_update()
+            msg = "Collab: your version was sent to everyone"
+        if saved is not None:
+            msg += f"; the other version is saved as {saved.name}"
+        self.statusBar().showMessage(msg, 8000)
 
     # ------------------------------------------------ project collab helpers
     def _project_rel(self, path) -> str | None:
