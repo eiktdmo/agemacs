@@ -250,6 +250,8 @@ class CollabDialogsMixin:
 
     def _connect_collab_with(self, host_port: str, room: str, user: str) -> None:
         self._save_collab_prefs(host_port, room, user)
+        # What the room is known to hold; a join that brings different text is resolved explicitly.
+        self._collab_shared = self.editor.toPlainText()
         self.collab.connect_to_target(host_port, room, user, self.editor.toPlainText())
 
     def _collab_user(self, default: str = "user") -> str:
