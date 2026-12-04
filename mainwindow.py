@@ -4250,6 +4250,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         added_text = self.editor.toPlainText()[pos : pos + added] if added > 0 else ""
         c = self.editor.textCursor()
         self.collab.send_delta(pos, removed, added_text, c.blockNumber() + 1, c.positionInBlock() + 1)
+        self._collab_shared = self.editor.toPlainText()
 
     def _on_collab_remote_delta(self, pos: int, removed: int, added: str, sender: str, line: int, col: int) -> None:
         self._applying_remote = True
@@ -4269,6 +4270,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.editor.setTextCursor(c)
         finally:
             self._applying_remote = False
+        self._collab_shared = self.editor.toPlainText()
         self.editor.set_remote_cursor(sender, line, col)
         self._note_remote_peer(sender, line, col)
         self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
@@ -4296,9 +4298,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def _send_collab_update(self) -> None:
         c = self.editor.textCursor()
         self.collab.send_update(self.editor.toPlainText(), c.blockNumber() + 1, c.positionInBlock() + 1)
+        self._collab_shared = self.editor.toPlainText()
 
     def _on_collab_remote_update(self, text: str, sender: str, line: int, col: int) -> None:
         if text == self.editor.toPlainText():
+            self._collab_shared = text
             if sender != "server":
                 self.editor.set_remote_cursor(sender, line, col)
                 self._note_remote_peer(sender, line, col)
@@ -4309,11 +4313,24 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self._send_collab_update()
             self.statusBar().showMessage("Collab: room updated from the newer shared file", 4000)
             return
-        if sender == "server" and self.editor.document().isModified() and self.editor.toPlainText().strip():
-            self.split_pane(Qt.Orientation.Horizontal)
-            self.panes[-1].setPlainText(text)
-            self.statusBar().showMessage("Collab conflict: Server version opened in right pane", 5000)
+        local = self.editor.toPlainText()
+        if sender == "server" and local.strip():
+            # Joining a room that holds different text (an earlier session, or a collaborator's
+            # older copy): never replace this document silently.
+            self._resolve_join_conflict(text)
             return
+        shared = getattr(self, "_collab_shared", None)
+        if sender != "server" and local.strip() and shared is not None and local != shared:
+            # This buffer holds text the room never received (edited while disconnected).
+            self._collab_backup(local, "mine")
+        self._apply_collab_text(text)
+        self._collab_shared = text
+        if sender != "server":
+            self.editor.set_remote_cursor(sender, line, col)
+            self._note_remote_peer(sender, line, col)
+            self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
+
+    def _apply_collab_text(self, text: str) -> None:
         self._applying_remote = True
         try:
             c = self.editor.textCursor()
@@ -4323,10 +4340,69 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.editor.setTextCursor(c)
         finally:
             self._applying_remote = False
-        if sender != "server":
-            self.editor.set_remote_cursor(sender, line, col)
-            self._note_remote_peer(sender, line, col)
-            self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
+
+    def _collab_backup(self, text: str, label: str) -> Path | None:
+        """Save text that is about to be replaced, next to the document (never shared)."""
+        import time as _time
+        stamp = _time.strftime("%Y%m%d-%H%M%S")
+        f = self.current_file
+        if f is not None:
+            dest = f.with_name(f"{f.stem}.agemacs-conflict-{label}-{stamp}{f.suffix}")
+        else:
+            dest = Path.home() / f"agemacs-unsaved.agemacs-conflict-{label}-{stamp}.txt"
+        try:
+            dest.write_text(text, encoding="utf-8")
+        except OSError:
+            return None
+        return dest
+
+    def _resolve_join_conflict(self, room_text: str) -> None:
+        """The room has a different version than this editor: ask which to keep, back up the other."""
+        import time as _time
+        local = self.editor.toPlainText()
+        room_ms = int(getattr(self.collab, "last_sync_ts", 0) or 0)
+        local_ms = 0
+        if self.editor.document().isModified():
+            local_ms = int(_time.time() * 1000)
+        elif self.current_file is not None:
+            try:
+                local_ms = int(self.current_file.stat().st_mtime * 1000)
+            except OSError:
+                local_ms = 0
+        mine_newer = local_ms >= room_ms
+
+        def when(ms: int) -> str:
+            return _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(ms / 1000)) if ms else "unknown"
+
+        name = self.current_file.name if self.current_file else "this document"
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Different Version in Shared Session")
+        box.setText(
+            f"The shared session has a different version of {name} than yours.\n\n"
+            f"Yours: last changed {when(local_ms)}\n"
+            f"Shared session: last changed {when(room_ms)}\n\n"
+            f"The {'yours' if mine_newer else 'shared'} version is newer. "
+            "Whichever version you do not keep is saved as a backup copy next to the file."
+        )
+        keep_btn = box.addButton("Keep Mine (send to everyone)", QMessageBox.ButtonRole.AcceptRole)
+        use_btn = box.addButton("Use Shared Version", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(keep_btn if mine_newer else use_btn)
+        box.exec()
+        use_shared = (box.clickedButton() or box.defaultButton()) is use_btn
+        box.deleteLater()
+        if use_shared:
+            saved = self._collab_backup(local, "mine")
+            self._apply_collab_text(room_text)
+            self._collab_shared = room_text
+            msg = "Collab: using the shared version"
+        else:
+            saved = self._collab_backup(room_text, "shared")
+            self._send_collab_update()
+            msg = "Collab: your version was sent to everyone"
+        if saved is not None:
+            msg += f"; the other version is saved as {saved.name}"
+        self.statusBar().showMessage(msg, 8000)
 
     # ------------------------------------------------ project collab helpers
     def _project_rel(self, path) -> str | None:
