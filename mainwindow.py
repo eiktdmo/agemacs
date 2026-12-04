@@ -3701,6 +3701,63 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         sig = self._disk_sig(p)
         if sig:
             self._disk_known[str(Path(p).resolve())] = sig
+            if not hasattr(self, "_disk_text"):
+                self._disk_text = {}
+            try:
+                self._disk_text[str(Path(p).resolve())] = Path(p).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                pass
+
+    def _apply_text_edits(self, new_text: str) -> None:
+        """Turn the buffer into new_text with minimal edits (one undo step). The edits go
+        through the normal typing path, so live collaborators receive them as deltas."""
+        from textmerge import char_edits
+        doc = self.editor.document()
+        cur = self.editor.textCursor()
+        cur.beginEditBlock()
+        try:
+            for pos, removed, inserted in char_edits(self.editor.toPlainText(), new_text):
+                cur.setPosition(pos)
+                cur.setPosition(pos + removed, cur.MoveMode.KeepAnchor)
+                cur.insertText(inserted)
+        finally:
+            cur.endEditBlock()
+        if self.editor.toPlainText() != new_text:  # safety net; should not happen
+            self.editor.setPlainText(new_text)
+            if self.collab.is_connected():
+                self._send_collab_update()
+        _ = doc
+
+    def _merge_from_disk(self, p: Path) -> bool:
+        """Merge a changed file on disk into the open buffer (Overleaf-like, no dialog).
+        Disk wins where both changed the same lines; the buffer is then backed up."""
+        from textmerge import merge3
+        try:
+            disk = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+        mine = self.editor.toPlainText()
+        key = str(p.resolve())
+        if disk == mine:
+            self._remember_disk(p)
+            self.editor.document().setModified(False)
+            self._update_title()
+            return True
+        base = getattr(self, "_disk_text", {}).get(key)
+        if base is None:
+            base = disk if self.editor.document().isModified() else mine
+        merged, conflict = merge3(base, mine, disk)
+        backup = self._collab_backup(mine, "mine") if conflict else None
+        self._apply_text_edits(merged)
+        self._remember_disk(p)
+        self.editor.document().setModified(merged != disk)
+        self._update_title()
+        if backup is not None:
+            self.statusBar().showMessage(
+                f"{p.name} changed on disk; merged (same lines edited: disk kept, yours saved as {backup.name})", 10000)
+        else:
+            self.statusBar().showMessage(f"Merged changes to {p.name} from disk", 3000)
+        return True
 
     def _disk_changed_externally(self, p: Path) -> bool:
         known = getattr(self, "_disk_known", {}).get(str(Path(p).resolve()))
@@ -3733,36 +3790,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def _on_external_file_changed(self, path: str) -> None:
         self._rearm_watch(path)
-        if getattr(self, "_saving_self", False):
-            return
+        # Our own saves are recognised by content hash (_remember_disk), not a time window,
+        # so an agent writing right after a save is not missed.
         p = Path(path)
         if not p.exists() or self.current_file is None or Path(path).resolve() != self.current_file.resolve():
             return
-        if self.editor.document().isModified():
-            if self._disk_changed_externally(p):
-                self.statusBar().showMessage(
-                    f"{p.name} was changed on disk by another program; you will be asked before saving over it.", 10000
-                )
+        if not self._disk_changed_externally(p):
             return
-        try:
-            new_text = p.read_text(encoding="utf-8")
-            if new_text == self.editor.toPlainText():
-                self._remember_disk(p)
-                return
-            pos = self.editor.textCursor().position()
-            vpos = self.editor.verticalScrollBar().value()
-            self.editor.setPlainText(new_text)
-            c = self.editor.textCursor()
-            c.setPosition(min(pos, len(new_text)))
-            self.editor.setTextCursor(c)
-            self.editor.verticalScrollBar().setValue(vpos)
-            self.editor.document().setModified(False)
-            self._remember_disk(p)
-            if self.collab.is_connected():
-                self._send_collab_update()
-            self.statusBar().showMessage(f"Auto-reloaded {p.name}", 2000)
-        except OSError:
-            pass
+        vpos = self.editor.verticalScrollBar().value()
+        self._merge_from_disk(p)
+        self.editor.verticalScrollBar().setValue(vpos)
 
     def quick_open_minibuffer(self) -> None:
         base = self.current_file.parent if self.current_file else Path.cwd()
@@ -3809,39 +3846,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if self.current_file is None:
             return self.save_file_as()
         if self.current_file.exists() and self._disk_changed_externally(self.current_file):
-            name = self.current_file.name
-            if not self.editor.document().isModified():
-                # Nothing of ours to save: take the newer disk version instead of reverting it.
-                try:
-                    self._reload_from_disk(self.current_file)
-                except (OSError, UnicodeDecodeError):
-                    pass
-                self.statusBar().showMessage(f"{name} changed on disk; loaded the newer version", 4000)
-                return True
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Icon.Warning)
-            box.setWindowTitle("File Changed on Disk")
-            box.setText(
-                f"{name} was changed on disk by another program since agemacs loaded it.\n\n"
-                "Saving now would overwrite those changes."
-            )
-            keep_btn = box.addButton("Load Disk Version (keep mine as a copy)", QMessageBox.ButtonRole.AcceptRole)
-            over_btn = box.addButton("Overwrite Disk", QMessageBox.ButtonRole.DestructiveRole)
-            box.addButton(QMessageBox.StandardButton.Cancel)
-            box.setDefaultButton(keep_btn)
-            box.exec()
-            if box.clickedButton() is keep_btn:
-                copy = self.current_file.with_name(f"{self.current_file.stem}.agemacs-unsaved{self.current_file.suffix}")
-                try:
-                    copy.write_text(self.editor.toPlainText(), encoding="utf-8")
-                    self._reload_from_disk(self.current_file)
-                except (OSError, UnicodeDecodeError) as exc:
-                    QMessageBox.critical(self, "Error", f"Could not reload:\n{exc}")
-                    return False
-                self.statusBar().showMessage(f"Loaded disk version; your edits are in {copy.name}", 8000)
-                return True
-            if box.clickedButton() is not over_btn:
+            # Someone else (an AI agent, another editor) changed the file: merge, then save.
+            if not self._merge_from_disk(self.current_file):
                 return False
+            if not self.editor.document().isModified():
+                return True
         self._saving_self = True
         try:
             self.current_file.write_text(self.editor.toPlainText(), encoding="utf-8")
