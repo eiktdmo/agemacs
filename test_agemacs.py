@@ -2257,6 +2257,31 @@ def run_tests() -> None:
                 _mc = _Counter(n.name for n in _node.body if isinstance(n, _ast.FunctionDef) and not n.decorator_list)
                 _dups = {k: v for k, v in _mc.items() if v > 1}
                 assert not _dups, f"Duplicate MainWindow methods found: {_dups}"
+
+        # 72. Offline presence banner & Overleaf-style Project Chat panel
+        from chat_pane import format_chat_entry_html
+
+        _ch_html = format_chat_entry_html({"user": "Alice", "text": "Ready to submit!", "ts": 1700000000000})
+        assert "Alice" in _ch_html and "Ready to submit!" in _ch_html
+        with tempfile.TemporaryDirectory() as _ctd:
+            _cp = Path(_ctd) / "chat-proj"
+            _cp.mkdir()
+            (_cp / ".agemacs-collab.json").write_text(
+                json.dumps({"project": "chat-proj-xyz", "server": "wss://relay.example.dev", "base": {}}),
+                encoding="utf-8",
+            )
+            _cf = _cp / "main.tex"
+            _cf.write_text("hi\n", encoding="utf-8")
+            win.open_file(str(_cf))
+            win._apply_offline_presence("chat-proj-xyz", ["Alice", "Bob"])
+            assert "2 online: Alice, Bob" in win.shared_banner_label.text()
+            win._on_project_chat_history([{"user": "Alice", "text": "Hello", "ts": 1700000000000}])
+            win._on_project_chat({"user": "Bob", "text": "Hi Alice", "ts": 1700000060000})
+            assert win._chat_unread == 1
+            win.toggle_chat_panel()
+            assert win._chat_unread == 0 and win._chat_dock.isVisible()
+            assert "Hi Alice" in win._chat_panel.history.toPlainText()
+            win.toggle_chat_panel()
     finally:
         for _k, _v in _saved_qs.items():
             if _v is None:

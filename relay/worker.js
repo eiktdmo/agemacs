@@ -22,6 +22,12 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.headers.get("Upgrade") !== "websocket") {
+      if (url.pathname === "/presence") {
+        const rawRoom = url.searchParams.get("room") || "default";
+        const roomName = decodeURIComponent(rawRoom).slice(0, 512) || "default";
+        const id = env.COLLAB_ROOM.idFromName(roomName);
+        return env.COLLAB_ROOM.get(id).fetch(request);
+      }
       return new Response(`agemacs collab relay is running (protocol ${PROTO}).`, { status: 200 });
     }
     const rawRoom = url.searchParams.get("room") || url.pathname.replace(/^\/+/, "") || "default";
@@ -83,6 +89,16 @@ export class CollabRoom {
   }
 
   async fetch(request) {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      const users = [];
+      for (const info of this.sessions.values()) {
+        if (info.name) users.push(info);
+      }
+      return new Response(JSON.stringify({ users, count: users.length }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+      });
+    }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
@@ -101,7 +117,11 @@ export class CollabRoom {
         info.cid = String(msg.cid || "");
         info.name = String(msg.sender || "user").slice(0, 64);
         info.path = String(msg.path || msg.room || "");
-        this._send(server, { type: "hello", proto: PROTO, features: ["presence", "files", "focus"] });
+        this._send(server, { type: "hello", proto: PROTO, features: ["presence", "files", "focus", "chat"] });
+        const chatHist = (await this.state.storage.get("chat_history")) || [];
+        if (chatHist.length) {
+          this._send(server, { type: "chat_history", messages: chatHist });
+        }
         const cur = await this._getText();
         if (cur !== null) {
           const ts = this.textTs ?? ((await this.state.storage.get("text_ts")) || 0);
@@ -131,6 +151,19 @@ export class CollabRoom {
         info.line = Number(msg.line || 1);
         info.col = Number(msg.col || 1);
         this._presence();
+      } else if (mtype === "chat") {
+        const text = String(msg.text || "").trim().slice(0, 2000);
+        if (!text) return;
+        const entry = {
+          user: info.name || String(msg.sender || "user").slice(0, 64),
+          text,
+          ts: Date.now(),
+        };
+        const hist = (await this.state.storage.get("chat_history")) || [];
+        hist.push(entry);
+        if (hist.length > 100) hist.splice(0, hist.length - 100);
+        await this.state.storage.put("chat_history", hist);
+        this._broadcast(null, { type: "chat", ...entry });
       } else if (mtype === "file_list") {
         const files = {};
         const listed = await this.state.storage.list({ prefix: "f:" });

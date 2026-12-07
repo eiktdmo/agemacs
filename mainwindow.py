@@ -194,6 +194,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.project_sync = ProjectSync(self)
         self.project_sync.status.connect(lambda m: self.statusBar().showMessage(m, 6000))
         self.project_sync.presence.connect(self._on_project_presence)
+        self.project_sync.chat_received.connect(self._on_project_chat)
+        self.project_sync.chat_history_received.connect(self._on_project_chat_history)
+        self._offline_online_users: dict[str, list[str]] = {}
+        self._offline_presence_last_poll: dict[str, float] = {}
+        self._chat_unread = 0
+        self._offline_presence_timer = QTimer(self)
+        self._offline_presence_timer.setInterval(30000)
+        self._offline_presence_timer.timeout.connect(self._poll_offline_presence)
+        self._offline_presence_timer.start()
         self.project_sync.file_updated.connect(self._on_project_file_updated)
         self.project_sync.initial_sync_done.connect(self._open_pending_project_doc)
         self.project_sync.sync_alert.connect(self._on_project_sync_alert)
@@ -802,6 +811,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_add_comment.setShortcut("Ctrl+Alt+M")
         act_add_comment.triggered.connect(self.add_comment_at_cursor)
         tools_menu.addAction(act_add_comment)
+        act_toggle_chat = QAction("Project C&hat", self)
+        act_toggle_chat.triggered.connect(self.toggle_chat_panel)
+        tools_menu.addAction(act_toggle_chat)
 
         act_toggle_comments = QAction("Toggle Co&mments Panel", self)
         act_toggle_comments.setShortcut("Ctrl+Alt+C")
@@ -1432,6 +1444,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.btn_shared_copy.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_shared_copy.clicked.connect(self.show_collab_info_dialog)
         sb_lay.addWidget(self.btn_shared_copy)
+        self.btn_shared_chat = QPushButton("Chat")
+        self.btn_shared_chat.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_shared_chat.setToolTip("Open Overleaf-style Project Chat")
+        self.btn_shared_chat.clicked.connect(self.toggle_chat_panel)
+        sb_lay.addWidget(self.btn_shared_chat)
         self.btn_shared_leave = QPushButton("Leave")
         self.btn_shared_leave.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_shared_leave.clicked.connect(self.collab_disconnect_all)
@@ -3918,16 +3935,28 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             )
             self.btn_shared_push.show()
             self.btn_shared_copy.show()
+            unread = getattr(self, "_chat_unread", 0)
+            self.btn_shared_chat.setText(f"Chat ({unread})" if unread > 0 else "Chat")
+            self.btn_shared_chat.show()
             self.btn_shared_leave.show()
+            if getattr(self, "_chat_panel", None) is not None:
+                self._chat_panel.set_connected(True, proj_name)
         else:
             bg = "#fff8c5" if is_light else "#332609"
             fg = "#6f4900" if is_light else "#f2cc60"
             bdr = "#d4a72c" if is_light else "#9e6a03"
             btn_bg = "#bf8700" if is_light else "#9e6a03"
             warn_tag = " · ⚠ Unpushed edits" if dirty else ""
-            self.shared_banner_label.setText(f"<b>☁ Shared: {proj_name}</b> (Offline{warn_tag})")
+            online_names = getattr(self, "_offline_online_users", {}).get(proj_name, [])
+            if online_names:
+                preview_names = ", ".join(online_names[:3]) + ("…" if len(online_names) > 3 else "")
+                online_tag = f" · 👤 {len(online_names)} online: {preview_names}"
+            else:
+                online_tag = ""
+            self.shared_banner_label.setText(f"<b>☁ Shared: {proj_name}</b> (Offline{online_tag}{warn_tag})")
             tip = (
                 f"Shared project '{proj_name}' (Offline · {short_srv}).\n"
+                + (f"Currently online: {', '.join(online_names)}\n" if online_names else "")
                 + (f"Unpushed local changes: {', '.join(dirty[:5])}\n" if dirty else "")
                 + "Click Join to collaborate live, and push local changes when finished to avoid version conflicts."
             )
@@ -3943,7 +3972,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             )
             self.btn_shared_push.show()
             self.btn_shared_copy.hide()
+            self.btn_shared_chat.hide()
             self.btn_shared_leave.hide()
+            if getattr(self, "_chat_panel", None) is not None:
+                self._chat_panel.set_connected(False, proj_name)
+            self._poll_offline_presence(throttled=True)
 
         dis_bg = "#d0d7de" if is_light else "#21262d"
         dis_fg = "#57606a" if is_light else "#6e7681"
@@ -4592,6 +4625,85 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._refresh_recent_menu()
         self._sync_collab_menu_state()
         self._update_shared_doc_banner()
+
+    def _ensure_chat_dock(self):
+        if getattr(self, "_chat_dock", None) is not None:
+            return self._chat_dock
+        from PyQt6.QtWidgets import QDockWidget
+        from chat_pane import ChatPanel
+
+        dock = QDockWidget("Project Chat", self)
+        panel = ChatPanel(dock)
+        panel.message_submitted.connect(self._send_project_chat)
+        dock.setWidget(panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        self._chat_dock = dock
+        self._chat_panel = panel
+        live = self.project_sync.is_active()
+        info = self._shared_info_for_path(self.current_file)
+        panel.set_connected(live, info["project"] if info else "")
+        return dock
+
+    def toggle_chat_panel(self) -> None:
+        dock = self._ensure_chat_dock()
+        if dock.isVisible():
+            dock.hide()
+        else:
+            self._chat_unread = 0
+            dock.show()
+            dock.raise_()
+            self._update_shared_doc_banner()
+
+    def _send_project_chat(self, text: str) -> None:
+        if not self.project_sync.send_chat(text):
+            self.statusBar().showMessage("Join a live shared session to send chat messages", 3500)
+
+    def _on_project_chat_history(self, messages: list) -> None:
+        if getattr(self, "_chat_panel", None) is None and messages:
+            self._ensure_chat_dock().hide()
+        if getattr(self, "_chat_panel", None) is not None:
+            self._chat_panel.set_history(messages)
+
+    def _on_project_chat(self, msg: dict) -> None:
+        dock = self._ensure_chat_dock()
+        self._chat_panel.append_message(msg)
+        if not dock.isVisible():
+            self._chat_unread = getattr(self, "_chat_unread", 0) + 1
+            self._update_shared_doc_banner()
+
+    def _poll_offline_presence(self, throttled: bool = False) -> None:
+        """Check in background if collaborators are online in the current shared project while offline."""
+        if self.collab.is_connected() or self.project_sync.is_active():
+            return
+        info = self._shared_info_for_path(self.current_file)
+        if info is None or info["kind"] != "project":
+            return
+        proj = info["project"]
+        server = info["server"] or getattr(self, "_last_collab_host", "")
+        if not server or not proj:
+            return
+        import time as _time
+        now = _time.monotonic()
+        last = getattr(self, "_offline_presence_last_poll", {}).get(proj, 0.0)
+        if throttled and (now - last) < 25.0:
+            return
+        self._offline_presence_last_poll[proj] = now
+
+        import threading
+        from collab_project import fetch_offline_presence
+
+        def _worker() -> None:
+            users = fetch_offline_presence(server, proj, timeout=3.0)
+            names = sorted({str(u.get("name", "")).strip() for u in users if u.get("name")})
+            QTimer.singleShot(0, lambda p=proj, ns=names: self._apply_offline_presence(p, ns))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_offline_presence(self, proj: str, names: list[str]) -> None:
+        prev = self._offline_online_users.get(proj, [])
+        if prev != names:
+            self._offline_online_users[proj] = names
+            self._update_shared_doc_banner()
 
     def _comments_root(self) -> Path | None:
         if getattr(self, "project_root", None):

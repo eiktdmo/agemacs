@@ -49,6 +49,7 @@ py-modules = [
     "qm_runner",
     "command_palette",
     "comments_pane",
+    "chat_pane",
     "preview_pane",
     "tex_tools",
     "tex_pro_tools",

@@ -173,11 +173,42 @@ def safe_local_path(root: Path, rel: str) -> Path | None:
     return target
 
 
+def fetch_offline_presence(server: str, project_id: str, timeout: float = 3.0) -> list[dict]:
+    """Query the relay's HTTP GET /presence endpoint without joining the room."""
+    import urllib.parse
+    import urllib.request
+
+    srv = (server or "").strip().rstrip("/")
+    pid = (project_id or "").strip()
+    if not srv or not pid:
+        return []
+    if srv.startswith("wss://"):
+        base = "https://" + srv[6:]
+    elif srv.startswith("ws://"):
+        base = "http://" + srv[5:]
+    elif srv.startswith("https://") or srv.startswith("http://"):
+        base = srv
+    else:
+        return []
+    room = urllib.parse.quote(f"{pid}/.project", safe="")
+    url = f"{base}/presence?room={room}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "agemacs"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            users = data.get("users", [])
+            return [u for u in users if isinstance(u, dict) and u.get("name")]
+    except Exception:
+        return []
+
+
 class ProjectSync(QObject):
     """Two-way sync of a project folder through the '<id>/.project' room."""
 
     status = pyqtSignal(str)
     presence = pyqtSignal(list)           # users in the project: {cid,name,path,line,col}
+    chat_received = pyqtSignal(dict)      # {user, text, ts}
+    chat_history_received = pyqtSignal(list)  # [{user, text, ts}, ...]
     file_updated = pyqtSignal(str)        # rel path written locally from remote
     initial_sync_done = pyqtSignal()
     outdated_server = pyqtSignal()
@@ -208,6 +239,13 @@ class ProjectSync(QObject):
     # ----------------------------------------------------------- lifecycle
     def is_active(self) -> bool:
         return self.root is not None and self.client.is_connected()
+
+    def send_chat(self, text: str) -> bool:
+        cleaned = (text or "").strip()
+        if not cleaned or not self.client.is_connected():
+            return False
+        self.client.send_json({"type": "chat", "text": cleaned})
+        return True
 
     def start(self, server: str, project_id: str, root: Path, user: str) -> None:
         """server: 'wss://relay.example' or 'host:port' (LAN)."""
@@ -410,6 +448,11 @@ class ProjectSync(QObject):
         elif mtype == "presence":
             users = [u for u in msg.get("users", []) if isinstance(u, dict)]
             self.presence.emit(users)
+        elif mtype == "chat":
+            self.chat_received.emit(msg)
+        elif mtype == "chat_history":
+            msgs = [m for m in (msg.get("messages") or []) if isinstance(m, dict)]
+            self.chat_history_received.emit(msgs)
         elif mtype == "file_list" and self.root is not None:
             self._reconcile(msg.get("files") or {})
         elif mtype == "file_changed" and self.root is not None:
