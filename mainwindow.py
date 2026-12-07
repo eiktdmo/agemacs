@@ -716,6 +716,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_cust_ribbon = QAction("&Customize Action Ribbon...", self)
         act_cust_ribbon.triggered.connect(self.customize_action_ribbon)
         view_menu.addAction(act_cust_ribbon)
+
+        self.act_annotate = QAction("Toggle &Pen / Annotate Overlay", self)
+        self.act_annotate.setCheckable(True)
+        self.act_annotate.setShortcuts([QKeySequence("F8"), QKeySequence("Ctrl+Alt+A")])
+        self.act_annotate.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+        self.act_annotate.toggled.connect(self.toggle_annotation_overlay)
+        view_menu.addAction(self.act_annotate)
         self._ribbon_tex_acts = {
             "tex_outline": act_tex_outline,
             "tex_table": act_paste_table,
@@ -792,6 +799,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_collab_join.triggered.connect(self.collab_one_click_join)
         tools_menu.addAction(act_collab_join)
         self.act_collab_join = act_collab_join
+
+        act_shared_list = QAction("My Shared &Projects...", self)
+        act_shared_list.setStatusTip("List all local shared projects and open or join them in one click")
+        act_shared_list.triggered.connect(self.show_shared_projects_dialog)
+        tools_menu.addAction(act_shared_list)
 
         act_collab_copy = QAction("&Copy Invite Link", self)
         act_collab_copy.setStatusTip("Copy the active collaboration invite link to the clipboard")
@@ -1039,6 +1051,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             "find": self.act_find,
             "split": act_ribbon_split,
             "terminal": self.act_term,
+            "annotate": self.act_annotate,
             "tex_compile": self.act_tex_compile,
             "tex_view_pdf": act_ribbon_pdf,
             "tex_bold": act_tex_bold,
@@ -1123,6 +1136,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             {"id": "view.pdf_focus", "category": "View", "label": "Switch Focus: Editor <-> PDF", "default": "F6", "obj": act_pdf_focus},
             {"id": "view.md_preview", "category": "View", "label": "Toggle Live Preview", "default": "Ctrl+Shift+M", "obj": self.act_md_preview},
             {"id": "view.zen", "category": "View", "label": "Toggle Zen Mode", "default": "Ctrl+Shift+Z", "obj": self.act_zen},
+            {"id": "view.annotate", "category": "View", "label": "Toggle Pen / Annotate Overlay", "default": "F8", "obj": self.act_annotate},
             {"id": "view.terminal", "category": "View", "label": "Open Terminal Pane", "default": "F12", "obj": self.act_term},
             {"id": "view.run_cmd", "category": "View", "label": "Run Shell Command...", "default": "Ctrl+Shift+R", "obj": act_run_cmd},
             {"id": "view.switch_buf", "category": "View", "label": "Switch Buffer / Recent", "default": "Ctrl+B", "obj": sc_buf},
@@ -2663,6 +2677,27 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         msg = f"Source -> Line {target_line}" if target_line else "Switched to source pane"
         self.statusBar().showMessage(msg, 2000)
 
+    def toggle_annotation_overlay(self, checked: bool) -> None:
+        """Toggle the full-window transparent Pen / Annotate overlay (from AgyMolden)."""
+        if getattr(self, "annotation_overlay", None) is None:
+            from PyQt6.QtWidgets import QApplication
+            from annotation_overlay import AnnotationOverlay, GlobalAnnotationShortcutFilter
+            target = self.centralWidget() or self
+            self.annotation_overlay = AnnotationOverlay(target)
+            self.annotation_overlay.drawing_mode_changed.connect(self._sync_annotate_action)
+            app = QApplication.instance()
+            if app is not None and not getattr(app, "_agemacs_annot_filter", None):
+                flt = GlobalAnnotationShortcutFilter(app)
+                app.installEventFilter(flt)
+                app._agemacs_annot_filter = flt
+        self.annotation_overlay.set_drawing_enabled(bool(checked))
+
+    def _sync_annotate_action(self, enabled: bool) -> None:
+        if hasattr(self, "act_annotate") and self.act_annotate.isChecked() != bool(enabled):
+            self.act_annotate.blockSignals(True)
+            self.act_annotate.setChecked(bool(enabled))
+            self.act_annotate.blockSignals(False)
+
     def toggle_action_ribbon(self, checked: bool) -> None:
         QSettings("AgyEditor", "agemacs").setValue("ui/show_ribbon", bool(checked))
         if hasattr(self, "action_ribbon"):
@@ -3904,6 +3939,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         is_light = getattr(self, "_theme", "dark") == "light"
         live = self.collab.is_connected() or self.project_sync.is_active()
         proj_name = info["project"]
+        if info["kind"] == "project" and info.get("root") is not None:
+            known = getattr(self, "_known_shared_projects", [])
+            r_str = str(info["root"])
+            if r_str not in known:
+                known.append(r_str)
+                self._known_shared_projects = known
         server = info["server"] or getattr(self, "_last_collab_host", "")
         short_srv = server.replace("wss://", "").replace("ws://", "").split("/")[0] if server else "relay"
 
@@ -4621,10 +4662,135 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.resize(wg[2], wg[3])
         if isinstance(data.get("collab_file_links"), dict):
             self._collab_file_links = dict(data["collab_file_links"])
+        if isinstance(data.get("known_shared_projects"), list):
+            self._known_shared_projects = [str(x) for x in data["known_shared_projects"]]
+        else:
+            self._known_shared_projects = []
         self._recent_files = data.get("recent_files", [])
         self._refresh_recent_menu()
         self._sync_collab_menu_state()
         self._update_shared_doc_banner()
+
+    def _discover_shared_projects(self) -> list[dict]:
+        """Discover all local shared project folders from saved list, recent files, and collab links."""
+        from collab_project import find_project_root, load_state, unpushed_files
+
+        candidates: list[Path] = []
+        default_shared_dir = Path.home() / "agemacs-shared"
+        if default_shared_dir.is_dir():
+            try:
+                candidates.extend(p for p in sorted(default_shared_dir.iterdir()) if p.is_dir())
+            except OSError:
+                pass
+        for r in getattr(self, "_known_shared_projects", []):
+            candidates.append(Path(r))
+        for rf in getattr(self, "_recent_files", []):
+            candidates.append(Path(rf))
+        for k in getattr(self, "_collab_file_links", {}).keys():
+            candidates.append(Path(k))
+        if self.current_file is not None:
+            candidates.append(self.current_file)
+
+        seen_roots: set[str] = set()
+        projects: list[dict] = []
+        for cand in candidates:
+            if cand.is_dir() and (cand / ".agemacs-collab.json").is_file():
+                root = cand
+            else:
+                root = find_project_root(cand)
+            if root is None:
+                continue
+            r_key = str(root.resolve())
+            if r_key in seen_roots:
+                continue
+            seen_roots.add(r_key)
+            st = load_state(root)
+            proj_id = str(st.get("project") or root.name)
+            server = str(st.get("server") or getattr(self, "_last_collab_host", ""))
+            dirty = unpushed_files(root, st)
+            # Pick a sensible entry file to open (.tex -> .md -> any file)
+            main_file: Path | None = None
+            for pat in ("main.tex", "*.tex", "*.md", "*"):
+                matches = sorted(p for p in root.glob(pat) if p.is_file() and not p.name.startswith("."))
+                if matches:
+                    main_file = matches[0]
+                    break
+            projects.append({
+                "project": proj_id,
+                "root": root,
+                "server": server,
+                "dirty": dirty,
+                "main_file": main_file,
+            })
+        return projects
+
+    def show_shared_projects_dialog(self) -> None:
+        """Show a non-modal list of all discovered local shared projects."""
+        from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout
+        from collab_project import format_project_invite
+
+        projects = self._discover_shared_projects()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("My Shared Projects")
+        dlg.resize(600, 360)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel("Shared projects found on this computer (double-click to open & join live):"))
+
+        lw = QListWidget(dlg)
+        for item in projects:
+            status = f"⚠ {len(item['dirty'])} unpushed" if item["dirty"] else "Synced"
+            url_str = format_project_invite(item["server"], item["project"]) if item.get("server") else "(no server URL)"
+            lbl = f"☁  {item['project']}   [{status}]\n     URL:    {url_str}\n     Folder: {item['root']}"
+            li = QListWidgetItem(lbl)
+            li.setData(Qt.ItemDataRole.UserRole, item)
+            lw.addItem(li)
+        if not projects:
+            li = QListWidgetItem("No shared projects found yet. Use Tools → Share Document / Project... or Join Shared Session...")
+            li.setFlags(Qt.ItemFlag.NoItemFlags)
+            lw.addItem(li)
+        lay.addWidget(lw, 1)
+
+        def _selected():
+            cur = lw.currentItem()
+            return cur.data(Qt.ItemDataRole.UserRole) if cur else None
+
+        def _open_selected(join_live: bool = False) -> None:
+            info = _selected()
+            if not info:
+                return
+            target = info.get("main_file")
+            if target is not None and target.exists():
+                self.open_file(str(target))
+                if join_live:
+                    self.collab_join_current_shared()
+            dlg.close()
+
+        def _copy_invite() -> None:
+            info = _selected()
+            if not info or not info.get("server"):
+                return
+            inv = format_project_invite(info["server"], info["project"])
+            QApplication.clipboard().setText(inv)
+            self.statusBar().showMessage(f"Copied invite link for {info['project']}", 3500)
+
+        lw.itemDoubleClicked.connect(lambda _it: _open_selected(join_live=True))
+
+        btns = QHBoxLayout()
+        b_open = QPushButton("Open", dlg)
+        b_open.clicked.connect(lambda: _open_selected(join_live=False))
+        b_join = QPushButton("⚡ Open && Join Live", dlg)
+        b_join.clicked.connect(lambda: _open_selected(join_live=True))
+        b_inv = QPushButton("Copy Invite", dlg)
+        b_inv.clicked.connect(_copy_invite)
+        b_close = QPushButton("Close", dlg)
+        b_close.clicked.connect(dlg.close)
+        for b in (b_open, b_join, b_inv):
+            b.setEnabled(bool(projects))
+            btns.addWidget(b)
+        btns.addStretch()
+        btns.addWidget(b_close)
+        lay.addLayout(btns)
+        dlg.show()
 
     def _ensure_chat_dock(self):
         if getattr(self, "_chat_dock", None) is not None:
@@ -4869,6 +5035,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             data["pdf_invert_colors"] = bool(getattr(self.pdf_preview, "invert_colors", False))
             data["tex_engine"] = getattr(self, "_tex_engine", "pdflatex")
             data["recent_files"] = self._recent_files
+            data["known_shared_projects"] = list(getattr(self, "_known_shared_projects", []))
             if self.current_file:
                 data["last_file"] = str(self.current_file)
                 data["last_line"] = self.editor.textCursor().blockNumber() + 1

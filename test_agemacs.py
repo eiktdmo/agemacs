@@ -2282,6 +2282,27 @@ def run_tests() -> None:
             assert win._chat_unread == 0 and win._chat_dock.isVisible()
             assert "Hi Alice" in win._chat_panel.history.toPlainText()
             win.toggle_chat_panel()
+
+        # 73. Full-window Pen / Annotate overlay (ported from AgyMolden)
+        win.toggle_annotation_overlay(True)
+        assert win.annotation_overlay is not None
+        assert win.annotation_overlay.parentWidget() is win.centralWidget()
+        assert not win.annotation_overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        win.toggle_annotation_overlay(False)
+        assert win.annotation_overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        # 74. My Shared Projects discovery list
+        with tempfile.TemporaryDirectory() as _spd:
+            _sp_root = Path(_spd) / "my-shared-paper"
+            _sp_root.mkdir()
+            (_sp_root / ".agemacs-collab.json").write_text(
+                json.dumps({"project": "my-shared-paper-999", "server": "wss://relay.example.dev", "base": {}}),
+                encoding="utf-8",
+            )
+            (_sp_root / "main.tex").write_text("\\documentclass{article}\n", encoding="utf-8")
+            win._known_shared_projects = [str(_sp_root)]
+            _found = win._discover_shared_projects()
+            assert any(p["project"] == "my-shared-paper-999" and p["main_file"] == _sp_root / "main.tex" for p in _found)
     finally:
         for _k, _v in _saved_qs.items():
             if _v is None:

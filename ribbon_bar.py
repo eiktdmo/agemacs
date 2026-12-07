@@ -31,6 +31,7 @@ RIBBON_CATALOG: list[tuple[str, str, str, bool]] = [
     ("find", "Find", "common", True),
     ("split", "Split", "common", True),
     ("terminal", "Terminal", "common", True),
+    ("annotate", "Pen", "common", True),
     ("tex_compile", "Compile", "tex", True),
     ("tex_view_pdf", "PDF", "tex", True),
     ("tex_synctex", "SyncTeX", "tex", True),
@@ -124,6 +125,7 @@ _GLYPH_ICON_MAP: dict[str, tuple[str, bool, bool]] = {
     "tex_ref": ("→", True, False),
     "tex_label": ("#", True, False),
     "tex_comment": ("%", True, False),
+    "annotate": ("✎", True, False),
 }
 
 
