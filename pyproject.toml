@@ -51,6 +51,8 @@ py-modules = [
     "comments_pane",
     "preview_pane",
     "tex_tools",
+    "tex_pro_tools",
+    "ribbon_bar",
     "theme_manager",
     "editor_widgets",
     "keymodes",

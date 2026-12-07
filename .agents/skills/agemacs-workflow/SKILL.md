@@ -17,7 +17,7 @@ description: >-
 - **No Conda / Anaconda**: Use standard Python `>=3.9` and `.venv`.
 - **Global CLI & Launchers (Linux/macOS/Windows)**:
   - `./install.sh` links `~/.local/bin/agemacs -> <repo>/agemacs`, creates `~/.local/share/applications/agemacs.desktop`, and ensures `~/.local/bin` is in `PATH`.
-  - Every OS installer (`install.sh`, `windows-installer.bat`) must create both a **Desktop one-click runner** and an **Applications / Start Menu entry**.
+  - Every OS installer (`install.sh`, `windows-installer.bat`, `install-agemacs.bat`) must create both a **Desktop one-click runner** and an **Applications / Start Menu entry**; keep `install-agemacs.bat` and `windows-installer.bat` in parity with `agymol`'s `install-agymol.bat` and `windows-installer.bat`.
 
 ## 2. Cross-OS Compatibility & Safety Rules
 1. **Python >= 3.10 Syntax**:
@@ -59,7 +59,10 @@ description: >-
 - Keep zip naming/layout unified with `agymol`, keep CI manual-only (`workflow_dispatch`) for heavy builds, and ensure `README.md` stays in `pyproject.toml` `[tool.setuptools.data-files]`.
 
 ## 6. Quality, Anti-Clutter & Full Audits
+- **End-to-end GUI/geometry verification**: Never report a UI, layout, or preview fix (e.g., PDF centered fit-width after LaTeX compile, pane sizing, scrollbars) as done until you execute a headless Qt (`QT_QPA_PLATFORM=offscreen`) end-to-end check verifying actual widget geometry, centering, and scrollbar bounds under realistic saved preferences.
 - **Regression tests**: Always add an isolated regression test (using temporary `QSettings` / temp dirs) in `test_agemacs.py` whenever fixing a bug.
 - **Refactor early**: Keep `mainwindow.py` mixins, `theme_manager.py`, `collab_dialogs.py`, and QM modules modular and extensible—do not wait to refactor when code becomes entangled.
 - **Anti-clutter & depth over bloat**: Optimize for small/laptop screens, keep menus intuitive and user-configurable, strengthen existing workflows against top web/standalone tools (Overleaf, VS Code, Emacs) rather than adding disconnected features, and keep `README.md` / `F1` help ample and up to date.
 - **Full audits**: Load `agy-full-audit` when asked to "run a full audit on agemacs".
+- **LaTeX Pro, Obsidian & Collab**: `tex_pro_tools.py` (`TexProMixin`) and `tex_tools.py` (`csv_to_latex_table`, `count_latex_words`) provide Overleaf/TeXstudio workflows; keep local LaTeX hotkeys unified under collision-free `Ctrl+Alt+...` (`Ctrl+Alt+Enter` for Beamer current slide); keep `.agemacs_snapshots`, `.build`, and `.obsidian` in `collab_project.SKIP_DIRS`; preserve multi-tab session restore (`session_tabs`) and AST duplicate-method safeguard (`test_agemacs.py` #71).
+- **Windows VM Testing**: Run `vwindows` (`/home/andres/.local/bin/vwindows` → `/home/andres/VMs/windows-11/windows-11.sh`) to launch the local QEMU Windows 11 VM.

@@ -60,7 +60,7 @@ def _install_crash_logger() -> None:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="AgyEditor - Lightweight PyQt6 Text Editor")
+    parser = argparse.ArgumentParser(description="agemacs - Lightweight PyQt6 Scientific Text Editor")
     parser.add_argument("files", nargs="*", help="Optional file path(s) to open")
     parser.add_argument("--line", type=int, default=None, help="1-based line number to jump to")
     return parser.parse_args(argv)

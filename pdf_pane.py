@@ -159,6 +159,8 @@ class PdfViewerPane(QScrollArea):
         self.setWidgetResizable(True)
         self.pixmaps: list[QPixmap] = []
         self.zoom_factor: float = 1.0
+        self.fit_width_mode: bool = True
+        self._crop_box: tuple[float, float] = (0.0, 1.0)
         self.dpi: int = 200
         self.invert_colors: bool = False
         self.current_pdf_path: Path | None = None
@@ -167,6 +169,7 @@ class PdfViewerPane(QScrollArea):
 
         self.container = QWidget()
         self.pdf_layout = QVBoxLayout(self.container)
+        self.pdf_layout.setContentsMargins(0, 4, 0, 4)
         self.pdf_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         # Index 0 placeholder keeps page widgets at indices 1..N for SyncTeX compatibility.
         self._page_header_spacer = QWidget()
@@ -186,10 +189,17 @@ class PdfViewerPane(QScrollArea):
         btn_out.setToolTip("Zoom Out (-)")
         btn_out.clicked.connect(lambda: self.zoom(0.85))
         btn_fit = QPushButton("Fit")
-        btn_fit.setMinimumWidth(46)
+        btn_fit.setMinimumWidth(40)
         btn_fit.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_fit.setToolTip("Reset Zoom to 100% (0)")
         btn_fit.clicked.connect(lambda: self.zoom(0.0))
+        self.btn_fit_width = QPushButton("Fit W")
+        self.btn_fit_width.setCheckable(True)
+        self.btn_fit_width.setChecked(True)
+        self.btn_fit_width.setMinimumWidth(48)
+        self.btn_fit_width.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_fit_width.setToolTip("Fit real text width (crops blank PDF side margins)")
+        self.btn_fit_width.clicked.connect(self.fit_real_width)
         btn_in = QPushButton("+")
         btn_in.setMinimumWidth(30)
         btn_in.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -208,6 +218,7 @@ class PdfViewerPane(QScrollArea):
         self.btn_save_pdf.clicked.connect(self.save_pdf_as)
         toolbar.addWidget(btn_out)
         toolbar.addWidget(btn_fit)
+        toolbar.addWidget(self.btn_fit_width)
         toolbar.addWidget(btn_in)
         toolbar.addWidget(self.btn_invert)
         toolbar.addWidget(self.btn_save_pdf)
@@ -261,6 +272,8 @@ class PdfViewerPane(QScrollArea):
         super().resizeEvent(event)
         if hasattr(self, "_toolbar_widget"):
             self._toolbar_widget.setGeometry(0, 0, self.width(), self._toolbar_height)
+        if self.pixmaps:
+            self.schedule_render()
 
     def schedule_render(self, delay_ms: int = 60) -> None:
         self._resize_timer.start(delay_ms)
@@ -273,6 +286,15 @@ class PdfViewerPane(QScrollArea):
         def _on_rendered(items: list) -> None:
             self.pixmaps = [QPixmap.fromImage(it) if isinstance(it, QImage) else QPixmap(it) for it in items]
             shutil.rmtree(tmpdir, ignore_errors=True)
+            if self.fit_width_mode and self.pixmaps:
+                self._crop_box = self._detect_horizontal_bounds()
+                self.zoom_factor = 1.0
+                if hasattr(self, "zoom_label"):
+                    self.zoom_label.setText("100%")
+                if hasattr(self, "btn_fit_width"):
+                    self.btn_fit_width.setChecked(True)
+            else:
+                self._crop_box = (0.0, 1.0)
             if on_loaded is not None:
                 on_loaded()
 
@@ -305,26 +327,111 @@ class PdfViewerPane(QScrollArea):
         self.render_pages()
 
     def zoom(self, factor: float) -> None:
-        self.zoom_factor = 1.0 if factor == 0.0 else max(0.3, min(3.0, self.zoom_factor * factor))
+        self.fit_width_mode = False
+        if hasattr(self, "btn_fit_width"):
+            self.btn_fit_width.setChecked(False)
+        if factor == 0.0:
+            self._crop_box = (0.0, 1.0)
+            self.zoom_factor = 1.0
+        else:
+            self.zoom_factor = max(0.3, min(3.0, self.zoom_factor * factor))
         if hasattr(self, "zoom_label"):
             self.zoom_label.setText(f"{int(round(self.zoom_factor * 100))}%")
         self.render_pages()
+
+    def _detect_horizontal_bounds(self) -> tuple[float, float]:
+        """Scan up to the first 3 pages and return (left_frac, right_frac) covering all non-white text + padding."""
+        if not self.pixmaps:
+            return (0.0, 1.0)
+        global_min = 1.0
+        global_max = 0.0
+        for pm in self.pixmaps[:3]:
+            img = pm.toImage()
+            w, h = img.width(), img.height()
+            if w <= 20 or h <= 20:
+                continue
+            step_y = max(1, h // 100)
+            step_x = max(1, w // 240)
+            min_x, max_x = w, 0
+            for y in range(0, h, step_y):
+                for x in range(0, w, step_x):
+                    c = img.pixelColor(x, y)
+                    if c.red() < 245 or c.green() < 245 or c.blue() < 245:
+                        if x < min_x:
+                            min_x = x
+                        if x > max_x:
+                            max_x = x
+            if max_x > min_x:
+                global_min = min(global_min, min_x / w)
+                global_max = max(global_max, max_x / w)
+        if global_max <= global_min or (global_max - global_min) < 0.2 or (global_max - global_min) > 0.94:
+            return (0.0, 1.0)
+        pad = 0.025
+        return (max(0.0, global_min - pad), min(1.0, global_max + pad))
+
+    def _crop_pixmap(self, pm: QPixmap) -> QPixmap:
+        lf, rf = self._crop_box if self.fit_width_mode else (0.0, 1.0)
+        if lf <= 0.001 and rf >= 0.999:
+            return pm
+        x0 = max(0, int(round(pm.width() * lf)))
+        cw = max(1, min(pm.width() - x0, int(round(pm.width() * (rf - lf)))))
+        return pm.copy(x0, 0, cw, pm.height())
+
+    def fit_real_width(self) -> None:
+        """Crop blank PDF side margins and fit full text width centered cleanly in the viewport."""
+        self.fit_width_mode = True
+        if hasattr(self, "btn_fit_width"):
+            self.btn_fit_width.setChecked(True)
+        self._crop_box = self._detect_horizontal_bounds()
+        self.pdf_layout.setContentsMargins(0, 4, 0, 4)
+        self.zoom_factor = 1.0
+        if hasattr(self, "zoom_label"):
+            self.zoom_label.setText("100%")
+        self.render_pages()
+        self.horizontalScrollBar().setValue(0)
+
+    def flash_position(self, page_num: int, yr: float = 0.5, duration_ms: int = 2500) -> None:
+        """Briefly highlight a horizontal band on page_num at relative y (0..1) for duration_ms."""
+        from PyQt6.QtCore import QTimer
+        idx = page_num  # 0 is toolbar widget; pages are 1..N
+        if idx < 1 or idx >= self.pdf_layout.count():
+            return
+        lbl = self.pdf_layout.itemAt(idx).widget()
+        if not lbl:
+            return
+        band = QLabel(lbl)
+        band.setStyleSheet("background-color: rgba(255, 213, 79, 110); border-top: 2px solid #f59e0b; border-bottom: 2px solid #f59e0b;")
+        h_band = max(24, int(lbl.height() * 0.035))
+        y_pos = max(0, min(lbl.height() - h_band, int(lbl.height() * yr) - h_band // 2))
+        band.setGeometry(0, y_pos, lbl.width(), h_band)
+        band.show()
+        QTimer.singleShot(duration_ms, band.deleteLater)
+
+    def _map_click_xr(self, xr: float) -> float:
+        lf, rf = self._crop_box if self.fit_width_mode else (0.0, 1.0)
+        return lf + xr * (rf - lf)
 
     def render_pages(self) -> None:
         while self.pdf_layout.count() > 1:
             item = self.pdf_layout.takeAt(1)
             if item.widget():
                 item.widget().deleteLater()
-        target_w = max(200, int((self.viewport().width() - 28) * self.zoom_factor))
+        eff_zoom = 1.0 if self.fit_width_mode else self.zoom_factor
+        target_w = max(200, int((self.viewport().width() - 20) * eff_zoom))
+        lf, rf = self._crop_box if self.fit_width_mode else (0.0, 1.0)
+        crop_span = max(0.1, rf - lf)
         for idx, pm in enumerate(self.pixmaps, start=1):
             lbl = _PdfPageLabel(idx, pm.width(), pm.height())
-            target_h = max(1, int(pm.height() * (target_w / max(1, pm.width()))))
+            eff_w = max(1.0, pm.width() * crop_span)
+            target_h = max(1, int(pm.height() * (target_w / eff_w)))
             lbl.setFixedSize(target_w, target_h)
             lbl._scaled_w = 0
-            lbl.clicked.connect(self.clicked.emit)
-            lbl.double_clicked.connect(self.double_clicked.emit)
-            self.pdf_layout.addWidget(lbl)
+            lbl.clicked.connect(lambda p, xr, yr: self.clicked.emit(p, self._map_click_xr(xr), yr))
+            lbl.double_clicked.connect(lambda p, xr, yr: self.double_clicked.emit(p, self._map_click_xr(xr), yr))
+            self.pdf_layout.addWidget(lbl, 0, Qt.AlignmentFlag.AlignHCenter)
         self._render_visible_pages()
+        if self.fit_width_mode:
+            self.horizontalScrollBar().setValue(0)
         if hasattr(self, "page_label"):
             total = len(self.pixmaps)
             self.page_label.setText(f"Page 1 / {total}" if total else "Page 0 / 0")
@@ -337,7 +444,8 @@ class PdfViewerPane(QScrollArea):
         vp_center = vp_top + vp_h // 2
         win_top = max(0, vp_top - vp_h)
         win_bot = vp_top + 2 * vp_h
-        target_w = max(200, int((self.viewport().width() - 28) * self.zoom_factor))
+        eff_zoom = 1.0 if self.fit_width_mode else self.zoom_factor
+        target_w = max(200, int((self.viewport().width() - 20) * eff_zoom))
         spacing = max(0, self.pdf_layout.spacing())
         cur_y = 0
         current_page = 1
@@ -352,7 +460,7 @@ class PdfViewerPane(QScrollArea):
                 current_page = i
             if (y + h >= win_top and y <= win_bot) or len(self.pixmaps) <= 5:
                 if getattr(lbl, "_scaled_w", 0) != target_w:
-                    pm = self.pixmaps[i - 1]
+                    pm = self._crop_pixmap(self.pixmaps[i - 1])
                     if self.invert_colors:
                         img = pm.toImage()
                         img.invertPixels()

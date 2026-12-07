@@ -8,7 +8,7 @@ import sys
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Check AgyEditor dependencies")
+    parser = argparse.ArgumentParser(description="Check agemacs dependencies")
     parser.add_argument("--fix", action="store_true", help="Automatically install missing Python packages (PyQt6, pyte, pypdfium2)")
     args = parser.parse_args()
 

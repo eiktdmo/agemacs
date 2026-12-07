@@ -1,4 +1,4 @@
-# AgyEditor (`agemacs`)
+# agemacs
 
 Lightweight, cross-platform PyQt6 scientific text editor with **Emacs / Vim / Standard** modes, **per-pane file titles & tabs**, **LaTeX + Live PDF + SyncTeX**, **Markdown / HTML / CSV / JSON / XYZ live preview**, **Real-Time Collaboration**, **Embedded Terminal (`F12`)**, and two-way **AgyMolden** quantum chemistry companion integration.
 
@@ -48,9 +48,9 @@ Lightweight, cross-platform PyQt6 scientific text editor with **Emacs / Vim / St
 ### C. Windows (10 / 11)
 1. **Prerequisites**:
    - Install [Python 3.10+](https://www.python.org/downloads/windows/) (check **"Add python.exe to PATH"** during setup).
-   - *(Optional for LaTeX & in-app PDF preview)*:
-     - Install [MiKTeX](https://miktex.org/download) or TeX Live (provides `pdflatex` and `synctex`).
-     - Install Poppler for Windows (e.g. `winget install oschwartz10612.Poppler` or via Conda `conda install -c conda-forge poppler`) so `pdftoppm` is in `PATH`.
+   - *(Optional for LaTeX compilation)*:
+     - Install [MiKTeX](https://miktex.org/download) or TeX Live (provides `pdflatex` and `synctex`), or press `Ctrl+Enter` on any `.tex` file inside `agemacs` for a 1-click TinyTeX install prompt.
+     - In-app PDF preview works natively out of the box via `pypdfium2` (no Poppler or Conda required).
 2. **Run the installer**:
    - Double-click **`install.bat`** (or run `install.bat` in Command Prompt / PowerShell).
    - This installs `PyQt6` (into a local `.venv` or user site-packages) and runs `doctor.py` to verify your setup.
@@ -92,6 +92,8 @@ Lightweight, cross-platform PyQt6 scientific text editor with **Emacs / Vim / St
 | **Resize Active Split Pane** | `Ctrl+Left` / `Ctrl+Right` / `Ctrl+Up` / `Ctrl+Down` |
 | **Toggle Embedded Terminal** | `F12` |
 | **Toggle Editor <-> PDF Focus** | `F6` |
+| **Toggle Zen Mode (Distraction-Free)** | `Ctrl+Shift+Z` (or click **Exit Zen Mode** bar at bottom) |
+| **Toggle / Customize Action Ribbon** | **View → Toggle Action Ribbon** / **View → Customize Action Ribbon...** |
 | **Cycle Keybinding Mode (Emacs / Vim / Standard)** | Click **Mode** button in status bar (or **View → Toggle Keybinding Mode**) |
 | **Emacs Split Panes** | `C-x 2` (below), `C-x 3` (right), `C-x 0` (close pane), `C-x 1` (keep only active) |
 | **Vim Split Panes** | `C-w s` (below), `C-w v` (right), `C-w w` (next pane), `C-w c` (close pane) |
@@ -106,8 +108,31 @@ To verify an installation on any Linux, macOS, or Windows computer:
 ```bash
 python3 doctor.py          # Check Python, PyQt6, LaTeX/PDF tools, Spellcheck, and AgyMolden companion
 python3 doctor.py --fix    # Automatically install missing PyQt6
-python3 test_agemacs.py    # Run all 13 offscreen automated safeguard test suites
+QT_QPA_PLATFORM=offscreen .venv/bin/python test_agemacs.py   # Run all 64+ offscreen automated safeguard checks
 ```
+
+---
+
+## 4b. Pro LaTeX Tools & Customizable Action Ribbon
+
+- **Context-Aware Action Ribbon (`View → Toggle Action Ribbon`)**:
+  - Adapts icons automatically to the active file type: **Common** (`Save`, `Undo`, `Redo`, `Find`, `Split`, `Terminal`), **LaTeX** (`Compile`, `PDF`, `SyncTeX`, `Bold`, `Italic`, `Section`, `Math $`, `Equation`, `Symbols`, `Figure`, `Table`, `Outline`, `Snapshot`, plus customizable `Underline`, `Code`, `Frac`, `Bullets`, `Numbers`, `Cite`, `Ref`, `Label`, `Comment`), **QM** (`Run QM`, `AgyMolden`, `QM Nav`), **Python** (`Run Py` with `# %%` cell support), and **Markdown/CSV/HTML** (`Preview`).
+  - Use **View → Customize Action Ribbon...** to choose which icons appear or click **Reset Defaults**.
+- **Unified Collision-Free LaTeX Hotkeys (`Ctrl+Alt+...`)**:
+  - Safe across **Standard, Emacs, and Vim** modes: `Ctrl+Alt+Enter` (Compile Current Beamer Slide), `Ctrl+Alt+B` (Bold), `Ctrl+Alt+I` (Italic), `Ctrl+Alt+U` (Underline), `Ctrl+Alt+S` (Section), `Ctrl+Alt+4` (`$...$`), `Ctrl+Alt+E` (Equation), `Ctrl+Alt+Y` (Symbols menu), `Ctrl+Alt+G` (Figure), `Ctrl+Alt+T` (Table), `Ctrl+Alt+K` (Cite), `Ctrl+Alt+R` (Ref), `Ctrl+Alt+L` (Label), `Ctrl+Alt+/` (Toggle `%` comment).
+  - Auto-closes `\begin{env}` on Enter, supports drag-and-drop image → `\begin{figure}`, and shows live LaTeX prose word count on the `Ln/Col` status tooltip.
+- **Obsidian Vault Compatibility & Session Restore**:
+  - Supports `[[WikiLinks]]` (Ctrl+Click to open or create notes), `![[image.png|width]]` embeds, YAML frontmatter, and `> [!NOTE]`/`[!TIP]`/`[!WARNING]` callouts in Markdown preview, while ignoring `.obsidian/` during collaboration sync.
+  - Automatically restores all open tabs, cursor lines, active tab, and window size on next launch.
+- **Auto-Cropped Fit Width PDF & 2.5s SyncTeX Highlight**:
+  - Compiled PDFs automatically crop blank side margins (**`Fit W`**) so full text width fills the right pane centered with zero horizontal drift; click **`Fit`** to view the full uncropped page.
+  - Jumping between source and PDF highlights the target line/band in amber for 2.5 seconds on both the editor and the PDF.
+- **Overleaf / TeXstudio Productivity (`LaTeX` menu)**:
+  - **Paste Clipboard as LaTeX Table** / **Selection to LaTeX Table**: Converts Excel/Sheets TSV, quoted CSV, or whitespace tables into `booktabs` (`\toprule`/`\midrule`/`\bottomrule`) tables with escaped `%`, `_`, `&`, `#`.
+  - **Document Outline**: Non-modal, filterable jump list of `\section`/`\subsection`, `\label{...}`, and `% TODO` comments.
+  - **New from Journal Template...**: One-click starter templates for **ACS (`achemso`)**, **APS (`revtex4-2`)**, **RSC**, **IEEE**, **arXiv**, **Beamer**, and **Supporting Information**.
+  - **Version Snapshots & Track Changes**: Save named checkpoints in `.agemacs_snapshots/`, compare via `latexdiff` (or unified diff), and mark/accept/reject `\added{...}` and `\deleted{...}` edits.
+  - **Isolated `.build/` Output Directory**: Keeps `.aux`, `.log`, `.out`, `.toc`, `.bbl`, and `.blg` inside `.build/` while copying `.pdf` and `.synctex.gz` next to your `.tex` file (excluded automatically from shared-folder sync).
 
 ---
 

@@ -1414,7 +1414,7 @@ class ChemToolsMixin:
 
     def run_python_script(self) -> bool:
         """Run current .py file asynchronously in an AppImage/OS-safe Python env, streaming to right pane."""
-        from qm_runner import build_clean_subprocess_env, detect_python_executable
+        from qm_runner import build_clean_subprocess_env, detect_python_executable, extract_python_cell
 
         proc = getattr(self, "_qm_process", None)
         if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
@@ -1446,13 +1446,20 @@ class ChemToolsMixin:
             tokens = shlex.split(resolved_str, posix=(os.name != "nt")) if resolved_str else []
             exe = tokens[0] if tokens else resolved_str
             extra_args = tokens[1:]
-        args = extra_args + ["-u", str(script_path)]
+        cell = extract_python_cell(self.editor.toPlainText(), self.editor.textCursor().blockNumber() + 1)
+        if cell is not None and cell[0].strip():
+            cell_code, c_start, c_end = cell
+            args = extra_args + ["-u", "-c", cell_code]
+            header_line = f"# Running Python cell (lines {c_start}-{c_end}): {script_path.name}\n\n"
+        else:
+            args = extra_args + ["-u", str(script_path)]
+            header_line = f"# Running Python: {exe} {' '.join(args)}\n\n"
         clean_env = build_clean_subprocess_env(exe)
         out_ed = self._get_or_create_right_pane(
             title=f"{script_path.name} [Running]",
             scratch_key=f"py_run:{script_path.resolve()}",
         )
-        out_ed.setPlainText(f"# Running Python: {exe} {' '.join(args)}\n\n")
+        out_ed.setPlainText(header_line)
         out_ed.document().setModified(False)
 
         def _on_py_finished(exit_code: int, _exit_status, _append_chunk) -> None:

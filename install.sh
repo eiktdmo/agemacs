@@ -2,7 +2,7 @@
 set -e
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "Installing AgyEditor (agemacs)..."
+echo "Installing agemacs..."
 if python3 -c "import PyQt6, pyte, pypdfium2" 2>/dev/null; then
     echo "[OK] PyQt6, pyte, and pypdfium2 available in active python3"
 elif [ -x /usr/bin/python3 ] && /usr/bin/python3 -c "import PyQt6, pyte, pypdfium2" 2>/dev/null; then
@@ -33,7 +33,7 @@ fi
 if [ -d "$HOME/.local/share/applications" ]; then
     cat > "$HOME/.local/share/applications/agemacs.desktop" <<EOF
 [Desktop Entry]
-Name=AgyEditor (agemacs)
+Name=agemacs
 Comment=LaTeX, Markdown & Quantum Chemistry Companion Editor
 Exec=$DIR/agemacs %F
 Terminal=false

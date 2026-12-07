@@ -324,6 +324,9 @@ class AgyHighlighter(QSyntaxHighlighter):
             self.rules.append((QRegularExpression(r"^#{1,6}\s+[^\n]*"), keyword_fmt))
             self.rules.append((QRegularExpression(r"\*\*[^*]+\*\*"), accent_fmt))
             self.rules.append((QRegularExpression(r"`[^`]+`"), string_fmt))
+            self.rules.append((QRegularExpression(r"!?\[\[[^\]]+\]\]"), accent_fmt))
+            self.rules.append((QRegularExpression(r"^>\s*\[![A-Za-z]+\]"), keyword_fmt))
+            self.rules.append((QRegularExpression(r"(?<![A-Za-z0-9_#])#[A-Za-z][A-Za-z0-9_/-]*"), string_fmt))
 
         elif ext in (".inp", ".xyz", ".zmat", ".out", ".log"):
             self.rules.append((QRegularExpression(r"![^\n]*|#[^\n]*"), comment_fmt))

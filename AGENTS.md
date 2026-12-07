@@ -8,18 +8,18 @@
 ## 2. Codebase Map
 
 - **Core editor & UI**:
-  - `editor.py`, `mainwindow.py`, `codeeditor.py`, `editor_widgets.py`, `highlighter.py`, `keybindings.py`, `keymodes.py`, `command_palette.py`.
+  - `editor.py`, `mainwindow.py`, `codeeditor.py`, `editor_widgets.py`, `highlighter.py`, `keybindings.py`, `keymodes.py`, `command_palette.py`, `ribbon_bar.py` (context-aware Action Ribbon with theme-aware glyph icons).
 - **Companion & QM modules**:
   - `chem_tools.py`: `find_agymolden_command()`, `_resolve_agymolden_in_dir()`, `agymol` discovery (`PATH`, AppImage, Windows bundle `agymolden_env/Scripts/agymolden.exe`, `AGYMOLDEN_DIR`).
   - `mainwindow.py`: `agemacs_companion_ipc` (`QLocalServer`) listener, `open_calculation_in_agymolden`, `_open_xyz_text_in_agymolden`, `_resolve_agymolden_calc_file`.
   - `qm_navigator.py`: QM Output Navigator (ORCA, openLOWDIN, PySCF/newBRORSEN, Gaussian, Psi4, Q-Chem) + QC Doctor diagnostic parity with `agymol`.
   - `qm_runner.py`: Async QM/Python execution (`Ctrl+Enter`).
 - **LaTeX, preview & terminal**:
-  - `tex_tools.py` (auto-BibTeX when `.aux`/`.bib` need it), `pdf_pane.py` (zero-Pillow `pypdfium2`, color inversion, Save PDF), `preview_pane.py`, `terminal_pane.py`, `comments_pane.py` (Overleaf-style inline comment threads in `.agemacs_comments.json`).
+  - `tex_tools.py` (auto-BibTeX when `.aux`/`.bib` need it, `csv_to_latex_table` / `tex_paste_as_table`), `tex_pro_tools.py` (`TexProMixin`: `.build/` dir, journal templates, named snapshots & `latexdiff`, document outline, math hover tooltip, track changes), `pdf_pane.py` (zero-Pillow `pypdfium2`, color inversion, Save PDF), `preview_pane.py`, `terminal_pane.py`, `comments_pane.py` (Overleaf-style inline comment threads in `.agemacs_comments.json`).
 - **Collaboration**:
-  - `collab_client.py`, `collab_project.py`, `collab_server.py`, `relay/` (Cloudflare Worker + local WebSocket relay).
+  - `collab_client.py`, `collab_project.py` (`SKIP_DIRS` excludes `.agemacs_snapshots`, `.build`, `.obsidian`), `collab_server.py`, `relay/` (Cloudflare Worker + local WebSocket relay).
 - **Installers & verification**:
-  - `install.sh`, `install.bat`, `agemacs`, `agemacs.bat`, `agemacs.command`, `doctor.py`, `test_agemacs.py`, `pyproject.toml`, `scripts/make_oneclick_bundle.sh`.
+  - `install.sh`, `install-agemacs.bat` (standalone 1-file Windows installer mirroring `agymol`'s `install-agymol.bat`), `windows-installer.bat`, `install.bat`, `agemacs`, `agemacs.bat`, `agemacs.command`, `doctor.py`, `test_agemacs.py`, `pyproject.toml`, `scripts/make_oneclick_bundle.sh`.
 
 ## 3. Non-Negotiable Invariants ("Never Break These")
 
@@ -27,9 +27,10 @@
    - All installers must work with standard Python `>=3.9` and `.venv` — never require Conda or Anaconda. Never hardcode `Desktop` or `Insync` paths in source files.
 2. **Python >= 3.10 Syntax Compatibility**:
    - Never put backslashes inside `{...}` in f-strings (breaks Python 3.10 on Ubuntu 22.04 / WSL).
-3. **Qt6 Dark & Light Themes**:
+3. **Qt6 Dark & Light Themes, Wayland HiDPI & Non-Modal Dialogs**:
    - Style `QApplication.instance()` in `MainWindow.set_theme()` with explicit readable foreground, background, and selection colors across all widgets (`QToolBar`, `QToolButton`, `QMenu`, `QDialog`, `QTreeView`, `QListWidget`, `QComboBox`, `QHeaderView::section`, `QToolTip`, `QPlainTextEdit`).
    - Always test both dark and light modes so buttons, icons, and labels never disappear.
+   - Keep Wayland/HiDPI scaling clean and prefer non-modal dialogs where users may need to inspect the editor/PDF alongside the dialog.
 4. **File Safety & Encoding**:
    - Never silently revert a file changed on disk by another program.
    - Never crash on non-UTF-8 output from LaTeX or QM tools.
@@ -43,12 +44,14 @@
    - Every OS installer must create both a **Desktop one-click launcher** and an **Applications / Start Menu entry** so users can launch directly after installing.
 8. **Proactive Self-Service Notices**:
    - Anticipate missing tools/dependencies (e.g., LaTeX, MPI/`mpirun`, QM binaries, `agymol` companion) and present clear, actionable in-app notices with 1-click install/fix prompts or exact OS commands so students can resolve issues themselves without messaging the maintainer.
-9. **Clean, Low-Usage GitHub & On-Request Zip Builds**:
+9. **Clean, Low-Usage GitHub & Explicit-Only Bundling/Committing/Pushing**:
    - Keep CI lightweight and manual-only (`workflow_dispatch`) for heavy/cross-OS builds to stay well under the 0.5 GB Actions storage limit.
    - Store rules (`AGENTS.md`) and skills (`.agents/skills/*/SKILL.md`) inside the Git repo so `git pull` / `git push` syncs them across all machines.
-   - Only generate, update, or upload distribution `.zip` files to GitHub when the user explicitly requests it.
-10. **Stringent Testing & Regression Discipline**:
-    - Always run stringent tests before declaring work complete. Whenever a bug or issue is found and fixed, **add a targeted regression test** (with isolated state/`QSettings`) so it never recurs.
+   - Only generate, update, or upload distribution `.zip` files—or commit/push to GitHub—when the user explicitly requests it.
+10. **Stringent Testing & Regression Discipline (Verify Exact Behavior Before Reporting)**:
+    - Never report a fix or feature as working until you have actually executed and verified the **exact user-requested end-to-end behavior** (not just AST checks or partial helpers).
+    - For UI/layout/preview changes (e.g., PDF centered fit-width on LaTeX compile, scrollbars, geometry, themes), run a headless Qt (`QT_QPA_PLATFORM=offscreen`) end-to-end check asserting the actual widget geometry, alignment, and scrollbar bounds with realistic saved settings before reporting success.
+    - Whenever a bug or issue is found and fixed, **add a targeted regression test** (with isolated state/`QSettings`) so it never recurs.
 11. **Clean, Extensible Architecture (Refactor Early)**:
     - Keep code modular and easily extensible; do not wait to refactor when files, mixins, or dialogs become entangled.
 12. **Anti-Clutter, Small-Screen & Intuitive Menu Policy**:
@@ -65,7 +68,10 @@
       - **High / Deep (or `/boost`)**: only for complex architectural refactors, hard Qt/Collab/IPC/QM bugs, or full 7-pillar audits.
     - Keep token usage low: batch tool calls, use `flash`/`flash_lite` for trivial subagent lookups, suggest `/compact` on long threads, and suggest a fresh chat when switching topics (`AGENTS.md` + `.agents/skills/` preserve project memory).
 
-## 4. Verification Commands
+## 4. Verification Commands (Light Audit vs. Full Audit)
+
+- **Light Audit** (after routine code changes): run `doctor.py`, Python 3.10 AST check, and targeted tests.
+- **Full Audit** (before releases or when requested): run the full `test_agemacs.py` suite plus `agy-full-audit`.
 
 Run after code changes before declaring work complete:
 

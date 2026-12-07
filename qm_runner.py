@@ -33,6 +33,31 @@ from PyQt6.QtWidgets import (
 )
 
 
+def extract_python_cell(text: str, cursor_line: int) -> tuple[str, int, int] | None:
+    """If *text* contains Jupyter-style ``# %%`` cell markers, return ``(code, start_line, end_line)``
+    for the cell containing 1-based *cursor_line*; otherwise return ``None``."""
+    lines = text.splitlines()
+    markers = [i + 1 for i, ln in enumerate(lines) if re.match(r"^\s*#\s*%%(?:\s|$)", ln)]
+    if not markers:
+        return None
+    cur = max(1, min(len(lines), cursor_line))
+    start = 1
+    for m in markers:
+        if m <= cur:
+            start = m
+        else:
+            break
+    end = len(lines)
+    for m in markers:
+        if m > start:
+            end = m - 1
+            break
+    cell_lines = lines[start - 1 : end]
+    if cell_lines and re.match(r"^\s*#\s*%%(?:\s|$)", cell_lines[0]):
+        cell_lines = cell_lines[1:]
+    return ("\n".join(cell_lines).strip("\n"), start, end)
+
+
 QM_CODE_DISPLAY: dict[str, str] = {
     "orca": "ORCA",
     "gaussian": "Gaussian",
@@ -1187,7 +1212,7 @@ def get_qm_setup_guide(platform_name: str | None = None) -> str:
             "1. Click 'Search System for Missing Engines' below (scans Home, C:\\, D:\\, Program Files).\n"
             "2. Or click 'Folder...' and pick the install folder (e.g. C:\\orca_6_0_0 or C:\\G16W), "
             "or 'Browse...' to pick the .exe directly (e.g. orca.exe, g16.exe).\n"
-            "3. Click Save — AgyEditor and AgyMolden share these paths automatically."
+            "3. Click Save — agemacs and agymol share these paths automatically."
         )
     if plat == "darwin":
         return (
@@ -1195,14 +1220,14 @@ def get_qm_setup_guide(platform_name: str | None = None) -> str:
             "1. Click 'Search System for Missing Engines' below (scans Home, /Applications, /opt/homebrew, /usr/local).\n"
             "2. Or click 'Folder...' and pick the program folder (e.g. /Applications/orca), "
             "or 'Browse...' to pick the binary directly.\n"
-            "3. Click Save — AgyEditor and AgyMolden share these paths automatically."
+            "3. Click Save — agemacs and agymol share these paths automatically."
         )
     return (
         "Linux / WSL quick setup:\n"
         "1. Click 'Search System for Missing Engines' below (scans ~, /opt, /usr/local, /usr/bin).\n"
         "2. Or click 'Folder...' and pick the install folder (e.g. ~/Programs/orca_6_0_1), "
         "or 'Browse...' to pick the binary directly.\n"
-        "3. Click Save — AgyEditor and AgyMolden share these paths automatically."
+        "3. Click Save — agemacs and agymol share these paths automatically."
     )
 
 

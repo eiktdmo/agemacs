@@ -129,10 +129,13 @@ class Minibuffer(QWidget):
 
         row.addWidget(self.prompt_label)
         row.addWidget(self.input)
-        btn_cancel = QPushButton("×")
-        btn_cancel.setFixedWidth(24)
-        btn_cancel.setToolTip("Close minibuffer (Esc / Ctrl+G)")
+        btn_cancel = QPushButton("✕ Close")
+        btn_cancel.setMinimumWidth(68)
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancel.setStyleSheet("padding: 2px 8px;")
+        btn_cancel.setToolTip("Close minibuffer and completions (Esc / Ctrl+G)")
         btn_cancel.clicked.connect(self.cancel)
+        self.btn_cancel = btn_cancel
         row.addWidget(btn_cancel)
         outer.addWidget(self.completions_scroll)
         outer.addLayout(row)

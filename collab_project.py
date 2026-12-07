@@ -44,7 +44,7 @@ SHARE_EXT = {
     ".csv", ".tsv", ".dat", ".txt", ".json", ".md", ".xyz", ".gp", ".py",
 }
 SHARE_NAMES = {"latexmkrc", ".latexmkrc", "Makefile"}
-SKIP_DIRS = {".git", ".svn", ".hg", "__pycache__", "node_modules", ".venv", "venv", ".wrangler", "_minted", "auto"}
+SKIP_DIRS = {".git", ".svn", ".hg", "__pycache__", "node_modules", ".venv", "venv", ".wrangler", "_minted", "auto", ".agemacs_snapshots", ".build", ".obsidian"}
 TEXT_EXT = {".tex", ".bib", ".bst", ".cls", ".sty", ".md", ".txt", ".csv", ".tsv", ".json", ".py", ".dat", ".xyz"}
 
 
@@ -83,6 +83,25 @@ def save_state(root: Path, state: dict) -> None:
         (root / STATE_FILE).write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
     except OSError:
         pass
+
+
+def unpushed_files(root: Path, state: dict | None = None) -> list[str]:
+    """Return relative paths in *root* whose local SHA-256 differs from the last synced base."""
+    st = state if isinstance(state, dict) else load_state(root)
+    base = st.get("base") if isinstance(st.get("base"), dict) else {}
+    if not base:
+        return []
+    dirty: list[str] = []
+    for rel, base_sha in base.items():
+        p = safe_local_path(root, rel)
+        if p is None or not p.is_file():
+            continue
+        try:
+            if sha256_file(p) != base_sha:
+                dirty.append(rel)
+        except OSError:
+            pass
+    return dirty
 
 
 def new_project_id(root: Path) -> str:
@@ -162,6 +181,7 @@ class ProjectSync(QObject):
     file_updated = pyqtSignal(str)        # rel path written locally from remote
     initial_sync_done = pyqtSignal()
     outdated_server = pyqtSignal()
+    sync_alert = pyqtSignal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -269,12 +289,23 @@ class ProjectSync(QObject):
         who = re.sub(r"[^A-Za-z0-9_-]+", "", by or "remote") or "remote"
         return path.with_name(f"{path.stem}.{who}-conflict{path.suffix}")
 
+    def send_sync_alert(self, action: str, files: list[str] | None = None) -> None:
+        """Broadcast a sync hold/synced alert to all collaborators in the project room."""
+        if self.is_active():
+            self.client.send_json({
+                "type": "sync_alert",
+                "user": getattr(self.client, "username", "collaborator"),
+                "action": action,
+                "files": list(files or []),
+            })
+
     # ------------------------------------------------------------- syncing
     def push_local_changes(self) -> None:
         """Upload local files that changed since the last sync (and new files)."""
         if not self.is_active() or self.client.server_proto < 2:
             return
         base = self.state.get("base", {})
+        pushed: list[str] = []
         for rel, path in scan_project(self.root).items():
             sha = self._local_sha(rel, path)
             if not sha:
@@ -286,7 +317,10 @@ class ProjectSync(QObject):
                 continue
             if remote_sha is None or base.get(rel) == remote_sha or rel in self.live_paths:
                 self._upload(rel, path, sha)
+                pushed.append(rel)
             # else: remote changed too; the incoming file_changed/file_list handles it
+        if pushed:
+            self.send_sync_alert("synced", pushed)
 
     def upload_now(self, rel: str) -> None:
         """Upload one file right away (called after saving it in the editor)."""
@@ -412,6 +446,8 @@ class ProjectSync(QObject):
             self._pending_downloads.discard(rel)
             if not self._pending_downloads:
                 self._finish_initial()
+        elif mtype == "sync_alert":
+            self.sync_alert.emit(msg)
 
 
 class PresenceBar(QWidget):

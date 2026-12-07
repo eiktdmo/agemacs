@@ -115,7 +115,7 @@ def build_theme_qss(theme_name: str, theme: dict, ui_scale: float = 1.0) -> str:
         tab_fg, sep_bg = "#57606a", "#d8dee4"
         def_bg, def_fg = "#0969da", "#ffffff"
         scroll_bg, scroll_h, scroll_hh = "#f6f8fa", "#c9d1d9", "#afb8c1"
-        radius, tool_radius = 5, 4
+        radius, tool_radius = 6, 5
     elif theme_name == "high_contrast":
         win_bg, base_bg, fg = "#000000", "#000000", "#ffffff"
         bar_bg, btn_bg, btn_hover = "#000000", "#111111", "#005f87"
@@ -141,9 +141,9 @@ def build_theme_qss(theme_name: str, theme: dict, ui_scale: float = 1.0) -> str:
         btn_border, btn_hover_border = sel, g_acc
         dis_bg, dis_fg, dis_border = g_bg, g_fg, l_hl
         tab_fg, sep_bg = g_fg, l_hl
-        def_bg, def_fg = sel, fg_t
+        def_bg, def_fg = "#1f6feb", "#ffffff"
         scroll_bg, scroll_h, scroll_hh = g_bg, sel, g_fg
-        radius, tool_radius = 3, 3
+        radius, tool_radius = 6, 5
 
     return (
         f"QMenuBar, QMenu, QPushButton, QToolButton, QLabel, QLineEdit, QComboBox, QSpinBox, "
@@ -151,11 +151,12 @@ def build_theme_qss(theme_name: str, theme: dict, ui_scale: float = 1.0) -> str:
         f"QDialog, QMessageBox {{ font-size: {ui_px}px; }}"
         f"QMainWindow, QDialog, QMessageBox, QInputDialog, QWidget {{ background-color: {win_bg}; color: {fg}; }}"
         f"QMenuBar, QStatusBar, QToolBar {{ background-color: {bar_bg}; color: {fg}; border-color: {border}; }}"
-        f"QStatusBar {{ border-top: 1px solid {border}; }}"
-        f"QMenuBar {{ border-bottom: 1px solid {border}; }}"
-        f"QMenuBar::item {{ background: transparent; color: {fg}; padding: {pad_v}px {pad_h}px; }}"
+        f"QToolBar {{ spacing: 4px; padding: 3px 6px; border-bottom: 1px solid {border}; }}"
+        f"QStatusBar {{ border-top: 1px solid {border}; padding: 1px 6px; }}"
+        f"QMenuBar {{ border-bottom: 1px solid {border}; padding: 1px 4px; }}"
+        f"QMenuBar::item {{ background: transparent; color: {fg}; padding: {pad_v}px {pad_h}px; border-radius: {tool_radius}px; }}"
         f"QMenuBar::item:selected {{ background-color: {sel_bg}; color: {sel_fg}; }}"
-        f"QMenu {{ background-color: {base_bg}; color: {fg}; border: 1px solid {border}; padding: 4px; }}"
+        f"QMenu {{ background-color: {base_bg}; color: {fg}; border: 1px solid {border}; border-radius: {radius}px; padding: 5px; }}"
         f"QMenu::item {{ background-color: transparent; color: {fg}; padding: {pad_v}px {pad_h + 10}px {pad_v}px {pad_h}px; min-height: {item_h}px; border-radius: 3px; }}"
         f"QMenu::item:selected {{ background-color: {sel_bg}; color: {sel_fg}; }}"
         f"QMenu::item:disabled {{ color: {dis_fg}; }}"
@@ -189,18 +190,19 @@ def build_theme_qss(theme_name: str, theme: dict, ui_scale: float = 1.0) -> str:
         f"QTreeView::item, QListWidget::item, QTableWidget::item {{ min-height: {item_h}px; padding: 2px 4px; }}"
         f"QTreeView::item:selected, QListWidget::item:selected, QTableWidget::item:selected {{ background-color: {sel_bg}; color: {sel_fg}; }}"
         f"QTreeView::item:hover, QListWidget::item:hover, QTableWidget::item:hover {{ background-color: {btn_hover}; color: {fg}; }}"
-        f"QTabBar::tab {{ background-color: {bar_bg}; color: {tab_fg}; padding: {pad_v}px {pad_h}px; border: 1px solid {border}; }}"
-        f"QTabBar::tab:selected {{ background-color: {base_bg if theme_name == 'light' else (sel_bg if theme_name == 'high_contrast' else btn_bg)}; color: {fg}; }}"
-        f"QHeaderView::section {{ background-color: {bar_bg}; color: {fg}; border: 1px solid {border}; padding: {max(3, pad_v - 1)}px; }}"
+        f"QTabBar::tab {{ background-color: {bar_bg}; color: {tab_fg}; padding: {pad_v + 1}px {pad_h + 2}px; border: 1px solid {border}; border-bottom: none; border-top-left-radius: {tool_radius}px; border-top-right-radius: {tool_radius}px; margin-right: 2px; }}"
+        f"QTabBar::tab:hover {{ background-color: {btn_hover}; color: {fg}; }}"
+        f"QTabBar::tab:selected {{ background-color: {base_bg if theme_name == 'light' else (sel_bg if theme_name == 'high_contrast' else btn_bg)}; color: {fg}; border-top: 2px solid {acc}; font-weight: bold; }}"
+        f"QHeaderView::section {{ background-color: {bar_bg}; color: {fg}; border: 1px solid {border}; padding: {max(3, pad_v - 1)}px; font-weight: bold; }}"
         f"QSplitter::handle {{ background-color: {border}; }}"
-        "QSplitter::handle:horizontal { width: 5px; }"
-        "QSplitter::handle:vertical { height: 5px; }"
+        "QSplitter::handle:horizontal { width: 3px; }"
+        "QSplitter::handle:vertical { height: 3px; }"
         f"QSplitter::handle:hover {{ background-color: {acc}; }}"
-        f"QScrollBar:vertical, QScrollBar:horizontal {{ background: {scroll_bg}; border: none; width: 12px; height: 12px; }}"
-        f"QScrollBar::handle {{ background: {scroll_h}; border-radius: 5px; min-height: 24px; min-width: 24px; }}"
+        f"QScrollBar:vertical, QScrollBar:horizontal {{ background: {scroll_bg}; border: none; width: 9px; height: 9px; }}"
+        f"QScrollBar::handle {{ background: {scroll_h}; border-radius: 4px; min-height: 24px; min-width: 24px; }}"
         f"QScrollBar::handle:hover {{ background: {scroll_hh}; }}"
         "QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }"
-        f"QToolTip {{ background-color: {base_bg}; color: {fg}; border: 1px solid {border}; padding: 4px 6px; }}"
+        f"QToolTip {{ background-color: {base_bg}; color: {fg}; border: 1px solid {border}; border-radius: {tool_radius}px; padding: 5px 8px; }}"
     )
 
 
@@ -332,6 +334,8 @@ class ThemeManagerMixin:
             self.emacs_hint_bar.setStyleSheet(
                 f"background-color: {t['gutter_bg']}; color: {t['gutter_active']}; border-top: 1px solid {t['sel_bg']}; font-size: {small_px}px;"
             )
+        if hasattr(self, "_update_shared_doc_banner"):
+            self._update_shared_doc_banner()
 
     def _apply_chrome_theme(self, light: bool, theme: dict | None = None, ui_scale: float | None = None) -> None:
         """Pane headers, tabs, modeline, sidebars and terminals follow the light/dark choice & UI scale."""

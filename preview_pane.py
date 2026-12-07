@@ -8,6 +8,7 @@ import html
 import io
 import json
 import re
+from pathlib import Path
 
 from PyQt6.QtCore import QPoint, Qt, QTimer
 from PyQt6.QtGui import QColor, QTextCharFormat, QTextCursor
@@ -20,6 +21,162 @@ from PyQt6.QtWidgets import (
 )
 
 from codeeditor import THEMES
+
+
+_LATEX_SYMBOLS = {
+    r"\alpha": "α", r"\beta": "β", r"\gamma": "γ", r"\delta": "δ", r"\epsilon": "ε",
+    r"\zeta": "ζ", r"\eta": "η", r"\theta": "θ", r"\lambda": "λ", r"\mu": "μ",
+    r"\nu": "ν", r"\xi": "ξ", r"\pi": "π", r"\rho": "ρ", r"\sigma": "σ",
+    r"\tau": "τ", r"\phi": "φ", r"\chi": "χ", r"\psi": "ψ", r"\omega": "ω",
+    r"\Gamma": "Γ", r"\Delta": "Δ", r"\Theta": "Θ", r"\Lambda": "Λ", r"\Pi": "Π",
+    r"\Sigma": "Σ", r"\Phi": "Φ", r"\Psi": "Ψ", r"\Omega": "Ω",
+    r"\times": "×", r"\cdot": "·", r"\pm": "±", r"\mp": "∓", r"\approx": "≈",
+    r"\neq": "≠", r"\leq": "≤", r"\geq": "≥", r"\infty": "∞", r"\partial": "∂",
+    r"\nabla": "∇", r"\sum": "∑", r"\prod": "∏", r"\int": "∫", r"\sqrt": "√",
+    r"\rightarrow": "→", r"\leftarrow": "←", r"\Rightarrow": "⇒", r"\in": "∈",
+}
+
+
+def _latex_math_to_html(expr: str) -> str:
+    s = html.escape(expr.strip())
+    for cmd, sym in _LATEX_SYMBOLS.items():
+        s = re.sub(re.escape(cmd) + r"(?![a-zA-Z])", sym, s)
+    s = re.sub(r"\\(?:text|mathrm|textrm|mathcal|operatorname)\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\(?:mathbf|textbf)\{([^}]*)\}", r"<b>\1</b>", s)
+    s = re.sub(r"\\frac\{([^}]*)\}\{([^}]*)\}", r"(\1)/(\2)", s)
+    s = re.sub(r"\^\{([^}]*)\}", r"<sup>\1</sup>", s)
+    s = re.sub(r"\^([a-zA-Z0-9])", r"<sup>\1</sup>", s)
+    s = re.sub(r"_\{([^}]*)\}", r"<sub>\1</sub>", s)
+    s = re.sub(r"_([a-zA-Z0-9])", r"<sub>\1</sub>", s)
+    return f"<i>{s}</i>"
+
+
+_OBSIDIAN_IMG_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp"}
+_CALLOUT_ICONS = {
+    "NOTE": "ℹ",
+    "TIP": "💡",
+    "IMPORTANT": "❗",
+    "WARNING": "⚠",
+    "CAUTION": "🛑",
+    "INFO": "ℹ",
+    "ABSTRACT": "📋",
+    "TODO": "☑",
+    "SUCCESS": "✔",
+    "QUESTION": "❓",
+    "FAILURE": "✖",
+    "DANGER": "⚡",
+    "BUG": "🐞",
+    "EXAMPLE": "📌",
+    "QUOTE": "❝",
+}
+
+
+def resolve_obsidian_target(target: str, base_dir: Path | None, exts: tuple[str, ...] = (".md", ".markdown")) -> Path | None:
+    """Resolve an Obsidian WikiLink or embed target inside *base_dir* (and vault root if found)."""
+    clean = target.split("#", 1)[0].split("|", 1)[0].strip()
+    if not clean or base_dir is None or not base_dir.exists():
+        return None
+    # Determine vault root (nearest ancestor with .obsidian, else base_dir)
+    vault_root = base_dir
+    for anc in [base_dir, *list(base_dir.parents)[:4]]:
+        if (anc / ".obsidian").is_dir():
+            vault_root = anc
+            break
+    # Direct relative match first
+    for root in (base_dir, vault_root):
+        direct = root / clean
+        if direct.is_file():
+            return direct
+        if not direct.suffix:
+            for ext in exts:
+                cand = root / f"{clean}{ext}"
+                if cand.is_file():
+                    return cand
+    # Fallback: shallow search inside vault_root (skip hidden dirs)
+    target_lower = clean.lower()
+    want_names = {target_lower}
+    if "." not in Path(clean).name:
+        want_names.update(f"{target_lower}{ext}" for ext in exts)
+    try:
+        for p in vault_root.rglob("*"):
+            if any(part.startswith(".") for part in p.relative_to(vault_root).parts):
+                continue
+            if p.is_file() and p.name.lower() in want_names:
+                return p
+    except OSError:
+        pass
+    return None
+
+
+def preprocess_obsidian_markdown(text: str, base_dir: Path | None = None) -> str:
+    """Preprocess Obsidian Markdown (YAML frontmatter, ![[embeds]], [[WikiLinks]], callouts) for preview."""
+    out = text
+    # 1. YAML frontmatter at very top of document
+    m_fm = re.match(r"^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)", out)
+    if m_fm:
+        pairs: list[str] = []
+        for ln in m_fm.group(1).splitlines():
+            if ":" in ln and not ln.lstrip().startswith("-"):
+                k, v = ln.split(":", 1)
+                k, v = k.strip(), v.strip()
+                if k and v:
+                    pairs.append(f"**{k}:** {v}")
+        header = ("> " + " · ".join(pairs[:6]) + "\n\n") if pairs else ""
+        out = header + out[m_fm.end():]
+
+    # 2. Obsidian image embeds: ![[file.png]] or ![[file.png|300]]
+    def _repl_embed(m: re.Match) -> str:
+        raw = m.group(1).strip()
+        parts = raw.split("|", 1)
+        target = parts[0].strip()
+        width = parts[1].strip() if len(parts) > 1 and parts[1].strip().isdigit() else ""
+        ext = Path(target).suffix.lower()
+        if ext in _OBSIDIAN_IMG_EXTS:
+            resolved = resolve_obsidian_target(target, base_dir, exts=())
+            src = resolved.as_uri() if resolved is not None else target
+            w_attr = f" width='{width}'" if width else ""
+            return f"<img src='{html.escape(src)}' alt='{html.escape(target)}'{w_attr} />"
+        return f"*[Embedded: {target}]*"
+
+    out = re.sub(r"!\[\[([^\]]+)\]\]", _repl_embed, out)
+
+    # 3. Obsidian WikiLinks: [[Note]], [[Note#Heading]], [[Note|Alias]]
+    def _repl_wiki(m: re.Match) -> str:
+        raw = m.group(1).strip()
+        if "|" in raw:
+            target, alias = raw.split("|", 1)
+            label = alias.strip() or target.strip()
+        else:
+            target = raw
+            label = raw.split("#", 1)[0].strip() or raw
+        return f"[{label}](obsidian://{target.strip().replace(' ', '%20')})"
+
+    out = re.sub(r"(?<!\!)\[\[([^\]]+)\]\]", _repl_wiki, out)
+
+    # 4. Obsidian / GitHub callouts: > [!NOTE] Optional title
+    def _repl_callout(m: re.Match) -> str:
+        kind = m.group(1).upper()
+        title = (m.group(2) or "").strip() or kind.title()
+        icon = _CALLOUT_ICONS.get(kind, "ℹ")
+        return f"> **{icon} {title}**"
+
+    out = re.sub(r"^>\s*\[!([A-Za-z]+)\][ \t]*([^\n]*)", _repl_callout, out, flags=re.MULTILINE)
+    return out
+
+
+def _render_md_latex(text: str) -> str:
+    """Convert display ($$...$$, \\[...\\]) and inline ($...$, \\(...\\)) LaTeX math to HTML."""
+    out = re.sub(
+        r"\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]",
+        lambda m: f"<div align='center' style='margin:6px 0;'>{_latex_math_to_html(m.group(1) or m.group(2) or '')}</div>",
+        text,
+    )
+    out = re.sub(
+        r"(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)|\\\((.+?)\\\)",
+        lambda m: _latex_math_to_html(m.group(1) or m.group(2) or ""),
+        out,
+    )
+    return out
 
 
 def _clean_preview_needle(line: str, ext: str = "") -> str:
@@ -187,6 +344,16 @@ class VisualPreviewPane(QTextEdit):
         toolbar.addWidget(btn_reset)
         toolbar.addWidget(btn_in)
         toolbar.addWidget(self.zoom_label)
+        self.btn_invert = QPushButton("Invert")
+        self.btn_invert.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_invert.setToolTip("Invert Visual/Markdown theme (Light / Dark)")
+        self.btn_invert.clicked.connect(lambda: self.window().toggle_markdown_theme() if hasattr(self.window(), "toggle_markdown_theme") else None)
+        self.btn_save_pdf = QPushButton("Save PDF")
+        self.btn_save_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save_pdf.setToolTip("Export Visual preview as PDF")
+        self.btn_save_pdf.clicked.connect(self.save_as_pdf)
+        toolbar.addWidget(self.btn_invert)
+        toolbar.addWidget(self.btn_save_pdf)
         toolbar.addStretch()
         toolbar.addWidget(self.pos_label)
 
@@ -212,6 +379,21 @@ class VisualPreviewPane(QTextEdit):
         self._apply_zoom_font()
         if hasattr(self, "zoom_label"):
             self.zoom_label.setText(f"{int(round(self.zoom_factor * 100))}%")
+
+    def save_as_pdf(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+        from PyQt6.QtPrintSupport import QPrinter
+
+        dest, _ = QFileDialog.getSaveFileName(self, "Save Visual as PDF", "preview.pdf", "PDF Files (*.pdf);;All Files (*)")
+        if not dest:
+            return
+        try:
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            printer.setOutputFileName(dest)
+            self.document().print(printer)
+        except Exception as exc:
+            QMessageBox.warning(self, "Save PDF Failed", str(exc))
 
     def wheelEvent(self, event) -> None:
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -369,7 +551,7 @@ class LivePreviewMixin:
                         )
                 self.md_preview.setHtml(f"<table style='border-collapse:collapse;'>{''.join(trs)}</table>")
             elif ext in (".tex", ".ltx", ".dtx"):
-                body = html.escape(text)
+                body = _render_md_latex(text)
                 body = re.sub(r"\\section\*?\{([^}]*)\}", r"<h2>\1</h2>", body)
                 body = re.sub(r"\\subsection\*?\{([^}]*)\}", r"<h3>\1</h3>", body)
                 body = re.sub(r"\\textbf\{([^}]*)\}", r"<b>\1</b>", body)
@@ -377,7 +559,8 @@ class LivePreviewMixin:
                 body = body.replace("\n\n", "<br><br>")
                 self.md_preview.setHtml(body)
             elif ext in (".md", ".markdown", ".rst", ".txt", ".text", ""):
-                self.md_preview.setMarkdown(text)
+                base_dir = self.current_file.parent if self.current_file is not None else None
+                self.md_preview.setMarkdown(_render_md_latex(preprocess_obsidian_markdown(text, base_dir=base_dir)))
             else:
                 self.md_preview.setHtml(
                     f"<pre style='white-space:pre-wrap;font-family:monospace;'>{html.escape(text)}</pre>"

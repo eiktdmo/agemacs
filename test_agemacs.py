@@ -628,6 +628,7 @@ def run_tests() -> None:
         assert win.menuBar().isHidden() is False
 
         # Pinned PDF toolbar stays at top and updates zoom_label
+        win.pdf_preview.zoom(0.0)
         win.pdf_preview.zoom(1.18)
         assert win.pdf_preview.zoom_label.text() == "118%"
         win.pdf_preview.zoom(0.0)
@@ -1751,8 +1752,9 @@ def run_tests() -> None:
         win.run_button.click()
         assert win._qm_process is not None
         win._qm_process.waitForFinished(5000)
-        app.processEvents()
-        assert win.run_button.text() == "▶ Run"
+        for _ in range(10):
+            app.processEvents()
+        assert win.run_button.text().startswith("▶ Run")
         assert "RUN_BTN_OK" in win._all_editor_panes()[-1].current_editor().toPlainText()
         win.close_other_panes()
 
@@ -1812,7 +1814,7 @@ def run_tests() -> None:
             assert win._qm_process is not None
             win._qm_process.waitForFinished(5000)
             app.processEvents()
-            assert win.run_button.text() == "▶ Run"
+            assert win.run_button.text().startswith("▶ Run")
         finally:
             _sqr("orca", prev_orca_53)
             win.close_other_panes()
@@ -1899,6 +1901,368 @@ def run_tests() -> None:
     assert win._pdf_dpi == 300, f"expected 300, got {win._pdf_dpi}"
     assert win.pdf_preview.invert_colors is True, "expected invert_colors True"
     assert win._tex_engine == "xelatex", f"expected xelatex, got {win._tex_engine}"
+
+    # 58. LaTeX error list deduplication & header summary
+    dup_log = "! File ended while scanning use of \\@writefile.\n" + (
+        "! Text line contains an invalid character.\nl.1 ...@^^@\n" * 10
+    )
+    win._populate_tex_errors(dup_log)
+    assert not win.tex_log_list.isHidden(), "expected tex_log_list to be visible on error"
+    assert win.tex_log_list.count() == 4, f"expected header + 3 distinct entries, got {win.tex_log_list.count()}"
+    assert "×10" in win.tex_log_list.item(2).text(), f"expected repeat count, got {win.tex_log_list.item(2).text()}"
+
+    # 59. Shared project banner, per-file WSS memory, and Recent Files indicator
+    with tempfile.TemporaryDirectory() as td:
+        proj_dir = Path(td) / "paper-demo"
+        proj_dir.mkdir()
+        (proj_dir / ".agemacs-collab.json").write_text(
+            json.dumps({"project": "paper-demo-abc123", "server": "wss://relay.example.dev", "base": {}}),
+            encoding="utf-8",
+        )
+        tex_f = proj_dir / "main.tex"
+        tex_f.write_text("\\documentclass{article}\n\\begin{document}Hi\\end{document}\n", encoding="utf-8")
+        win.open_file(str(tex_f))
+        assert not win.shared_doc_banner.isHidden(), "expected shared_doc_banner visible for shared project"
+        assert "paper-demo-abc123" in win.shared_banner_label.text()
+        assert not win.btn_shared_push.isEnabled(), "expected Push disabled when shared project has no modifications"
+        # Disk modification relative to synced base enables Push
+        (proj_dir / ".agemacs-collab.json").write_text(
+            json.dumps({"project": "paper-demo-abc123", "server": "wss://relay.example.dev", "base": {"main.tex": "0" * 64}}),
+            encoding="utf-8",
+        )
+        win._update_shared_doc_banner()
+        assert win.btn_shared_push.isEnabled(), "expected Push enabled when main.tex differs from synced base"
+        # When project files match synced base and editor is clean, Push must be disabled
+        import hashlib
+        base_hash = hashlib.sha256(tex_f.read_bytes()).hexdigest()
+        (proj_dir / ".agemacs-collab.json").write_text(
+            json.dumps({"project": "paper-demo-abc123", "server": "wss://relay.example.dev", "base": {"main.tex": base_hash}}),
+            encoding="utf-8",
+        )
+        win._update_shared_doc_banner()
+        assert not win.btn_shared_push.isEnabled(), "expected Push disabled when shared project matches synced base"
+        win.editor.document().setModified(True)
+        assert win.btn_shared_push.isEnabled(), "expected Push enabled when editor document is modified"
+        win.editor.document().setModified(False)
+        assert not win.btn_shared_push.isEnabled(), "expected Push disabled again when editor modification is cleared"
+        assert win.windowTitle().startswith("☁ "), f"expected cloud prefix in title, got {win.windowTitle()}"
+        win._save_collab_prefs("wss://relay.example.dev", "paper-demo-abc123/main.tex", "Tester")
+        assert str(tex_f.resolve()) in win._collab_file_links
+        assert win._collab_file_links[str(tex_f.resolve())]["server"] == "wss://relay.example.dev"
+        # Recent files should mark shared file with cloud icon
+        win._refresh_recent_menu()
+        assert any(a.text().startswith("☁ ") for a in win.recent_menu.actions())
+
+    # 60. CSV/TSV to LaTeX table helper & Paste Clipboard as LaTeX Table
+    from tex_tools import csv_to_latex_table
+    tsv_tbl = csv_to_latex_table("Method\tE_rel (kcal/mol)\tErr%\nHF\t0.0\t12.3\nCCSD(T)\t-4.2\t0.5")
+    assert tsv_tbl is not None
+    assert "\\toprule" in tsv_tbl and "\\midrule" in tsv_tbl and "\\bottomrule" in tsv_tbl
+    assert "E\\_rel (kcal/mol)" in tsv_tbl and "Err\\%" in tsv_tbl
+    assert "\\begin{tabular}{lcc}" in tsv_tbl
+    csv_tbl = csv_to_latex_table('"A, 1",B\n10,20', use_booktabs=False)
+    assert csv_tbl is not None and "\\hline" in csv_tbl and "A, 1 & B \\\\" in csv_tbl
+    assert csv_to_latex_table("   \n  ") is None
+    win.new_tab()
+    QApplication.clipboard().setText("X\tY\n1\t2")
+    win.tex_paste_as_table()
+    assert "\\toprule" in win.editor.toPlainText() and "1 & 2 \\\\" in win.editor.toPlainText()
+
+    # 61. TexProMixin: outline, math hover extraction, track changes, templates, snapshots/diff, .build/ toggle
+    from tex_pro_tools import (
+        TEX_TEMPLATES,
+        apply_track_changes,
+        diff_tex_texts,
+        extract_math_at_pos,
+        extract_tex_outline,
+    )
+    assert len(TEX_TEMPLATES) >= 7 and "ACS (achemso)" in TEX_TEMPLATES
+    sample_tex = "\\section{Intro}\n\\label{sec:intro}\n% TODO: add refs\n\\subsection{Sub}\n$E = mc^2$\n"
+    outline = extract_tex_outline(sample_tex)
+    assert [e["kind"] for e in outline] == ["section", "label", "todo", "subsection"]
+    assert outline[0]["line"] == 1 and outline[3]["line"] == 4
+    math_pos = sample_tex.index("mc^2")
+    assert extract_math_at_pos(sample_tex, math_pos) == "$E = mc^2$"
+    assert extract_math_at_pos(sample_tex, 0) is None
+    tc_src = "Hello \\added{new }\\deleted{old }world"
+    assert apply_track_changes(tc_src, accept=True) == "Hello new world"
+    assert apply_track_changes(tc_src, accept=False) == "Hello old world"
+    assert "+new line" in diff_tex_texts("a\n", "a\nnew line\n")
+    from PyQt6.QtCore import QSettings as _QSettings
+    _qs = _QSettings("AgyEditor", "agemacs")
+    _saved_qs = {k: _qs.value(k) for k in ("tex/use_build_dir", "ui/show_ribbon", "ui/ribbon_actions")}
+    try:
+        win.toggle_tex_build_dir(True)
+        assert win._tex_use_build_dir() is True
+        win.toggle_tex_build_dir(False)
+        assert win._tex_use_build_dir() is False
+
+        # 62. Toggleable, context-aware, customizable ActionRibbon (isolated QSettings)
+        from ribbon_bar import CustomizeRibbonDialog, category_for_path
+        assert category_for_path(Path("paper.tex")) == "tex"
+        assert category_for_path(Path("calc.inp")) == "qm"
+        assert category_for_path(Path("script.py")) == "py"
+        assert category_for_path(Path("notes.md")) == "md"
+        assert category_for_path(None) == "common"
+        win.toggle_action_ribbon(True)
+        assert win.action_ribbon.isHidden() is False
+        dlg_def = CustomizeRibbonDialog(set(), win)
+        dlg_def._reset_defaults()
+        win.action_ribbon.set_enabled_ids(dlg_def.selected_ids(), Path("paper.tex"))
+        assert win.act_tex_compile in [b.defaultAction() for b in win.action_ribbon._buttons]
+        assert win.action_ribbon._action_map["tex_spell"] is win.act_spell
+        # Overleaf/TeXstudio ribbon additions: default-on (Math $, Figure, Symbols) & customizable actions
+        for aid in ("tex_inline_math", "tex_figure", "tex_symbols", "tex_underline", "tex_code", "tex_frac", "tex_itemize", "tex_enumerate", "tex_label", "tex_comment"):
+            assert aid in win.action_ribbon._action_map, f"missing ribbon action {aid}"
+        assert {"tex_inline_math", "tex_figure", "tex_symbols"}.issubset(dlg_def.selected_ids())
+        win.new_tab()
+        win.editor.setPlainText("plot.png")
+        win.editor.selectAll()
+        win._insert_tex_figure()
+        assert "\\includegraphics[width=0.8\\linewidth]{plot.png}" in win.editor.toPlainText()
+        win.editor.setPlainText("line 1\nline 2")
+        win.editor.selectAll()
+        win._toggle_tex_comment()
+        assert win.editor.toPlainText() == "% line 1\n% line 2"
+        win.editor.selectAll()
+        win._toggle_tex_comment()
+        assert win.editor.toPlainText() == "line 1\nline 2"
+        win.resize(1280, 720)
+        app.processEvents()
+        assert win.minimumSizeHint().width() <= 1280
+        win.toggle_zen_mode(True)
+        assert win.action_ribbon.isHidden() is True and win.zen_exit_btn.isHidden() is False
+        win.zen_exit_btn.click()
+        assert win.action_ribbon.isHidden() is False and win.zen_exit_btn.isHidden() is True
+        win.action_ribbon.set_enabled_ids({"save", "tex_synctex"}, Path("paper.tex"))
+        assert [b.defaultAction() for b in win.action_ribbon._buttons] == [win.act_save, win._ribbon_tex_acts["tex_synctex"]]
+        dlg = CustomizeRibbonDialog({"save"}, win)
+        dlg._reset_defaults()
+        assert "tex_compile" in dlg.selected_ids()
+        win.toggle_action_ribbon(False)
+        assert win.action_ribbon.isHidden() is True
+
+        # 63. PDF Fit Width default cropping, centering (zero horizontal overflow), Fit vs Fit W toggle, SyncTeX xr mapping
+        from PyQt6.QtGui import QImage as _QImage, QColor as _QColor
+        _img = _QImage(800, 1000, _QImage.Format.Format_RGB32)
+        _img.fill(_QColor(255, 255, 255))
+        for _y in range(100, 900, 10):
+            for _x in range(200, 650, 4):
+                _img.setPixelColor(_x, _y, _QColor(0, 0, 0))
+        win.resize(1200, 800)
+        win.pdf_preview.show()
+        win._set_preview_half_window(win.pdf_preview)
+        app.processEvents()
+        win.pdf_preview.pixmaps = [QPixmap.fromImage(_img)]
+        win.pdf_preview.btn_fit_width.click()
+        for _ in range(5):
+            app.processEvents()
+        _lf, _rf = win.pdf_preview._crop_box
+        assert win.pdf_preview.fit_width_mode is True and win.pdf_preview.btn_fit_width.isChecked() is True
+        assert 0.21 <= _lf <= 0.25 and 0.81 <= _rf <= 0.86
+        assert win.pdf_preview.horizontalScrollBar().maximum() == 0
+        assert abs(win.pdf_preview._map_click_xr(0.5) - ((_lf + _rf) / 2.0)) < 1e-6
+        win.pdf_preview.zoom(0.0)
+        assert win.pdf_preview.fit_width_mode is False and win.pdf_preview._crop_box == (0.0, 1.0)
+        win.pdf_preview.hide()
+
+        # 64. Non-modal Document Outline jump + flash_line + isolated .build/ end-to-end compile
+        win.new_tab()
+        win.editor.setPlainText("\\documentclass{article}\n\\begin{document}\n\\section{First}\nText\n\\subsection{Second}\nMore\n\\end{document}\n")
+        win.tex_show_outline()
+        assert hasattr(win, "_outline_dialog") and win._outline_dialog.isModal() is False
+        _ol_list = win._outline_dialog.findChild(type(win.tex_log_list))
+        assert _ol_list is not None and _ol_list.count() == 2
+        _ol_list.setCurrentRow(1)
+        _ol_list.itemClicked.emit(_ol_list.item(1))
+        assert win.editor.textCursor().blockNumber() + 1 == 5
+        win._outline_dialog.close()
+
+        import shutil as _shutil
+        if _shutil.which("pdflatex"):
+            with tempfile.TemporaryDirectory() as _btd:
+                _btex = Path(_btd) / "btest.tex"
+                _btex.write_text("\\documentclass{article}\n\\begin{document}\nHello build dir.\n\\end{document}\n", encoding="utf-8")
+                win.open_file(str(_btex))
+                win.toggle_tex_build_dir(True)
+                win.tex_compile_and_view()
+                if getattr(win, "_tex_worker", None):
+                    win._tex_worker.wait(30000)
+                for _ in range(5):
+                    app.processEvents()
+                assert (Path(_btd) / ".build" / "btest.aux").exists()
+                assert not (Path(_btd) / "btest.aux").exists()
+                assert (Path(_btd) / "btest.pdf").exists()
+                win.tex_clean_aux()
+                assert not (Path(_btd) / ".build" / "btest.aux").exists()
+                win.toggle_tex_build_dir(False)
+
+                # 65. Regression: default centered fit-width overrides stale saved pdf_zoom
+                win.pdf_preview.fit_width_mode = True
+                win._pdf_zoom = 1.35
+                win._show_pdf_in_pane(Path(_btd) / "btest.pdf")
+                if getattr(win.pdf_preview, "_worker", None):
+                    win.pdf_preview._worker.wait(10000)
+                for _ in range(10):
+                    app.processEvents()
+                _p = win.pdf_preview
+                assert _p.fit_width_mode is True
+                assert abs(_p.zoom_factor - 1.0) < 1e-6
+                assert _p.horizontalScrollBar().maximum() == 0
+                assert _p.pdf_layout.count() > 1
+                _lbl = _p.pdf_layout.itemAt(1).widget()
+                _vp_w = _p.viewport().width()
+                assert _lbl.width() == max(200, _vp_w - 20)
+                _left_gap = _lbl.x()
+                _right_gap = _vp_w - (_lbl.x() + _lbl.width())
+                assert abs(_left_gap - _right_gap) <= 2, f"Not centered: {_left_gap} vs {_right_gap}"
+                _p.hide()
+
+        # 66. Obsidian Vault Compatibility (SKIP_DIRS, YAML frontmatter, ![[embeds]], [[WikiLinks]], callouts, Ctrl+Click nav)
+        from collab_project import SKIP_DIRS as _SKIP_DIRS
+        from preview_pane import preprocess_obsidian_markdown, resolve_obsidian_target
+
+        assert ".obsidian" in _SKIP_DIRS
+        with tempfile.TemporaryDirectory() as _vtd:
+            _vroot = Path(_vtd)
+            (_vroot / ".obsidian").mkdir()
+            (_vroot / "notes").mkdir()
+            (_vroot / "assets").mkdir()
+            _img = _vroot / "assets" / "plot.png"
+            _img.write_bytes(b"PNG")
+            _sub = _vroot / "notes" / "SubNote.md"
+            _sub.write_text("# SubNote\nBody\n", encoding="utf-8")
+            _main = _vroot / "Index.md"
+            _md_src = (
+                "---\ntitle: Lab Log\ntags: qm, dft\n---\n"
+                "See [[SubNote|My Alias]] and ![[plot.png|320]].\n"
+                "> [!TIP] Quick Hint\n> Use tight SCF.\n"
+            )
+            _main.write_text(_md_src, encoding="utf-8")
+            _pp = preprocess_obsidian_markdown(_md_src, base_dir=_vroot)
+            assert "**title:** Lab Log" in _pp and "---" not in _pp.splitlines()[0]
+            assert "[My Alias](obsidian://SubNote)" in _pp
+            assert "width='320'" in _pp and _img.as_uri() in _pp
+            assert "> **💡 Quick Hint**" in _pp
+            assert resolve_obsidian_target("SubNote#Sec|Alias", _vroot) == _sub
+            win.open_file(str(_main))
+            win._open_obsidian_wikilink("SubNote")
+            assert win.current_file is not None and win.current_file.resolve() == _sub.resolve()
+            win.open_file(str(_main))
+            win._open_obsidian_wikilink("BrandNewNote")
+            assert (_vroot / "BrandNewNote.md").is_file()
+
+        # 67. Phase 2 LaTeX Ergonomics (count_latex_words, \begin{env} auto-close, image drop)
+        from PyQt6.QtCore import QEvent as _QEvent
+        from PyQt6.QtGui import QKeyEvent as _QKeyEvent
+        from tex_tools import count_latex_words
+
+        _tex_wc_src = (
+            "\\documentclass{article}\n\\usepackage{amsmath}\n"
+            "\\begin{document}\n"
+            "% ignored comment words\n"
+            "\\section{Hello World}\n"
+            "This is \\textbf{bold} text with $x^2 + y^2 = z^2$ and \\cite{ref1}.\n"
+            "\\end{document}\n"
+        )
+        assert count_latex_words(_tex_wc_src) == 8, f"unexpected word count: {count_latex_words(_tex_wc_src)}"
+        win.new_tab()
+        win.editor.set_mode("standard")
+        win.editor.setPlainText("  \\begin{equation}")
+        _c = win.editor.textCursor()
+        _c.movePosition(_c.MoveOperation.End)
+        win.editor.setTextCursor(_c)
+        win.editor.keyPressEvent(_QKeyEvent(_QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "\r"))
+        assert win.editor.toPlainText() == "  \\begin{equation}\n      \n  \\end{equation}"
+        assert win.editor.textCursor().blockNumber() == 1
+        with tempfile.TemporaryDirectory() as _itd:
+            _ip = Path(_itd)
+            (_ip / "figs").mkdir()
+            _img_f = _ip / "figs" / "spectrum.png"
+            _img_f.write_bytes(b"PNG")
+            _tf = _ip / "paper.tex"
+            _tf.write_text("", encoding="utf-8")
+            win.open_file(str(_tf))
+            win._on_editor_image_dropped(str(_img_f))
+            assert "\\includegraphics[width=0.8\\linewidth]{figs/spectrum.png}" in win.editor.toPlainText()
+            _mf = _ip / "notes.md"
+            _mf.write_text("", encoding="utf-8")
+            win.open_file(str(_mf))
+            win._on_editor_image_dropped(str(_img_f))
+            assert "![spectrum](figs/spectrum.png)" in win.editor.toPlainText()
+
+        # 68. Phase 3 Scientific Scripting (# %% Jupyter-style Python cell extraction)
+        from qm_runner import extract_python_cell
+
+        assert extract_python_cell("x = 1\nprint(x)\n", 1) is None
+        _cell_src = "# %% Cell 1\na = 10\nprint(a)\n# %% Cell 2\nb = 20\nprint(b)\n"
+        _c1 = extract_python_cell(_cell_src, 2)
+        assert _c1 is not None and _c1[0] == "a = 10\nprint(a)" and (_c1[1], _c1[2]) == (1, 3)
+        _c2 = extract_python_cell(_cell_src, 5)
+        assert _c2 is not None and _c2[0] == "b = 20\nprint(b)" and (_c2[1], _c2[2]) == (4, 6)
+
+        # 69. Unified Ctrl+Alt+... LaTeX hotkeys (zero conflict across Standard/Emacs/Vim) + Ctrl+Alt+Return for Beamer slide
+        from keybindings import check_keybinding_conflict
+
+        _reg = {e["id"]: e["default"] for e in win._keybinding_registry}
+        assert _reg["tex.slide"] == "Ctrl+Alt+Return"
+        for _tid in ("tex.bold", "tex.italic", "tex.underline", "tex.section", "tex.inline_math", "tex.equation", "tex.figure", "tex.symbols", "tex.cite", "tex.ref", "tex.label", "tex.comment"):
+            assert _tid in _reg and _reg[_tid].startswith("Ctrl+Alt+"), f"expected Ctrl+Alt+ for {_tid}, got {_reg.get(_tid)}"
+            for _m in ("standard", "emacs", "vim"):
+                _, _reason = check_keybinding_conflict(_reg[_tid], mode=_m)
+                assert not _reason, f"unexpected conflict for {_tid} ({_reg[_tid]}) in {_m}: {_reason}"
+
+        # 70. Multi-tab session persistence (session_tabs + active file + window_geometry)
+        with tempfile.TemporaryDirectory() as _std:
+            _sp = Path(_std)
+            _f1 = _sp / "one.tex"
+            _f2 = _sp / "two.md"
+            _f1.write_text("line1\nline2\nline3\n", encoding="utf-8")
+            _f2.write_text("# Note\nline2\n", encoding="utf-8")
+            _prefs_p = win._prefs_path()
+            _orig_prefs = _prefs_p.read_text(encoding="utf-8") if _prefs_p.exists() else None
+            try:
+                _prefs_p.parent.mkdir(parents=True, exist_ok=True)
+                _prefs_p.write_text(
+                    json.dumps({
+                        "session_tabs": [
+                            {"file": str(_f1), "line": 3},
+                            {"file": str(_f2), "line": 2},
+                        ],
+                        "last_file": str(_f1),
+                        "last_line": 3,
+                        "window_geometry": [10, 10, 1180, 740],
+                    }),
+                    encoding="utf-8",
+                )
+                _win2 = MainWindow()
+                from codeeditor import CodeEditor as _CodeEditor
+                _opened = {str(getattr(ed, "_file_path", "")) for ed in _win2.findChildren(_CodeEditor) if getattr(ed, "_file_path", None)}
+                assert str(_f1) in _opened and str(_f2) in _opened, f"expected both session tabs restored, got {_opened}"
+                assert _win2.current_file is not None and _win2.current_file.resolve() == _f1.resolve()
+                assert _win2.editor.textCursor().blockNumber() + 1 == 3
+                _win2.close()
+            finally:
+                if _orig_prefs is None:
+                    _prefs_p.unlink(missing_ok=True)
+                else:
+                    _prefs_p.write_text(_orig_prefs, encoding="utf-8")
+
+        # 71. Code-quality safeguard: no duplicate non-property methods in MainWindow
+        import ast as _ast
+        from collections import Counter as _Counter
+        _mw_tree = _ast.parse((Path(__file__).parent / "mainwindow.py").read_text(encoding="utf-8"))
+        for _node in _mw_tree.body:
+            if isinstance(_node, _ast.ClassDef) and _node.name == "MainWindow":
+                _mc = _Counter(n.name for n in _node.body if isinstance(n, _ast.FunctionDef) and not n.decorator_list)
+                _dups = {k: v for k, v in _mc.items() if v > 1}
+                assert not _dups, f"Duplicate MainWindow methods found: {_dups}"
+    finally:
+        for _k, _v in _saved_qs.items():
+            if _v is None:
+                _qs.remove(_k)
+            else:
+                _qs.setValue(_k, _v)
 
     print("ALL SAFEGUARD TESTS PASSED")
 
