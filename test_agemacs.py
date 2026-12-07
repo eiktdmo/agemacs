@@ -650,9 +650,16 @@ def run_tests() -> None:
         win.editor.set_mode("emacs")
         assert win.emacs_modeline.isHidden() is False
 
-        # TeX Wrap Selection submenu exists
+        # TeX Wrap Selection submenu exists (under TeX or its Insert & Format submenu)
         tex_actions = [a for a in win.menuBar().actions() if "TeX" in a.text()]
-        assert tex_actions and any("Wrap Selection" in a.text() for a in tex_actions[0].menu().actions())
+        def _all_menu_texts(m):
+            out = []
+            for a in m.actions():
+                out.append(a.text())
+                if a.menu() is not None:
+                    out.extend(_all_menu_texts(a.menu()))
+            return out
+        assert tex_actions and any("Wrap Selection" in t for t in _all_menu_texts(tex_actions[0].menu()))
 
         # 29. KeyModesMixin, Edit menu basics, Tools/Help menus, toolbar context, PDF page_label
         from keymodes import KeyModesMixin

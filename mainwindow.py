@@ -338,10 +338,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.act_open.triggered.connect(self.open_file_dialog)
         file_menu.addAction(self.act_open)
 
-        self.act_quick_open = QAction("&Quick Open...", self)
+        self.act_quick_open = QAction("&Quick Open / Find File...", self)
         self.act_quick_open.setShortcut(QKeySequence("Ctrl+P"))
         self.act_quick_open.triggered.connect(self.quick_open_minibuffer)
         file_menu.addAction(self.act_quick_open)
+
+        act_file_search_proj = QAction("Open / &Search in Project...", self)
+        act_file_search_proj.triggered.connect(self.find_in_project)
+        file_menu.addAction(act_file_search_proj)
 
         act_diff = QAction("&Compare with File (Diff)...", self)
         act_diff.triggered.connect(self.compare_with_file)
@@ -555,27 +559,37 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_tex_full.triggered.connect(self.tex_full_build)
         tex_menu.addAction(act_tex_full)
 
+        act_synctex = QAction("&Jump to PDF Page (SyncTeX)", self)
+        act_synctex.triggered.connect(self.tex_synctex_jump)
+        tex_menu.addAction(act_synctex)
+
+        tex_menu.addSeparator()
+        tex_build_menu = tex_menu.addMenu("&Build && Auto-Compile")
+        tex_insert_menu = tex_menu.addMenu("&Insert && Format")
+        tex_inspect_menu = tex_menu.addMenu("I&nspect && Preview")
+        tex_review_menu = tex_menu.addMenu("&Review && Grammar")
+
         self.act_tex_outline = QAction("Toggle &Outline", self)
         self.act_tex_outline.setCheckable(True)
         self.act_tex_outline.triggered.connect(self.toggle_tex_outline)
-        tex_menu.addAction(self.act_tex_outline)
+        tex_inspect_menu.addAction(self.act_tex_outline)
 
         act_tex_wc = QAction("&Word Count", self)
         act_tex_wc.triggered.connect(self.tex_word_count)
-        tex_menu.addAction(act_tex_wc)
+        tex_inspect_menu.addAction(act_tex_wc)
 
         self.act_visual_mode = QAction("Toggle &Code / Visual", self)
         self.act_visual_mode.setCheckable(True)
         self.act_visual_mode.triggered.connect(self.toggle_visual_mode)
-        tex_menu.addAction(self.act_visual_mode)
+        tex_inspect_menu.addAction(self.act_visual_mode)
 
         self.act_auto_compile = QAction("&Auto-Compile on Save", self)
         self.act_auto_compile.setCheckable(True)
-        tex_menu.addAction(self.act_auto_compile)
+        tex_build_menu.addAction(self.act_auto_compile)
 
         self._periodic_compile_timer = QTimer(self)
         self._periodic_compile_timer.timeout.connect(self._on_periodic_compile_tick)
-        periodic_menu = tex_menu.addMenu("Periodic Auto-Com&pile")
+        periodic_menu = tex_build_menu.addMenu("Periodic Auto-Com&pile")
         self._periodic_compile_actions: dict[int, QAction] = {}
         for mins, label in ((0, "Off"), (1, "Every 1 minute"), (2, "Every 2 minutes"), (5, "Every 5 minutes"), (10, "Every 10 minutes")):
             act_p = QAction(label, self)
@@ -585,27 +599,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             periodic_menu.addAction(act_p)
             self._periodic_compile_actions[mins] = act_p
 
-        act_synctex = QAction("&Jump to PDF Page (SyncTeX)", self)
-        act_synctex.triggered.connect(self.tex_synctex_jump)
-        tex_menu.addAction(act_synctex)
-
         act_to_table = QAction("Selection to LaTeX &Table", self)
         act_to_table.triggered.connect(self.tex_selection_to_table)
-        tex_menu.addAction(act_to_table)
+        tex_insert_menu.addAction(act_to_table)
 
         act_paste_table = QAction("&Paste Clipboard as LaTeX Table", self)
         act_paste_table.triggered.connect(self.tex_paste_as_table)
-        tex_menu.addAction(act_paste_table)
+        tex_insert_menu.addAction(act_paste_table)
 
         act_tex_outline = QAction("Document &Outline (Sections/Labels/TODOs)", self)
         act_tex_outline.triggered.connect(self.tex_show_outline)
-        tex_menu.addAction(act_tex_outline)
+        tex_inspect_menu.addAction(act_tex_outline)
 
         act_tex_tpl = QAction("New from &Journal Template...", self)
         act_tex_tpl.triggered.connect(self.tex_new_from_template)
-        tex_menu.addAction(act_tex_tpl)
+        tex_insert_menu.addAction(act_tex_tpl)
 
-        snap_menu = tex_menu.addMenu("Version &Snapshots / Track Changes")
+        snap_menu = tex_review_menu.addMenu("Version &Snapshots / Track Changes")
         act_snap_save = QAction("Save Named &Snapshot...", self)
         act_snap_save.triggered.connect(self.save_tex_snapshot)
         snap_menu.addAction(act_snap_save)
@@ -630,42 +640,42 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_build_dir.setCheckable(True)
         act_build_dir.setChecked(self._tex_use_build_dir())
         act_build_dir.toggled.connect(self.toggle_tex_build_dir)
-        tex_menu.addAction(act_build_dir)
+        tex_build_menu.addAction(act_build_dir)
 
         self.act_spell = QAction("&Spellcheck Document", self)
         self.act_spell.triggered.connect(self.tex_spellcheck)
-        tex_menu.addAction(self.act_spell)
+        tex_review_menu.addAction(self.act_spell)
 
         act_math_tip = QAction("Show &Math Expression at Cursor (Tooltip)", self)
         act_math_tip.triggered.connect(self.tex_math_hover_tooltip)
-        tex_menu.addAction(act_math_tip)
+        tex_inspect_menu.addAction(act_math_tip)
 
         self.act_eq_prev = QAction("Preview &Equation / \\ce{...}", self)
         self.act_eq_prev.setShortcut(QKeySequence("Ctrl+Shift+Q"))
         self.act_eq_prev.triggered.connect(self.tex_preview_equation)
-        tex_menu.addAction(self.act_eq_prev)
+        tex_inspect_menu.addAction(self.act_eq_prev)
 
         act_all_eq = QAction("View &All Equations", self)
         act_all_eq.triggered.connect(self.tex_view_all_equations)
-        tex_menu.addAction(act_all_eq)
+        tex_inspect_menu.addAction(act_all_eq)
 
         act_figs = QAction("Preview &Figures", self)
         act_figs.triggered.connect(self.tex_preview_figures)
-        tex_menu.addAction(act_figs)
+        tex_inspect_menu.addAction(act_figs)
 
         act_check_refs = QAction("Check &Refs && Cites", self)
         act_check_refs.triggered.connect(self.tex_check_refs_cites)
-        tex_menu.addAction(act_check_refs)
+        tex_inspect_menu.addAction(act_check_refs)
 
         act_comments = QAction("Review &Comments / TODOs", self)
         act_comments.triggered.connect(self.tex_list_comments)
-        tex_menu.addAction(act_comments)
+        tex_inspect_menu.addAction(act_comments)
 
         act_doi = QAction("Fetch BibTeX from &DOI...", self)
         act_doi.triggered.connect(self.tex_fetch_doi)
-        tex_menu.addAction(act_doi)
+        tex_insert_menu.addAction(act_doi)
 
-        wrap_menu = tex_menu.addMenu("&Wrap Selection")
+        wrap_menu = tex_insert_menu.addMenu("&Wrap Selection")
         for w_label, w_pre, w_suf in (
             ("As \\ce{...}", "\\ce{", "}"),
             ("As \\num{...}", "\\num{", "}"),
@@ -680,9 +690,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_fold = QAction("&Fold / Unfold Block at Cursor", self)
         act_fold.setShortcut(QKeySequence("Ctrl+Alt+F"))
         act_fold.triggered.connect(lambda: self.editor.toggle_fold_current_block())
-        tex_menu.addAction(act_fold)
+        tex_insert_menu.addAction(act_fold)
 
-        bib_menu = tex_menu.addMenu("Insert &BibTeX")
+        bib_menu = tex_insert_menu.addMenu("Insert &BibTeX")
         for b_label, b_tmpl in (
             ("@article", "@article{key,\n  author = {},\n  title = {},\n  journal = {},\n  year = {},\n}\n"),
             ("@book", "@book{key,\n  author = {},\n  title = {},\n  publisher = {},\n  year = {},\n}\n"),
@@ -730,8 +740,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             "tex_synctex": act_synctex,
         }
 
-        tex_menu.addSeparator()
-        snip_menu = tex_menu.addMenu("Insert &Snippet")
+        snip_menu = tex_insert_menu.addMenu("Insert &Snippet")
         for label, snippet in (
             ("Equation", "\\begin{equation}\n    \n\\end{equation}\n"),
             ("Figure", "\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=0.8\\textwidth]{}\n    \\caption{}\n    \\label{fig:}\n\\end{figure}\n"),
@@ -742,14 +751,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             act_s.triggered.connect(lambda _c=False, s=snippet: self.editor.textCursor().insertText(s))
             snip_menu.addAction(act_s)
 
-        dpi_menu = tex_menu.addMenu("PDF Render &Quality")
+        dpi_menu = tex_build_menu.addMenu("PDF Render &Quality")
         for dpi, label in ((150, "150 DPI (Fast)"), (200, "200 DPI (Balanced)"), (300, "300 DPI (Sharp)")):
             act_d = QAction(label, self)
             act_d.triggered.connect(lambda _c=False, d=dpi: self.set_pdf_dpi(d))
             dpi_menu.addAction(act_d)
 
         self._tex_engine = "pdflatex"
-        engine_menu = tex_menu.addMenu("TeX &Engine")
+        engine_menu = tex_build_menu.addMenu("TeX &Engine")
         self._tex_engine_actions: dict[str, QAction] = {}
         for eng in ("pdflatex", "xelatex", "lualatex"):
             act_e = QAction(eng, self)
@@ -759,27 +768,27 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             engine_menu.addAction(act_e)
             self._tex_engine_actions[eng] = act_e
 
-        tex_menu.addSeparator()
+        tex_review_menu.addSeparator()
         act_gram_light = QAction("Grammar & Prose Check (&Lightweight)", self)
         act_gram_light.triggered.connect(self.grammar_check_lightweight)
-        tex_menu.addAction(act_gram_light)
+        tex_review_menu.addAction(act_gram_light)
 
         act_gram_lt = QAction("Deep Grammar Check (&LanguageTool API)", self)
         act_gram_lt.triggered.connect(self.grammar_check_languagetool)
-        tex_menu.addAction(act_gram_lt)
+        tex_review_menu.addAction(act_gram_lt)
 
         act_gram_prose = QAction("Academic Prose Check (&proselint Offline)", self)
         act_gram_prose.triggered.connect(self.grammar_check_proselint)
-        tex_menu.addAction(act_gram_prose)
+        tex_review_menu.addAction(act_gram_prose)
 
         act_gram_info = QAction("Grammar Checker &Help / Comparison...", self)
         act_gram_info.triggered.connect(self.show_grammar_help_dialog)
-        tex_menu.addAction(act_gram_info)
+        tex_review_menu.addAction(act_gram_info)
 
-        tex_menu.addSeparator()
+        tex_build_menu.addSeparator()
         act_tex_clean = QAction("Clean &Aux Files", self)
         act_tex_clean.triggered.connect(self.tex_clean_aux)
-        tex_menu.addAction(act_tex_clean)
+        tex_build_menu.addAction(act_tex_clean)
 
         # Tools menu (Terminal, Shell, Collab)
         tools_menu = menu_bar.addMenu("&Tools")
@@ -894,11 +903,6 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_doctor = QAction("Run Environment &Doctor...", self)
         act_doctor.triggered.connect(self.open_doctor_dialog)
         help_menu.addAction(act_doctor)
-
-        help_menu.addSeparator()
-        act_about = QAction("&About agemacs", self)
-        act_about.triggered.connect(self.show_about_dialog)
-        help_menu.addAction(act_about)
 
         help_menu.addSeparator()
         act_about = QAction("&About agemacs", self)
