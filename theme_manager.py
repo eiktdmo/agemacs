@@ -292,6 +292,8 @@ class ThemeManagerMixin:
             "gruvbox_dark": "Gruvbox Dark",
         }
         self.theme_button.setText(f"Theme: {labels[theme_name]}")
+        if hasattr(self, "shared_doc_banner"):
+            self._update_shared_doc_banner()
 
         app = QApplication.instance()
         light = theme_name == "light"

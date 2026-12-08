@@ -764,7 +764,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         block = self.document().findBlockByNumber(line_number - 1)
         if not block.isValid():
             return
-        flash_color = QColor(255, 213, 79, 95)
+        flash_color = QColor(255, 200, 60, 40)
         sel = QTextEdit.ExtraSelection()
         sel.format.setBackground(flash_color)
         sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
@@ -772,14 +772,20 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         sel.cursor.clearSelection()
         existing = [s for s in self.extraSelections() if s.format.background().color() != flash_color]
         self.setExtraSelections(existing + [sel])
-        QTimer.singleShot(duration_ms, self._clear_flash_line)
+        timer = getattr(self, "_flash_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._clear_flash_line)
+            self._flash_timer = timer
+        timer.start(min(duration_ms, 1200))
 
     def _clear_flash_line(self) -> None:
         from PyQt6.QtGui import QColor
-        flash_color = QColor(255, 213, 79, 95)
+        flash_color = QColor(255, 200, 60, 40)
         self.setExtraSelections([s for s in self.extraSelections() if s.format.background().color() != flash_color])
 
-    def goto_line(self, line_number: int) -> None:
+    def goto_line(self, line_number: int, flash: bool = True) -> None:
         """Move cursor to 1-based line_number and briefly highlight it."""
         if line_number < 1:
             return
@@ -788,7 +794,8 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             cursor = QTextCursor(block)
             self.setTextCursor(cursor)
             self.centerCursor()
-            self.flash_line(line_number)
+            if flash:
+                self.flash_line(line_number)
 
     def toggle_fold_current_block(self) -> bool:
         """Fold or unfold the LaTeX \\begin{env}...\\end{env} or \\section{...} block at cursor."""

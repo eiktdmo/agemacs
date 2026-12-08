@@ -770,8 +770,12 @@ class TexToolsMixin:
             self.editor.setFocus()
 
     def _on_cursor_moved_for_sync(self) -> None:
-        if self._sync_guard:
+        if self._sync_guard or not getattr(self, "_auto_sync_nav", True):
             return
+        line = self.editor.textCursor().blockNumber()
+        if line == getattr(self, "_last_synced_line", None):
+            return  # moving within the same line: nothing new to show
+        self._last_synced_line = line
         if self.pdf_preview.isVisible() and self.current_file and self.current_file.suffix.lower() == ".tex":
             if not self._src_to_pdf_timer.isActive():
                 self._src_to_pdf_timer.start(80)
@@ -790,12 +794,12 @@ class TexToolsMixin:
             return
         self._sync_guard = True
         try:
-            self.tex_synctex_jump()
+            self.tex_synctex_jump(flash=False)
         finally:
             QTimer.singleShot(100, lambda: setattr(self, "_sync_guard", False))
 
     def _auto_sync_pdf_to_source(self) -> None:
-        if self._sync_guard or not self.pdf_preview.isVisible():
+        if self._sync_guard or not self.pdf_preview.isVisible() or not getattr(self, "_auto_sync_nav", True):
             return
         target = self._resolve_tex_root()
         if not target or target.suffix.lower() != ".tex" or not shutil.which("synctex"):
@@ -830,11 +834,12 @@ class TexToolsMixin:
         if m_line:
             self._sync_guard = True
             try:
-                self.editor.goto_line(int(m_line.group(1)))
+                self.editor.goto_line(int(m_line.group(1)), flash=False)
+                self._last_synced_line = self.editor.textCursor().blockNumber()
             finally:
                 QTimer.singleShot(100, lambda: setattr(self, "_sync_guard", False))
 
-    def tex_synctex_jump(self, line: int | None = None, col: int = 1) -> None:
+    def tex_synctex_jump(self, line: int | None = None, col: int = 1, flash: bool = True) -> None:
         target = self._resolve_tex_root()
         if not target or target.suffix.lower() != ".tex":
             return
@@ -879,7 +884,7 @@ class TexToolsMixin:
                 if hbar.maximum() > 0 and m_x:
                     target_x = w.x() + x_offset - self.pdf_preview.viewport().width() // 2
                     hbar.setValue(max(hbar.minimum(), min(hbar.maximum(), target_x)))
-                if hasattr(self.pdf_preview, "flash_position"):
+                if flash and hasattr(self.pdf_preview, "flash_position"):
                     self.pdf_preview.flash_position(page_idx, y_ratio if m_y else 0.5)
                 self.statusBar().showMessage(f"SyncTeX -> Page {page_idx}", 2000)
 

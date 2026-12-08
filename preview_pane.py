@@ -572,7 +572,7 @@ class LivePreviewMixin:
             self._sync_guard = prev_guard
 
     def _auto_sync_source_to_md(self) -> None:
-        if getattr(self, "_sync_guard", False) or self.md_preview.isHidden():
+        if getattr(self, "_sync_guard", False) or self.md_preview.isHidden() or not getattr(self, "_auto_sync_nav", True):
             return
         cur_line = self.editor.textCursor().blockNumber() + 1
         src_lines = self.editor.toPlainText().splitlines()
@@ -593,7 +593,7 @@ class LivePreviewMixin:
             QTimer.singleShot(120, lambda: setattr(self, "_sync_guard", False))
 
     def _auto_sync_md_to_source(self, from_cursor: bool = False) -> None:
-        if getattr(self, "_sync_guard", False) or self.md_preview.isHidden():
+        if getattr(self, "_sync_guard", False) or self.md_preview.isHidden() or not getattr(self, "_auto_sync_nav", True):
             return
         src = getattr(self, "_current_preview_source", None) or self.current_file
         src_text = (
@@ -623,7 +623,7 @@ class LivePreviewMixin:
         )
         self._sync_guard = True
         try:
-            self.editor.goto_line(target_line)
+            self.editor.goto_line(target_line, flash=False)
             if hasattr(self.md_preview, "pos_label"):
                 self.md_preview.pos_label.setText(f"Line {target_line}")
         finally:

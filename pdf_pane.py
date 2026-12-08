@@ -212,6 +212,11 @@ class PdfViewerPane(QScrollArea):
         self.btn_invert.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_invert.setToolTip("Invert PDF colors (Overleaf-style dark PDF)")
         self.btn_invert.toggled.connect(self.set_invert_colors)
+        self.btn_autosync = QPushButton("Auto Sync")
+        self.btn_autosync.setCheckable(True)
+        self.btn_autosync.setChecked(True)
+        self.btn_autosync.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_autosync.setToolTip("Automatic navigation: follow the cursor between source and PDF (View > Automatic Navigation)")
         self.btn_save_pdf = QPushButton("Save PDF")
         self.btn_save_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_save_pdf.setToolTip("Save a copy of the compiled PDF")
@@ -221,6 +226,7 @@ class PdfViewerPane(QScrollArea):
         toolbar.addWidget(self.btn_fit_width)
         toolbar.addWidget(btn_in)
         toolbar.addWidget(self.btn_invert)
+        toolbar.addWidget(self.btn_autosync)
         toolbar.addWidget(self.btn_save_pdf)
         toolbar.addWidget(self.zoom_label)
         toolbar.addStretch()
@@ -399,13 +405,27 @@ class PdfViewerPane(QScrollArea):
         lbl = self.pdf_layout.itemAt(idx).widget()
         if not lbl:
             return
-        band = QLabel(lbl)
-        band.setStyleSheet("background-color: rgba(255, 213, 79, 110); border-top: 2px solid #f59e0b; border-bottom: 2px solid #f59e0b;")
-        h_band = max(24, int(lbl.height() * 0.035))
+        # One band, reused: repeated jumps move it instead of stacking new ones.
+        band = getattr(self, "_flash_band", None)
+        try:
+            if band is not None and band.parent() is not lbl:
+                band.deleteLater()
+                band = None
+        except RuntimeError:
+            band = None
+        if band is None:
+            band = QLabel(lbl)
+            band.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            band.setStyleSheet("background-color: rgba(255, 200, 60, 38); border-left: 3px solid rgba(245, 158, 11, 170);")
+            self._flash_band = band
+            self._flash_timer = QTimer(self)
+            self._flash_timer.setSingleShot(True)
+            self._flash_timer.timeout.connect(lambda: self._flash_band.hide() if getattr(self, "_flash_band", None) else None)
+        h_band = max(18, int(lbl.height() * 0.025))
         y_pos = max(0, min(lbl.height() - h_band, int(lbl.height() * yr) - h_band // 2))
         band.setGeometry(0, y_pos, lbl.width(), h_band)
         band.show()
-        QTimer.singleShot(duration_ms, band.deleteLater)
+        self._flash_timer.start(min(duration_ms, 1200))
 
     def _map_click_xr(self, xr: float) -> float:
         lf, rf = self._crop_box if self.fit_width_mode else (0.0, 1.0)

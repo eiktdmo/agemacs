@@ -162,9 +162,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             else None
         )
         self.pdf_preview.verticalScrollBar().valueChanged.connect(
-            lambda _v: self._pdf_to_src_timer.start(250) if not self._sync_guard else None
+            lambda _v: self._pdf_to_src_timer.start(250)
+            if (not self._sync_guard and getattr(self, "_auto_sync_nav", True)) else None
         )
         self.splitter.addWidget(self.pdf_preview)
+        if hasattr(self.pdf_preview, "btn_autosync"):
+            self.pdf_preview.btn_autosync.toggled.connect(self.toggle_auto_sync_nav)
         self.splitter.splitterMoved.connect(self._on_splitter_resized)
         self._pane_close_prefix = ""
         self._attach_pane_close_button(self.file_tree, lambda: (self.file_tree.hide(), self.editor.setFocus()))
@@ -1103,6 +1106,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.act_spell_hover.triggered.connect(self.toggle_spell_hover)
         view_menu.addAction(self.act_spell_hover)
 
+        self.act_auto_sync_nav = QAction("Automatic &Navigation (Source \u2194 PDF/Preview)", self)
+        self.act_auto_sync_nav.setCheckable(True)
+        self.act_auto_sync_nav.setChecked(True)
+        self.act_auto_sync_nav.setToolTip("Follow the cursor between the source and the PDF / preview automatically")
+        self.act_auto_sync_nav.toggled.connect(self.toggle_auto_sync_nav)
+        view_menu.addAction(self.act_auto_sync_nav)
+
         self.act_tex_log = QAction("Toggle &Compilation Log", self)
         self.act_tex_log.setCheckable(True)
         self.act_tex_log.setChecked(False)
@@ -1287,6 +1297,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 if not checked and hasattr(ed, "_spell_hover_timer"):
                     ed._spell_hover_timer.stop()
         self.statusBar().showMessage(f"Spellcheck hover suggestions {'enabled' if checked else 'disabled'}", 2000)
+
+    def toggle_auto_sync_nav(self, checked: bool, remember: bool = True) -> None:
+        """Turn automatic source <-> PDF/preview navigation on or off (manual SyncTeX still works)."""
+        self._auto_sync_nav = bool(checked)
+        self._last_synced_line = None
+        for w in (getattr(self, "act_auto_sync_nav", None), getattr(self.pdf_preview, "btn_autosync", None)):
+            if w is not None and w.isChecked() != bool(checked):
+                w.blockSignals(True)
+                w.setChecked(bool(checked))
+                w.blockSignals(False)
+        if not checked:
+            for tname in ("_src_to_pdf_timer", "_pdf_to_src_timer", "_src_to_md_timer", "_md_to_src_timer"):
+                if hasattr(self, tname):
+                    getattr(self, tname).stop()
+        if remember:
+            self._save_pref("auto_sync_nav", bool(checked))
+            self.statusBar().showMessage(f"Automatic navigation {'on' if checked else 'off'}", 2000)
 
     def toggle_tex_log_panel(self, checked: bool, remember: bool = True) -> None:
         self.tex_log_list.setVisible(checked)
@@ -4032,17 +4059,22 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self._chat_panel.set_connected(False, proj_name)
             self._poll_offline_presence(throttled=True)
 
-        dis_bg = "#d0d7de" if is_light else "#21262d"
-        dis_fg = "#57606a" if is_light else "#6e7681"
-        dis_bdr = "#afb8c1" if is_light else "#30363d"
+        # Match the active theme; the live/offline colour is only a thin accent (left edge + label).
+        from codeeditor import THEMES as _THEMES
+        t = _THEMES.get(getattr(self, "_theme", "dark"), _THEMES["dark"])
+        tbg, tfg, panel, hover, muted = t["bg"], t["fg"], t["gutter_bg"], t["sel_bg"], t["gutter_fg"]
         banner.setStyleSheet(
-            f"#SharedDocBanner {{ background-color: {bg}; border: 1px solid {bdr}; border-radius: 5px; }}"
+            f"#SharedDocBanner {{ background-color: {panel}; border: 1px solid {hover}; "
+            f"border-left: 3px solid {bdr}; border-radius: 5px; }}"
             f"#SharedDocBanner QLabel {{ color: {fg}; background: transparent; padding: 0 2px; }}"
-            f"#SharedDocBanner QPushButton {{ background-color: {btn_bg}; color: #ffffff; "
-            f"border: 1px solid {bdr}; border-radius: 4px; padding: 1px 7px; min-height: 18px; font-weight: bold; }}"
-            f"#SharedDocBanner QPushButton:disabled {{ background-color: {dis_bg}; color: {dis_fg}; "
-            f"border: 1px solid {dis_bdr}; }}"
+            f"#SharedDocBanner QPushButton {{ background-color: {tbg}; color: {tfg}; "
+            f"border: 1px solid {hover}; border-radius: 4px; padding: 1px 8px; min-height: 18px; }}"
+            f"#SharedDocBanner QPushButton:hover {{ background-color: {hover}; border-color: {bdr}; }}"
+            f"#SharedDocBanner QPushButton:pressed {{ background-color: {bdr}; color: {tbg}; }}"
+            f"#SharedDocBanner QPushButton:disabled {{ background-color: {panel}; color: {muted}; "
+            f"border: 1px solid {panel}; }}"
         )
+        _ = (btn_bg, bg)
         banner.show()
 
     def collab_join_current_shared(self) -> None:
@@ -4679,6 +4711,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             "tex_engine": getattr(self, "_tex_engine", "pdflatex"),
             "keybindings": getattr(self, "_custom_keybindings", {}),
             "show_compile_log": bool(getattr(self, "_show_compile_log", False)),
+            "auto_sync_nav": bool(getattr(self, "_auto_sync_nav", True)),
         })
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -4736,6 +4769,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.pdf_preview.btn_invert.toggled.connect(lambda _c: self.save_preferences())
         if data.get("tex_engine") in ("pdflatex", "xelatex", "lualatex"):
             self.set_tex_engine(data["tex_engine"])
+        if isinstance(data.get("auto_sync_nav"), bool):
+            self.toggle_auto_sync_nav(data["auto_sync_nav"], remember=False)
         if isinstance(data.get("show_compile_log"), bool):
             self.toggle_tex_log_panel(data["show_compile_log"], remember=False)
         if isinstance(data.get("auto_push_on_compile"), bool):
