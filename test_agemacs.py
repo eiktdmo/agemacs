@@ -2317,7 +2317,15 @@ def run_tests() -> None:
             else:
                 _qs.setValue(_k, _v)
 
-    print("ALL SAFEGUARD TESTS PASSED")
+    print("ALL SAFEGUARD TESTS PASSED", flush=True)
+    if __name__ == "__main__":
+        # All checks passed. Exit now, before this function's Qt objects are freed:
+        # PyQt's teardown of the many widgets/sockets created above crashes
+        # (SIGSEGV 139 / abort 134) on Python 3.14 + PyQt 6.11, turning a passing run
+        # into a failing exit code. The app itself exits cleanly; only this test is affected.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
 
 
 if __name__ == "__main__":
