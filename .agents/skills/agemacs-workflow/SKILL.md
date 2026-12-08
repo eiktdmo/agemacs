@@ -40,8 +40,9 @@ description: >-
 
 ## 4. Collaboration Architecture (Overleaf Replacement)
 - **Primary (1-Click Cloud Relay — `wss://`, no Tailscale needed)**:
-  - Cloudflare Worker + Durable Objects in `relay/worker.js` & `relay/wrangler.toml` persists rooms 24/7 for both synchronous and asynchronous editing.
-  - Deploy updates to Cloudflare (only when `relay/worker.js` changes): `cd relay && npx wrangler deploy`.
+  - Cloudflare Worker + Durable Objects in `relay/worker.js` & `relay/wrangler.toml` persists rooms 24/7 for synchronous/asynchronous editing, `GET /presence?room=...` (offline collaborator banner), and `chat_history` (last 100 messages for `chat_pane.py`).
+  - Deploy updates to Cloudflare (only when `relay/worker.js` changes): `cd relay && npx wrangler deploy` (existing connected Durable Object rooms recycle onto new code once users reconnect).
+  - Never use `QTimer.singleShot(0, ...)` from a Python `threading.Thread` to update Qt widgets—always emit a `pyqtSignal` on a `QObject` (e.g., `_offline_presence_ready`).
   - Keep `.wrangler/` in `.gitignore`.
 - **Local / Tailscale Fallback**:
   - `collab_server.py` (TCP) and `relay/ws_relay.py` (local stdlib WebSocket).
@@ -64,5 +65,5 @@ description: >-
 - **Refactor early**: Keep `mainwindow.py` mixins, `theme_manager.py`, `collab_dialogs.py`, and QM modules modular and extensible—do not wait to refactor when code becomes entangled.
 - **Anti-clutter & depth over bloat**: Optimize for small/laptop screens, keep menus intuitive and user-configurable, strengthen existing workflows against top web/standalone tools (Overleaf, VS Code, Emacs) rather than adding disconnected features, and keep `README.md` / `F1` help ample and up to date.
 - **Full audits**: Load `agy-full-audit` when asked to "run a full audit on agemacs".
-- **LaTeX Pro, Obsidian & Collab**: `tex_pro_tools.py` (`TexProMixin`) and `tex_tools.py` (`csv_to_latex_table`, `count_latex_words`) provide Overleaf/TeXstudio workflows; keep local LaTeX hotkeys unified under collision-free `Ctrl+Alt+...` (`Ctrl+Alt+Enter` for Beamer current slide); keep `.agemacs_snapshots`, `.build`, and `.obsidian` in `collab_project.SKIP_DIRS`; preserve multi-tab session restore (`session_tabs`) and AST duplicate-method safeguard (`test_agemacs.py` #71).
+- **LaTeX Pro, Obsidian, Pen Overlay & Collab**: `tex_pro_tools.py` (`TexProMixin`) and `tex_tools.py` (`csv_to_latex_table`, `count_latex_words`) provide Overleaf/TeXstudio workflows; preserve both source and visual/PDF scroll positions on recompile/preview; keep bottom 15 s idle `Auto-Compile` toggle for `.tex`; keep local LaTeX hotkeys unified under collision-free `Ctrl+Alt+...` (`Ctrl+Alt+Enter` for Beamer current slide); keep `annotation_overlay.py` (`F8` + `GlobalAnnotationShortcutFilter` hold-Space passthrough) using offscreen stroke caching & incremental pixel-eraser; keep `File → Join Shared Project / My Shared Projects...` and `Tools → Set Collaboration Display Name...`; keep `.agemacs_snapshots`, `.build`, and `.obsidian` in `collab_project.SKIP_DIRS`; preserve multi-tab session restore (`session_tabs`) and AST duplicate-method safeguard (`test_agemacs.py` #71).
 - **Windows VM Testing**: Run `vwindows` (`/home/andres/.local/bin/vwindows` → `/home/andres/VMs/windows-11/windows-11.sh`) to launch the local QEMU Windows 11 VM.

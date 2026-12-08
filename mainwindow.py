@@ -83,6 +83,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def __init__(self, file_path: str | None = None, line: int | None = None):
         super().__init__()
+        _icon_path = Path(__file__).resolve().parent / "assets" / "icon-256.png"
+        if _icon_path.exists():
+            from PyQt6.QtGui import QIcon
+            self.setWindowIcon(QIcon(str(_icon_path)))
         self._ui_scale: float = 1.0
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -4679,7 +4683,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             "tex_engine": getattr(self, "_tex_engine", "pdflatex"),
             "keybindings": getattr(self, "_custom_keybindings", {}),
             "show_compile_log": bool(getattr(self, "_show_compile_log", False)),
+            "known_shared_projects": list(getattr(self, "_known_shared_projects", [])),
         })
+        if getattr(self, "_last_collab_host", ""):
+            data["collab_host"] = str(self._last_collab_host)
+        if getattr(self, "_last_collab_room", ""):
+            data["collab_room"] = str(self._last_collab_room)
+        if getattr(self, "_last_collab_user", ""):
+            data["collab_user"] = str(self._last_collab_user)
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -5157,6 +5168,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             data["tex_engine"] = getattr(self, "_tex_engine", "pdflatex")
             data["recent_files"] = self._recent_files
             data["known_shared_projects"] = list(getattr(self, "_known_shared_projects", []))
+            if getattr(self, "_last_collab_host", ""):
+                data["collab_host"] = str(self._last_collab_host)
+            if getattr(self, "_last_collab_room", ""):
+                data["collab_room"] = str(self._last_collab_room)
+            if getattr(self, "_last_collab_user", ""):
+                data["collab_user"] = str(self._last_collab_user)
             if self.current_file:
                 data["last_file"] = str(self.current_file)
                 data["last_line"] = self.editor.textCursor().blockNumber() + 1

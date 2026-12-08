@@ -9,11 +9,12 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtCore import Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -121,6 +122,73 @@ def _render_pdf_in_memory(pdf_path: Path, dpi: int) -> list[QImage] | None:
     return None
 
 
+def _extract_pdf_metadata(pdf_path: Path) -> tuple[list[str], dict[int, list[dict]]]:
+    """Extract per-page text and normalized link rects via pypdfium2 or PyMuPDF (fitz)."""
+    page_texts: list[str] = []
+    page_links: dict[int, list[dict]] = {}
+
+    try:
+        import fitz  # type: ignore[import-not-found]
+    except ImportError:
+        fitz = None
+    if fitz is not None:
+        doc = None
+        try:
+            doc = fitz.open(str(pdf_path))
+            for idx, page in enumerate(doc, start=1):
+                page_texts.append(page.get_text("text") or "")
+                rect = page.rect
+                pw = max(1.0, float(rect.width))
+                ph = max(1.0, float(rect.height))
+                links: list[dict] = []
+                for lk in page.get_links():
+                    r = lk.get("from")
+                    if r is None:
+                        continue
+                    box = (
+                        max(0.0, min(1.0, float(r.x0) / pw)),
+                        max(0.0, min(1.0, float(r.y0) / ph)),
+                        max(0.0, min(1.0, float(r.x1) / pw)),
+                        max(0.0, min(1.0, float(r.y1) / ph)),
+                    )
+                    if lk.get("uri"):
+                        links.append({"rect": box, "uri": str(lk["uri"])})
+                    elif isinstance(lk.get("page"), int) and lk["page"] >= 0:
+                        links.append({"rect": box, "dest_page": int(lk["page"]) + 1})
+                if links:
+                    page_links[idx] = links
+            return page_texts, page_links
+        except Exception:
+            page_texts, page_links = [], {}
+        finally:
+            if doc is not None:
+                doc.close()
+
+    try:
+        import pypdfium2 as pdfium  # type: ignore[import-not-found]
+    except ImportError:
+        pdfium = None
+    if pdfium is not None:
+        doc = None
+        try:
+            doc = pdfium.PdfDocument(str(pdf_path))
+            for idx in range(len(doc)):
+                page = doc[idx]
+                try:
+                    tp = page.get_textpage()
+                    page_texts.append(tp.get_text_bounded() or "")
+                except Exception:
+                    page_texts.append("")
+            return page_texts, page_links
+        except Exception:
+            return [], {}
+        finally:
+            if doc is not None and hasattr(doc, "close"):
+                doc.close()
+
+    return page_texts, page_links
+
+
 class _PdfRenderWorker(QThread):
     done = pyqtSignal(list)
 
@@ -166,6 +234,10 @@ class PdfViewerPane(QScrollArea):
         self.current_pdf_path: Path | None = None
         self._cx_prefix: bool = False
         self._worker: _PdfRenderWorker | None = None
+        self._page_texts: list[str] = []
+        self._page_links: dict[int, list[dict]] = {}
+        self._search_matches: list[tuple[int, float]] = []
+        self._search_idx: int = -1
 
         self.container = QWidget()
         self.pdf_layout = QVBoxLayout(self.container)
@@ -177,8 +249,41 @@ class PdfViewerPane(QScrollArea):
         self.pdf_layout.addWidget(self._page_header_spacer)
 
         self._toolbar_height = 34
+        self._search_bar_height = 34
         self._toolbar_widget = QWidget(self)
         self._toolbar_widget.setFixedHeight(self._toolbar_height)
+        self._search_bar_widget = QWidget(self)
+        self._search_bar_widget.setFixedHeight(self._search_bar_height)
+        self._search_bar_widget.hide()
+        search_layout = QHBoxLayout(self._search_bar_widget)
+        search_layout.setContentsMargins(8, 3, 8, 3)
+        search_layout.setSpacing(6)
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Find in PDF… (Enter: next, Shift+Enter: prev, Esc: close)")
+        self.search_input.textChanged.connect(self.search_text)
+        self.search_input.returnPressed.connect(self.find_next)
+        self.search_input.installEventFilter(self)
+        self.btn_search_prev = QPushButton("↑")
+        self.btn_search_prev.setMinimumWidth(28)
+        self.btn_search_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_search_prev.setToolTip("Previous match")
+        self.btn_search_prev.clicked.connect(self.find_prev)
+        self.btn_search_next = QPushButton("↓")
+        self.btn_search_next.setMinimumWidth(28)
+        self.btn_search_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_search_next.setToolTip("Next match")
+        self.btn_search_next.clicked.connect(self.find_next)
+        self.search_status = QLabel("")
+        self.btn_search_close = QPushButton("×")
+        self.btn_search_close.setMinimumWidth(26)
+        self.btn_search_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_search_close.setToolTip("Close PDF search (Esc)")
+        self.btn_search_close.clicked.connect(lambda: self.toggle_search_bar(False))
+        search_layout.addWidget(self.search_input, 1)
+        search_layout.addWidget(self.btn_search_prev)
+        search_layout.addWidget(self.btn_search_next)
+        search_layout.addWidget(self.search_status)
+        search_layout.addWidget(self.btn_search_close)
         self.apply_theme(None, light=False)
         toolbar = QHBoxLayout(self._toolbar_widget)
         toolbar.setContentsMargins(8, 4, 8, 4)
@@ -216,12 +321,23 @@ class PdfViewerPane(QScrollArea):
         self.btn_save_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_save_pdf.setToolTip("Save a copy of the compiled PDF")
         self.btn_save_pdf.clicked.connect(self.save_pdf_as)
+        self.btn_find = QPushButton("Find")
+        self.btn_find.setCheckable(True)
+        self.btn_find.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_find.setToolTip("Search text in PDF (/)")
+        self.btn_find.clicked.connect(lambda checked: self.toggle_search_bar(checked))
+        self.btn_open_external = QPushButton("Open")
+        self.btn_open_external.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_external.setToolTip("Open PDF in external viewer (e.g. Okular)")
+        self.btn_open_external.clicked.connect(self.open_external)
         toolbar.addWidget(btn_out)
         toolbar.addWidget(btn_fit)
         toolbar.addWidget(self.btn_fit_width)
         toolbar.addWidget(btn_in)
         toolbar.addWidget(self.btn_invert)
         toolbar.addWidget(self.btn_save_pdf)
+        toolbar.addWidget(self.btn_find)
+        toolbar.addWidget(self.btn_open_external)
         toolbar.addWidget(self.zoom_label)
         toolbar.addStretch()
         toolbar.addWidget(self.page_label)
@@ -256,22 +372,52 @@ class PdfViewerPane(QScrollArea):
                 "#1e222a", "#e6edf3", "#2d333b", "#373e47", "#444c56", "#adbac7",
             )
         self._toolbar_height = max(34, int(round(36 * scale)))
+        self._search_bar_height = max(32, int(round(34 * scale)))
         self._toolbar_widget.setFixedHeight(self._toolbar_height)
-        self.setViewportMargins(0, self._toolbar_height, 0, 0)
-        self._toolbar_widget.setGeometry(0, 0, self.width(), self._toolbar_height)
-        self._toolbar_widget.setStyleSheet(
+        if hasattr(self, "_search_bar_widget"):
+            self._search_bar_widget.setFixedHeight(self._search_bar_height)
+        self._update_top_bars_geometry()
+        bar_css = (
             f"QWidget {{ background: {bg}; border-bottom: 1px solid {border}; }}"
             f"QPushButton {{ background: {btn_bg}; color: {fg}; border: 1px solid {border};"
             f" border-radius: 3px; padding: {pad_v}px {pad_h}px; font-size: {small_px}px; }}"
             f"QPushButton:hover {{ background: {btn_hover}; color: {fg}; }}"
             f"QPushButton:pressed {{ background: {btn_hover}; color: {fg}; }}"
+            f"QLineEdit {{ background: {btn_bg}; color: {fg}; border: 1px solid {border};"
+            f" border-radius: 3px; padding: {pad_v}px 6px; font-size: {small_px}px; }}"
             f"QLabel {{ color: {muted}; font-size: {small_px}px; border: none; }}"
         )
+        self._toolbar_widget.setStyleSheet(bar_css)
+        if hasattr(self, "_search_bar_widget"):
+            self._search_bar_widget.setStyleSheet(bar_css)
+
+    def _update_top_bars_geometry(self) -> None:
+        w = self.width()
+        self._toolbar_widget.setGeometry(0, 0, w, self._toolbar_height)
+        top_margin = self._toolbar_height
+        if hasattr(self, "_search_bar_widget") and self._search_bar_widget.isVisible():
+            self._search_bar_widget.setGeometry(0, self._toolbar_height, w, self._search_bar_height)
+            top_margin += self._search_bar_height
+        self.setViewportMargins(0, top_margin, 0, 0)
+
+    def eventFilter(self, obj, event) -> bool:
+        from PyQt6.QtCore import QEvent
+
+        if obj is getattr(self, "search_input", None) and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self.toggle_search_bar(False)
+                return True
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and bool(
+                event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+            ):
+                self.find_prev()
+                return True
+        return super().eventFilter(obj, event)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if hasattr(self, "_toolbar_widget"):
-            self._toolbar_widget.setGeometry(0, 0, self.width(), self._toolbar_height)
+            self._update_top_bars_geometry()
         if self.pixmaps:
             self.schedule_render()
 
@@ -286,6 +432,11 @@ class PdfViewerPane(QScrollArea):
         def _on_rendered(items: list) -> None:
             self.pixmaps = [QPixmap.fromImage(it) if isinstance(it, QImage) else QPixmap(it) for it in items]
             shutil.rmtree(tmpdir, ignore_errors=True)
+            self._page_texts, self._page_links = _extract_pdf_metadata(pdf_path)
+            self._search_matches = []
+            self._search_idx = -1
+            if hasattr(self, "search_status"):
+                self.search_status.setText("")
             if self.fit_width_mode and self.pixmaps:
                 self._crop_box = self._detect_horizontal_bounds()
                 self.zoom_factor = 1.0
@@ -319,6 +470,102 @@ class PdfViewerPane(QScrollArea):
             shutil.copy2(self.current_pdf_path, dest)
         except OSError as exc:
             QMessageBox.warning(self, "Save PDF Failed", str(exc))
+
+    def open_external(self) -> bool:
+        """Open the current PDF in the OS default external viewer (e.g., Okular)."""
+        if not self.current_pdf_path or not self.current_pdf_path.exists():
+            return False
+        return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.current_pdf_path.resolve()))))
+
+    def toggle_search_bar(self, show: bool | None = None) -> None:
+        """Show or hide the compact in-PDF search bar."""
+        if not hasattr(self, "_search_bar_widget"):
+            return
+        want = (not self._search_bar_widget.isVisible()) if show is None else bool(show)
+        self._search_bar_widget.setVisible(want)
+        if hasattr(self, "btn_find") and self.btn_find.isChecked() != want:
+            self.btn_find.setChecked(want)
+        self._update_top_bars_geometry()
+        if want:
+            self.search_input.setFocus()
+            self.search_input.selectAll()
+        else:
+            self.setFocus()
+
+    def scroll_to_page(self, page_num: int, yr: float = 0.0) -> bool:
+        """Scroll the viewport to 1-based page_num at relative vertical position yr (0..1)."""
+        if page_num < 1 or page_num >= self.pdf_layout.count():
+            return False
+        lbl = self.pdf_layout.itemAt(page_num).widget()
+        if lbl is None:
+            return False
+        target_y = max(0, int(lbl.y() + lbl.height() * max(0.0, min(1.0, yr)) - self.viewport().height() * 0.25))
+        self.verticalScrollBar().setValue(target_y)
+        return True
+
+    def search_text(self, query: str) -> list[tuple[int, float]]:
+        """Case-insensitive search across extracted PDF page texts."""
+        q = (query or "").strip().lower()
+        self._search_matches = []
+        self._search_idx = -1
+        if not q:
+            if hasattr(self, "search_status"):
+                self.search_status.setText("")
+            return []
+        for idx, text in enumerate(self._page_texts, start=1):
+            low = text.lower()
+            pos = 0
+            total_len = max(1, len(low))
+            while True:
+                found = low.find(q, pos)
+                if found < 0:
+                    break
+                yr = max(0.05, min(0.95, found / total_len))
+                self._search_matches.append((idx, yr))
+                pos = found + len(q)
+        if self._search_matches:
+            self._search_idx = 0
+            self._jump_to_current_match()
+        elif hasattr(self, "search_status"):
+            self.search_status.setText("No matches")
+        return list(self._search_matches)
+
+    def _jump_to_current_match(self) -> None:
+        if not self._search_matches or self._search_idx < 0:
+            return
+        page_num, yr = self._search_matches[self._search_idx]
+        if hasattr(self, "search_status"):
+            self.search_status.setText(f"{self._search_idx + 1} / {len(self._search_matches)}")
+        self.scroll_to_page(page_num, yr)
+        self.flash_position(page_num, yr, duration_ms=1800)
+
+    def find_next(self) -> None:
+        if not self._search_matches:
+            return
+        self._search_idx = (self._search_idx + 1) % len(self._search_matches)
+        self._jump_to_current_match()
+
+    def find_prev(self) -> None:
+        if not self._search_matches:
+            return
+        self._search_idx = (self._search_idx - 1) % len(self._search_matches)
+        self._jump_to_current_match()
+
+    def _handle_page_click(self, page_num: int, xr: float, yr: float) -> None:
+        """Handle clickable PDF links first; fall back to normal SyncTeX clicked signal."""
+        mapped_xr = self._map_click_xr(xr)
+        for lk in self._page_links.get(page_num, ()):
+            x0, y0, x1, y1 = lk["rect"]
+            if x0 <= mapped_xr <= x1 and y0 <= yr <= y1:
+                if "dest_page" in lk:
+                    dest = int(lk["dest_page"])
+                    self.scroll_to_page(dest, 0.0)
+                    self.flash_position(dest, 0.08, duration_ms=1500)
+                    return
+                if "uri" in lk:
+                    QDesktopServices.openUrl(QUrl(str(lk["uri"])))
+                    return
+        self.clicked.emit(page_num, mapped_xr, yr)
 
     def set_invert_colors(self, enabled: bool) -> None:
         self.invert_colors = bool(enabled)
@@ -426,7 +673,7 @@ class PdfViewerPane(QScrollArea):
             target_h = max(1, int(pm.height() * (target_w / eff_w)))
             lbl.setFixedSize(target_w, target_h)
             lbl._scaled_w = 0
-            lbl.clicked.connect(lambda p, xr, yr: self.clicked.emit(p, self._map_click_xr(xr), yr))
+            lbl.clicked.connect(self._handle_page_click)
             lbl.double_clicked.connect(lambda p, xr, yr: self.double_clicked.emit(p, self._map_click_xr(xr), yr))
             self.pdf_layout.addWidget(lbl, 0, Qt.AlignmentFlag.AlignHCenter)
         self._render_visible_pages()
@@ -552,6 +799,12 @@ class PdfViewerPane(QScrollArea):
             return True
         if not ctrl and not alt and key == Qt.Key.Key_0:
             self.zoom(0.0)
+            return True
+        if not ctrl and not alt and key == Qt.Key.Key_Slash:
+            self.toggle_search_bar(True)
+            return True
+        if not ctrl and not alt and key == Qt.Key.Key_Escape and hasattr(self, "_search_bar_widget") and self._search_bar_widget.isVisible():
+            self.toggle_search_bar(False)
             return True
         if not ctrl and not alt and key in (Qt.Key.Key_Escape, Qt.Key.Key_Q):
             host.editor.setFocus()

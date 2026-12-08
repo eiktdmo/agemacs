@@ -2310,12 +2310,115 @@ def run_tests() -> None:
             win._known_shared_projects = [str(_sp_root)]
             _found = win._discover_shared_projects()
             assert any(p["project"] == "my-shared-paper-999" and p["main_file"] == _sp_root / "main.tex" for p in _found)
+
+            # 74b. Joining a shared project persists project folder & credentials
+            from unittest.mock import patch as _mock_patch
+            with _mock_patch.object(win, "_choose_project_folder", return_value=_sp_root), \
+                 _mock_patch.object(win.project_sync, "start"):
+                win._known_shared_projects = []
+                win.join_invite("wss://relay.example.dev/my-shared-paper-999/main.tex", user="Alice")
+                assert str(_sp_root) in win._known_shared_projects
+                assert win._last_collab_host == "wss://relay.example.dev"
+                assert win._last_collab_room == "my-shared-paper-999/main.tex"
+                assert win._last_collab_user == "Alice"
+                _saved = json.loads(win._prefs_path().read_text(encoding="utf-8"))
+                assert str(_sp_root) in _saved.get("known_shared_projects", [])
+                assert _saved.get("collab_host") == "wss://relay.example.dev"
+                assert _saved.get("collab_room") == "my-shared-paper-999/main.tex"
+                assert _saved.get("collab_user") == "Alice"
+
+        # 75. PDF pane: Open External, In-PDF Search, and Clickable Links (non-regression)
+        from PyQt6.QtGui import QDesktopServices, QPixmap
+        from unittest.mock import patch as _mock_patch
+        from pdf_pane import PdfViewerPane
+
+        _pdf_pane = PdfViewerPane()
+        _pdf_pane.resize(640, 800)
+        _pdf_pane.show()
+        _pdf_pane.apply_theme(None, light=True)
+        _pdf_pane.apply_theme(None, light=False)
+        assert _pdf_pane.open_external() is False
+        with tempfile.TemporaryDirectory() as _pd:
+            _dummy_pdf = Path(_pd) / "sample.pdf"
+            _dummy_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            _pdf_pane.current_pdf_path = _dummy_pdf
+            with _mock_patch.object(QDesktopServices, "openUrl", return_value=True) as _m_open:
+                assert _pdf_pane.open_external() is True
+                assert _m_open.called
+                assert _m_open.call_args[0][0].toLocalFile() == str(_dummy_pdf.resolve())
+        _pm1 = QPixmap(600, 800)
+        _pm1.fill(Qt.GlobalColor.white)
+        _pm2 = QPixmap(600, 800)
+        _pm2.fill(Qt.GlobalColor.white)
+        _pdf_pane.pixmaps = [_pm1, _pm2]
+        _pdf_pane.fit_width_mode = False
+        _pdf_pane.render_pages()
+        _pdf_pane._page_texts = [
+            "Introduction to Hartree-Fock and density functional theory.",
+            "Second page mentions Hartree-Fock energy convergence.",
+        ]
+        _pdf_pane._page_links = {
+            1: [
+                {"rect": (0.1, 0.1, 0.3, 0.2), "dest_page": 2},
+                {"rect": (0.5, 0.1, 0.8, 0.2), "uri": "https://example.org/paper"},
+            ]
+        }
+        _pdf_pane.toggle_search_bar(True)
+        assert _pdf_pane._search_bar_widget.isVisible()
+        _matches = _pdf_pane.search_text("hartree-fock")
+        assert len(_matches) == 2 and _matches[0][0] == 1 and _matches[1][0] == 2
+        assert _pdf_pane.search_status.text() == "1 / 2"
+        _pdf_pane.find_next()
+        assert _pdf_pane.search_status.text() == "2 / 2"
+        _pdf_pane.find_prev()
+        assert _pdf_pane.search_status.text() == "1 / 2"
+        assert _pdf_pane.search_text("nonexistent-token-xyz") == []
+        assert _pdf_pane.search_status.text() == "No matches"
+        _pdf_pane.toggle_search_bar(False)
+        assert not _pdf_pane._search_bar_widget.isVisible()
+        _synctex_clicks = []
+        _pdf_pane.clicked.connect(lambda p, x, y: _synctex_clicks.append((p, x, y)))
+        with _mock_patch.object(QDesktopServices, "openUrl", return_value=True) as _m_uri:
+            _pdf_pane._handle_page_click(1, 0.6, 0.15)  # external link
+            assert _m_uri.called and _m_uri.call_args[0][0].toString() == "https://example.org/paper"
+            assert len(_synctex_clicks) == 0
+        _pdf_pane._handle_page_click(1, 0.2, 0.15)  # internal link -> page 2
+        assert len(_synctex_clicks) == 0
+        _pdf_pane._handle_page_click(1, 0.5, 0.5)  # normal click -> SyncTeX preserved
+        assert len(_synctex_clicks) == 1 and _synctex_clicks[0][0] == 1
+        _pdf_pane.close()
     finally:
         for _k, _v in _saved_qs.items():
             if _v is None:
                 _qs.remove(_k)
             else:
                 _qs.setValue(_k, _v)
+
+    # Regression: Markdown visual mode LaTeX rendering (nested frac, sqrt, equation env, code-span protection)
+    from PyQt6.QtWidgets import QTextEdit
+    from preview_pane import _render_md_latex
+    _md_latex_sample = (
+        "# Heading\n"
+        "Inline: $E = mc^2$, $\\alpha + \\beta_1$, $\\sqrt{\\frac{a}{b}}$, $\\bra{\\psi}\\hat{H}\\ket{\\psi}$, and `$not_math$`.\n\n"
+        "$$\n\\frac{\\partial f}{\\partial x} = \\sum_{i=1}^n x_i\n$$\n\n"
+        "\\begin{equation}\n\\left(\\frac{a}{b}\\right) \\approx \\hat{x}\n\\end{equation}\n\n"
+        "$$\n\\begin{cases} x & x \\ge 0 \\\\ -x & x < 0 \\end{cases}\n$$\n\n"
+        "Text: \\textbf{bold} and \\emph{italic}.\n"
+    )
+    _md_rendered = _render_md_latex(_md_latex_sample)
+    assert "(∂ f)/(∂ x)" in _md_rendered
+    assert "√((a)/(b))" in _md_rendered
+    assert "⟨ψ|H\u0302|ψ⟩" in _md_rendered
+    assert "`$not_math$`" in _md_rendered
+    assert "x\u0302" in _md_rendered
+    assert "**bold**" in _md_rendered and "*italic*" in _md_rendered
+    _md_te = QTextEdit()
+    _md_te.setMarkdown(_md_rendered)
+    _md_plain = _md_te.toPlainText()
+    assert "α + β1" in _md_plain
+    assert "(∂ f)/(∂ x) = ∑i=1n xi" in _md_plain
+    assert "$not_math$" in _md_plain
+    assert "bold and italic." in _md_plain
 
     print("ALL SAFEGUARD TESTS PASSED")
 

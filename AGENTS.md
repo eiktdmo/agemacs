@@ -8,7 +8,7 @@
 ## 2. Codebase Map
 
 - **Core editor & UI**:
-  - `editor.py`, `mainwindow.py`, `codeeditor.py`, `editor_widgets.py`, `highlighter.py`, `keybindings.py`, `keymodes.py`, `command_palette.py`, `ribbon_bar.py` (context-aware Action Ribbon with theme-aware glyph icons).
+  - `editor.py`, `mainwindow.py`, `codeeditor.py`, `editor_widgets.py`, `highlighter.py`, `keybindings.py`, `keymodes.py`, `command_palette.py`, `ribbon_bar.py` (context-aware Action Ribbon with theme-aware glyph icons), `annotation_overlay.py` (full-window `F8` Pen/Annotate overlay with offscreen cache & hold-Space passthrough).
 - **Companion & QM modules**:
   - `chem_tools.py`: `find_agymolden_command()`, `_resolve_agymolden_in_dir()`, `agymol` discovery (`PATH`, AppImage, Windows bundle `agymolden_env/Scripts/agymolden.exe`, `AGYMOLDEN_DIR`).
   - `mainwindow.py`: `agemacs_companion_ipc` (`QLocalServer`) listener, `open_calculation_in_agymolden`, `_open_xyz_text_in_agymolden`, `_resolve_agymolden_calc_file`.
@@ -17,7 +17,7 @@
 - **LaTeX, preview & terminal**:
   - `tex_tools.py` (auto-BibTeX when `.aux`/`.bib` need it, `csv_to_latex_table` / `tex_paste_as_table`), `tex_pro_tools.py` (`TexProMixin`: `.build/` dir, journal templates, named snapshots & `latexdiff`, document outline, math hover tooltip, track changes), `pdf_pane.py` (zero-Pillow `pypdfium2`, color inversion, Save PDF), `preview_pane.py`, `terminal_pane.py`, `comments_pane.py` (Overleaf-style inline comment threads in `.agemacs_comments.json`).
 - **Collaboration**:
-  - `collab_client.py`, `collab_project.py` (`SKIP_DIRS` excludes `.agemacs_snapshots`, `.build`, `.obsidian`), `collab_server.py`, `relay/` (Cloudflare Worker + local WebSocket relay).
+  - `collab_client.py`, `collab_project.py` (`SKIP_DIRS` excludes `.agemacs_snapshots`, `.build`, `.obsidian`; `fetch_offline_presence`), `collab_server.py`, `chat_pane.py` (Overleaf-style Project Chat), `relay/` (Cloudflare Worker + Durable Object `/presence` & `chat_history` + local WebSocket relay).
 - **Installers & verification**:
   - `install.sh`, `install-agemacs.bat` (standalone 1-file Windows installer mirroring `agymol`'s `install-agymol.bat`), `windows-installer.bat`, `install.bat`, `agemacs`, `agemacs.bat`, `agemacs.command`, `doctor.py`, `test_agemacs.py`, `pyproject.toml`, `scripts/make_oneclick_bundle.sh`.
 
@@ -48,7 +48,8 @@
    - Keep CI lightweight and manual-only (`workflow_dispatch`) for heavy/cross-OS builds to stay well under the 0.5 GB Actions storage limit.
    - Store rules (`AGENTS.md`) and skills (`.agents/skills/*/SKILL.md`) inside the Git repo so `git pull` / `git push` syncs them across all machines.
    - Only generate, update, or upload distribution `.zip` files—or commit/push to GitHub—when the user explicitly requests it.
-10. **Stringent Testing & Regression Discipline (Verify Exact Behavior Before Reporting)**:
+10. **Stringent Testing, Non-Regression & Safeguards (Verify Exact Behavior Before Reporting)**:
+    - **New additions must never break existing functionality**: before adding any feature, shortcut, UI control, or layout change, inspect existing keybindings, signals, layout indices, and workflows to preserve backward compatibility.
     - Never report a fix or feature as working until you have actually executed and verified the **exact user-requested end-to-end behavior** (not just AST checks or partial helpers).
     - For UI/layout/preview changes (e.g., PDF centered fit-width on LaTeX compile, scrollbars, geometry, themes), run a headless Qt (`QT_QPA_PLATFORM=offscreen`) end-to-end check asserting the actual widget geometry, alignment, and scrollbar bounds with realistic saved settings before reporting success.
     - Whenever a bug or issue is found and fixed, **add a targeted regression test** (with isolated state/`QSettings`) so it never recurs.
