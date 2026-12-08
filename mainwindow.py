@@ -69,6 +69,7 @@ def _is_ctrl_enter_event(event, platform_name: str | None = None) -> bool:
 
 
 class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, TexProMixin, ThemeManagerMixin, CollabDialogsMixin):
+    _offline_presence_ready = pyqtSignal(str, list)
     """Main application window for AgyEditor."""
 
     @property
@@ -198,6 +199,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.project_sync.chat_history_received.connect(self._on_project_chat_history)
         self._offline_online_users: dict[str, list[str]] = {}
         self._offline_presence_last_poll: dict[str, float] = {}
+        self._offline_presence_ready.connect(self._apply_offline_presence)
         self._chat_unread = 0
         self._offline_presence_timer = QTimer(self)
         self._offline_presence_timer.setInterval(30000)
@@ -346,6 +348,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_file_search_proj = QAction("Open / &Search in Project...", self)
         act_file_search_proj.triggered.connect(self.find_in_project)
         file_menu.addAction(act_file_search_proj)
+
+        act_file_join_shared = QAction("&Join Shared Project...", self)
+        act_file_join_shared.setStatusTip("Join a shared document or project using an invite link")
+        act_file_join_shared.triggered.connect(self.collab_one_click_join)
+        file_menu.addAction(act_file_join_shared)
+
+        act_file_my_shared = QAction("My Shared &Projects...", self)
+        act_file_my_shared.setStatusTip("List all local shared projects and open or join them in one click")
+        act_file_my_shared.triggered.connect(self.show_shared_projects_dialog)
+        file_menu.addAction(act_file_my_shared)
 
         act_diff = QAction("&Compare with File (Diff)...", self)
         act_diff.triggered.connect(self.compare_with_file)
@@ -813,6 +825,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_shared_list.setStatusTip("List all local shared projects and open or join them in one click")
         act_shared_list.triggered.connect(self.show_shared_projects_dialog)
         tools_menu.addAction(act_shared_list)
+
+        act_collab_name = QAction("Set Collaboration Display &Name...", self)
+        act_collab_name.setStatusTip("Change the name shown to collaborators online")
+        act_collab_name.triggered.connect(self.set_collab_display_name)
+        tools_menu.addAction(act_collab_name)
 
         act_collab_copy = QAction("&Copy Invite Link", self)
         act_collab_copy.setStatusTip("Copy the active collaboration invite link to the clipboard")
@@ -1365,6 +1382,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.run_button.hide()
         if hasattr(self, "live_section_button"):
             self.live_section_button.setVisible(bool(is_tex))
+        if hasattr(self, "auto_compile_button"):
+            self.auto_compile_button.setVisible(bool(is_tex))
         if hasattr(self, "agymolden_button"):
             self.agymolden_button.setVisible(bool(qm_code or is_qm_out or is_chem_struct))
         if hasattr(self, "visual_button"):
@@ -1437,6 +1456,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.live_section_button.toggled.connect(self.toggle_live_region_compile)
         self.live_section_button.hide()
 
+        self.auto_compile_button = QPushButton("Auto-Compile: Off")
+        self.auto_compile_button.setFlat(True)
+        self.auto_compile_button.setCheckable(True)
+        self.auto_compile_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.auto_compile_button.setToolTip("Auto-compile LaTeX PDF on save or 15s after you stop typing")
+        self.auto_compile_button.toggled.connect(self._on_auto_compile_toggled)
+        if hasattr(self, "act_auto_compile"):
+            self.act_auto_compile.toggled.connect(self._on_auto_compile_toggled)
+        self.auto_compile_button.hide()
+
         from collab_project import PresenceBar
         self.presence_bar = PresenceBar(self)
         self.presence_bar.user_clicked.connect(self._jump_to_collaborator)
@@ -1476,6 +1505,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         sb.addPermanentWidget(self.run_button)
         sb.addPermanentWidget(self.live_section_button)
+        sb.addPermanentWidget(self.auto_compile_button)
         sb.addPermanentWidget(self.agymolden_button)
         sb.addPermanentWidget(self.collab_button)
         sb.addPermanentWidget(self.comments_button)
@@ -1491,6 +1521,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         ed.cursorPositionChanged.connect(self._schedule_collab_cursor)
         ed.modificationChanged.connect(self._update_title)
         ed.textChanged.connect(lambda: self._live_region_timer.start() if getattr(self, "act_live_region", None) and self.act_live_region.isChecked() else None)
+        ed.textChanged.connect(self._schedule_auto_compile_idle)
         ed.textChanged.connect(self._schedule_tex_word_count)
         ed.mode_changed.connect(self._on_mode_changed)
         ed.status_message.connect(self.statusBar().showMessage)
@@ -2132,6 +2163,42 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             btn.setText("▶ Run")
             btn.setToolTip("Run / Compile / Preview active document (Ctrl+Enter)")
 
+    def _schedule_auto_compile_idle(self) -> None:
+        if not getattr(self, "act_auto_compile", None) or not self.act_auto_compile.isChecked():
+            return
+        if self.current_file is None or self.current_file.suffix.lower() not in (".tex", ".ltx", ".dtx"):
+            return
+        if not hasattr(self, "_auto_compile_idle_timer"):
+            self._auto_compile_idle_timer = QTimer(self)
+            self._auto_compile_idle_timer.setSingleShot(True)
+            self._auto_compile_idle_timer.setInterval(15000)
+            self._auto_compile_idle_timer.timeout.connect(self._on_auto_compile_idle_tick)
+        self._auto_compile_idle_timer.start()
+
+    def _on_auto_compile_idle_tick(self) -> None:
+        if not getattr(self, "act_auto_compile", None) or not self.act_auto_compile.isChecked():
+            return
+        if self.current_file is None or self.current_file.suffix.lower() not in (".tex", ".ltx", ".dtx"):
+            return
+        if not self.editor.document().isModified():
+            return
+        self.tex_compile_and_view(_from_auto=True)
+
+    def _on_auto_compile_toggled(self, checked: bool) -> None:
+        checked = bool(checked)
+        if not checked and hasattr(self, "_auto_compile_idle_timer"):
+            self._auto_compile_idle_timer.stop()
+        if hasattr(self, "act_auto_compile") and self.act_auto_compile.isChecked() != checked:
+            self.act_auto_compile.blockSignals(True)
+            self.act_auto_compile.setChecked(checked)
+            self.act_auto_compile.blockSignals(False)
+        if hasattr(self, "auto_compile_button"):
+            if self.auto_compile_button.isChecked() != checked:
+                self.auto_compile_button.blockSignals(True)
+                self.auto_compile_button.setChecked(checked)
+                self.auto_compile_button.blockSignals(False)
+            self.auto_compile_button.setText("Auto-Compile: On" if checked else "Auto-Compile: Off")
+
     def _on_run_button_clicked(self) -> None:
         from PyQt6.QtCore import QProcess
         proc = getattr(self, "_qm_process", None)
@@ -2228,6 +2295,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def _show_pdf_in_pane(self, pdf_path: Path, consolidate: bool = True, cleanup_source_dir: str | None = None) -> None:
         self.md_preview.hide()
+        same_pdf_open = (
+            self.pdf_preview.isVisible()
+            and self.pdf_preview.current_pdf_path is not None
+            and Path(self.pdf_preview.current_pdf_path).resolve() == Path(pdf_path).resolve()
+        )
+        saved_pdf_v = self.pdf_preview.verticalScrollBar().value() if same_pdf_open else None
+        saved_pdf_h = self.pdf_preview.horizontalScrollBar().value() if same_pdf_open else None
+        saved_ed_v = self.editor.verticalScrollBar().value() if hasattr(self, "editor") else None
         if consolidate:
             self._consolidate_vertical_panes_to_tabs()
 
@@ -2241,13 +2316,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             def _after_layout() -> None:
                 self._set_preview_half_window(self.pdf_preview)
                 self._render_pdf_pages()
-                # Scroll PDF straight to the cursor's location so the user can read what they are writing
-                if hasattr(self, "editor") and self.current_file and self.current_file.suffix.lower() in (".tex", ".ltx", ".dtx"):
+                # Preserve source editor scroll position
+                if saved_ed_v is not None and hasattr(self, "editor"):
+                    ed_sb = self.editor.verticalScrollBar()
+                    ed_sb.setValue(min(saved_ed_v, ed_sb.maximum()))
+                # Preserve PDF/visual scroll position when recompiling the same PDF;
+                # only jump via SyncTeX when opening a PDF for the first time.
+                if same_pdf_open and saved_pdf_v is not None:
+                    sb = self.pdf_preview.verticalScrollBar()
+                    sb.setValue(min(saved_pdf_v, sb.maximum()))
+                    if saved_pdf_h is not None:
+                        hsb = self.pdf_preview.horizontalScrollBar()
+                        hsb.setValue(min(saved_pdf_h, hsb.maximum()))
+                elif hasattr(self, "editor") and self.current_file and self.current_file.suffix.lower() in (".tex", ".ltx", ".dtx"):
                     c = self.editor.textCursor()
                     if not cleanup_source_dir and hasattr(self, "tex_synctex_jump"):
                         self.tex_synctex_jump(c.blockNumber() + 1, c.positionInBlock() + 1)
                     else:
-                        # For region/section snippet preview, scroll proportionally to cursor position in snippet
                         sb = self.pdf_preview.verticalScrollBar()
                         total_blocks = max(1, self.editor.blockCount())
                         frac = min(1.0, max(0.0, c.blockNumber() / total_blocks))
@@ -4664,6 +4749,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if isinstance(wg, list) and len(wg) == 4 and all(isinstance(v, int) for v in wg):
             if wg[2] >= 400 and wg[3] >= 300:
                 self.resize(wg[2], wg[3])
+        if isinstance(data.get("collab_user"), str) and data["collab_user"].strip():
+            self._last_collab_user = data["collab_user"].strip()
         if isinstance(data.get("collab_file_links"), dict):
             self._collab_file_links = dict(data["collab_file_links"])
         if isinstance(data.get("known_shared_projects"), list):
@@ -4674,6 +4761,36 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._refresh_recent_menu()
         self._sync_collab_menu_state()
         self._update_shared_doc_banner()
+
+    def set_collab_display_name(self) -> None:
+        """Prompt the user to set the display name shown to collaborators online."""
+        cur = self._collab_user()
+        name, ok = QInputDialog.getText(
+            self,
+            "Collaboration Display Name",
+            "Name shown to collaborators online:",
+            text=cur,
+        )
+        if not ok:
+            return
+        name = name.strip()
+        if not name:
+            return
+        self._last_collab_user = name
+        try:
+            p = self._prefs_path()
+            data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+            data["collab_user"] = name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except (OSError, json.JSONDecodeError):
+            pass
+        if self.collab.is_connected() or self.project_sync.is_active():
+            self.statusBar().showMessage(
+                f"Display name set to '{name}' (re-join session to broadcast new name)", 5000
+            )
+        else:
+            self.statusBar().showMessage(f"Collaboration display name set to '{name}'", 4000)
 
     def _discover_shared_projects(self) -> list[dict]:
         """Discover all local shared project folders from saved list, recent files, and collab links."""
@@ -4865,7 +4982,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         def _worker() -> None:
             users = fetch_offline_presence(server, proj, timeout=3.0)
             names = sorted({str(u.get("name", "")).strip() for u in users if u.get("name")})
-            QTimer.singleShot(0, lambda p=proj, ns=names: self._apply_offline_presence(p, ns))
+            self._offline_presence_ready.emit(proj, names)
 
         threading.Thread(target=_worker, daemon=True).start()
 

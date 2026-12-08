@@ -510,7 +510,11 @@ class LivePreviewMixin:
     def _render_preview(self) -> None:
         self._current_preview_source = self.current_file
         vbar = self.md_preview.verticalScrollBar()
+        hbar = self.md_preview.horizontalScrollBar()
         saved_scroll = vbar.value()
+        saved_hscroll = hbar.value()
+        ed_vbar = self.editor.verticalScrollBar() if hasattr(self, "editor") else None
+        saved_ed_v = ed_vbar.value() if ed_vbar is not None else None
         prev_guard = getattr(self, "_sync_guard", False)
         self._sync_guard = True
         try:
@@ -568,6 +572,9 @@ class LivePreviewMixin:
             if hasattr(self.md_preview, "_apply_zoom_font"):
                 self.md_preview._apply_zoom_font()
             vbar.setValue(min(saved_scroll, vbar.maximum()))
+            hbar.setValue(min(saved_hscroll, hbar.maximum()))
+            if ed_vbar is not None and saved_ed_v is not None:
+                ed_vbar.setValue(min(saved_ed_v, ed_vbar.maximum()))
         finally:
             self._sync_guard = prev_guard
 
