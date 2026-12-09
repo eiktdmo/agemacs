@@ -885,8 +885,37 @@ class TexToolsMixin:
                     target_x = w.x() + x_offset - self.pdf_preview.viewport().width() // 2
                     hbar.setValue(max(hbar.minimum(), min(hbar.maximum(), target_x)))
                 if flash and hasattr(self.pdf_preview, "flash_position"):
-                    self.pdf_preview.flash_position(page_idx, y_ratio if m_y else 0.5)
+                    self.pdf_preview.flash_position(page_idx, y_ratio if m_y else 0.5,
+                                                    rect=self._synctex_line_rect(res.stdout, page_idx, w))
                 self.statusBar().showMessage(f"SyncTeX -> Page {page_idx}", 2000)
+
+    def _synctex_line_rect(self, out: str, page_idx: int, w) -> tuple[float, float, float, float] | None:
+        """Union of the SyncTeX boxes (h, v=baseline, W, H) on page_idx, as page fractions:
+        exactly the PDF lines produced by the source line, in their own column."""
+        if not isinstance(w, _PdfPageLabel) or w.orig_h <= 0 or w.orig_w <= 0:
+            return None
+        render_dpi = float(getattr(self.pdf_preview, "dpi", None) or self._pdf_dpi or 200)
+        pw, ph = w.orig_w * 72.0 / render_dpi, w.orig_h * 72.0 / render_dpi
+        boxes = []
+        for rec in out.split("Output:")[1:]:
+            vals = dict(re.findall(r"^(Page|h|v|W|H):([-\d.]+)", rec, re.M))
+            try:
+                if int(float(vals["Page"])) != page_idx:
+                    continue
+                h, v, bw, bh = (float(vals[k]) for k in ("h", "v", "W", "H"))
+            except (KeyError, ValueError):
+                continue
+            if bw <= 0 or bh <= 0:
+                continue
+            boxes.append((h, v - bh, h + bw, v + 0.3 * bh))  # 0.3 H below the baseline: descenders
+        if not boxes:
+            return None
+        x0 = min(b[0] for b in boxes); y0 = min(b[1] for b in boxes)
+        x1 = max(b[2] for b in boxes); y1 = max(b[3] for b in boxes)
+        if (y1 - y0) > 0.25 * ph:  # a whole float/paragraph box: not a useful line highlight
+            return None
+        clamp = lambda t: max(0.0, min(1.0, t))
+        return (clamp(x0 / pw), clamp(y0 / ph), clamp(x1 / pw), clamp(y1 / ph))
 
     def _synctex_reverse_lookup(self, page_num: int, xr: float, yr: float) -> tuple[Path | None, int | None, Path | None]:
         target = self._resolve_tex_root()

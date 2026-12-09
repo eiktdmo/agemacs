@@ -396,8 +396,10 @@ class PdfViewerPane(QScrollArea):
         self.render_pages()
         self.horizontalScrollBar().setValue(0)
 
-    def flash_position(self, page_num: int, yr: float = 0.5, duration_ms: int = 2500) -> None:
-        """Briefly highlight a horizontal band on page_num at relative y (0..1) for duration_ms."""
+    def flash_position(self, page_num: int, yr: float = 0.5, duration_ms: int = 2500,
+                       rect: tuple[float, float, float, float] | None = None) -> None:
+        """Briefly highlight page_num. With rect = (x0, y0, x1, y1) as page fractions (from
+        SyncTeX's boxes) the band covers exactly those text lines; otherwise a band at yr."""
         from PyQt6.QtCore import QTimer
         idx = page_num  # 0 is toolbar widget; pages are 1..N
         if idx < 1 or idx >= self.pdf_layout.count():
@@ -421,9 +423,22 @@ class PdfViewerPane(QScrollArea):
             self._flash_timer = QTimer(self)
             self._flash_timer.setSingleShot(True)
             self._flash_timer.timeout.connect(lambda: self._flash_band.hide() if getattr(self, "_flash_band", None) else None)
-        h_band = max(18, int(lbl.height() * 0.025))
-        y_pos = max(0, min(lbl.height() - h_band, int(lbl.height() * yr) - h_band // 2))
-        band.setGeometry(0, y_pos, lbl.width(), h_band)
+        if rect is not None:
+            x0, y0, x1, y1 = rect
+            if self.fit_width_mode:  # the label shows only the cropped horizontal range
+                lf, rf = self._crop_box
+                span = max(1e-6, rf - lf)
+                x0, x1 = (x0 - lf) / span, (x1 - lf) / span
+            pad = 3
+            bx = max(0, int(x0 * lbl.width()) - pad)
+            by = max(0, int(y0 * lbl.height()) - pad)
+            bw = min(lbl.width() - bx, int((x1 - x0) * lbl.width()) + 2 * pad)
+            bh = min(lbl.height() - by, max(8, int((y1 - y0) * lbl.height()) + 2 * pad))
+            band.setGeometry(bx, by, bw, bh)
+        else:
+            h_band = max(18, int(lbl.height() * 0.025))
+            y_pos = max(0, min(lbl.height() - h_band, int(lbl.height() * yr) - h_band // 2))
+            band.setGeometry(0, y_pos, lbl.width(), h_band)
         band.show()
         self._flash_timer.start(min(duration_ms, 1800))
 
