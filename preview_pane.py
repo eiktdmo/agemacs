@@ -34,19 +34,122 @@ _LATEX_SYMBOLS = {
     r"\neq": "≠", r"\leq": "≤", r"\geq": "≥", r"\infty": "∞", r"\partial": "∂",
     r"\nabla": "∇", r"\sum": "∑", r"\prod": "∏", r"\int": "∫", r"\sqrt": "√",
     r"\rightarrow": "→", r"\leftarrow": "←", r"\Rightarrow": "⇒", r"\in": "∈",
+    r"\to": "→", r"\mapsto": "↦", r"\leftrightarrow": "↔", r"\Leftrightarrow": "⇔",
+    r"\implies": "⇒", r"\iff": "⇔", r"\le": "≤", r"\ge": "≥", r"\ne": "≠",
+    r"\ll": "≪", r"\gg": "≫", r"\dagger": "†", r"\langle": "⟨", r"\rangle": "⟩",
+    r"\oplus": "⊕", r"\otimes": "⊗", r"\circ": "∘", r"\bullet": "•", r"\star": "⋆",
+    r"\ldots": "…", r"\dots": "…", r"\cdots": "⋯", r"\forall": "∀", r"\exists": "∃",
+    r"\propto": "∝", r"\equiv": "≡", r"\sim": "∼", r"\simeq": "≃", r"\cong": "≅",
+    r"\subset": "⊂", r"\subseteq": "⊆", r"\cup": "∪", r"\cap": "∩", r"\emptyset": "∅",
+    r"\hbar": "ℏ", r"\ell": "ℓ", r"\Re": "ℜ", r"\Im": "ℑ",
 }
+
+
+def _find_balanced_brace(s: str, start: int) -> int:
+    """Return index of matching '}' for '{' at *start*, or -1 if unbalanced."""
+    if start >= len(s) or s[start] != "{":
+        return -1
+    depth = 0
+    for i in range(start, len(s)):
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _replace_latex_frac(s: str) -> str:
+    """Replace \\frac{num}{den} (including nested braces) with (num)/(den)."""
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if s.startswith(r"\frac", i) and (i + 5 < n and s[i + 5] in "{ "):
+            j = i + 5
+            while j < n and s[j] == " ":
+                j += 1
+            end1 = _find_balanced_brace(s, j)
+            if end1 != -1:
+                k = end1 + 1
+                while k < n and s[k] == " ":
+                    k += 1
+                end2 = _find_balanced_brace(s, k)
+                if end2 != -1:
+                    num = _replace_latex_frac(s[j + 1 : end1])
+                    den = _replace_latex_frac(s[k + 1 : end2])
+                    out.append(f"({num})/({den})")
+                    i = end2 + 1
+                    continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
+
+
+def _replace_latex_cmd_1(s: str, cmd: str, fn) -> str:
+    """Replace balanced-brace \\cmd{arg} (and optional spaces) using *fn(arg)*."""
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    clen = len(cmd)
+    while i < n:
+        if s.startswith(cmd, i):
+            j = i + clen
+            if j < n and s[j].isalpha():
+                out.append(s[i])
+                i += 1
+                continue
+            while j < n and s[j] == " ":
+                j += 1
+            end = _find_balanced_brace(s, j)
+            if end != -1:
+                inner = _replace_latex_cmd_1(s[j + 1 : end], cmd, fn)
+                out.append(fn(inner))
+                i = end + 1
+                continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
 
 
 def _latex_math_to_html(expr: str) -> str:
     s = html.escape(expr.strip())
+    s = re.sub(r"\\(?:displaystyle|textstyle|nonumber|notag)\b", "", s)
+    s = _replace_latex_cmd_1(s, r"\label", lambda _a: "")
+    s = _replace_latex_cmd_1(s, r"\tag", lambda a: f" ({a})")
+    for env in ("cases", "pmatrix", "bmatrix", "vmatrix", "matrix", "aligned", "split"):
+        s = re.sub(rf"\\begin\{{{env}\}}", "", s)
+        s = re.sub(rf"\\end\{{{env}\}}", "", s)
+    s = re.sub(r"\\begin\{array\}\{[^}]*\}", "", s)
+    s = re.sub(r"\\end\{array\}", "", s)
+    s = re.sub(r"\\\\\s*", "<br/>", s)
+    s = s.replace("&amp;", "  ")
+    s = re.sub(r"\\(?:left|right)\s*([()\[\]|.])", lambda m: "" if m.group(1) == "." else m.group(1), s)
+    s = re.sub(r"\\(?:left|right)\s*\\([{}])", r"\1", s)
+    s = s.replace(r"\{", "{").replace(r"\}", "}")
+    s = re.sub(r"\\(?:qquad|quad)\b", "  ", s)
+    s = re.sub(r"\\[,;:!]", " ", s)
+    s = _replace_latex_frac(s)
+    s = re.sub(r"\\sqrt\[([^\]]+)\]\{([^}]*)\}", r"<sup>\1</sup>√(\2)", s)
+    s = _replace_latex_cmd_1(s, r"\sqrt", lambda a: f"√({a})")
+    s = _replace_latex_cmd_1(s, r"\bra", lambda a: f"⟨{a}|")
+    s = _replace_latex_cmd_1(s, r"\ket", lambda a: f"|{a}⟩")
+    s = _replace_latex_cmd_1(s, r"\braket", lambda a: f"⟨{a}⟩")
     for cmd, sym in _LATEX_SYMBOLS.items():
         s = re.sub(re.escape(cmd) + r"(?![a-zA-Z])", sym, s)
-    s = re.sub(r"\\(?:text|mathrm|textrm|mathcal|operatorname)\{([^}]*)\}", r"\1", s)
-    s = re.sub(r"\\(?:mathbf|textbf)\{([^}]*)\}", r"<b>\1</b>", s)
-    s = re.sub(r"\\frac\{([^}]*)\}\{([^}]*)\}", r"(\1)/(\2)", s)
-    s = re.sub(r"\^\{([^}]*)\}", r"<sup>\1</sup>", s)
+    for fn_name in ("sin", "cos", "tan", "exp", "ln", "log", "lim", "max", "min", "det", "Tr", "arg", "sup", "inf"):
+        s = re.sub(rf"\\{fn_name}(?![a-zA-Z])", fn_name, s)
+    for cmd, comb in ((r"\hat", "\u0302"), (r"\bar", "\u0304"), (r"\vec", "\u20d7"), (r"\tilde", "\u0303"), (r"\dot", "\u0307")):
+        s = _replace_latex_cmd_1(s, cmd, lambda a, c=comb: f"{a}{c}")
+        s = re.sub(re.escape(cmd) + r"\s+([a-zA-Z])", lambda m, c=comb: f"{m.group(1)}{c}", s)
+    for txt_cmd in (r"\text", r"\mathrm", r"\textrm", r"\mathcal", r"\mathbb", r"\operatorname"):
+        s = _replace_latex_cmd_1(s, txt_cmd, lambda a: a)
+    for bold_cmd in (r"\mathbf", r"\textbf", r"\boldsymbol", r"\bm"):
+        s = _replace_latex_cmd_1(s, bold_cmd, lambda a: f"<b>{a}</b>")
+    s = _replace_latex_cmd_1(s, "^", lambda a: f"<sup>{a}</sup>")
     s = re.sub(r"\^([a-zA-Z0-9])", r"<sup>\1</sup>", s)
-    s = re.sub(r"_\{([^}]*)\}", r"<sub>\1</sub>", s)
+    s = _replace_latex_cmd_1(s, "_", lambda a: f"<sub>{a}</sub>")
     s = re.sub(r"_([a-zA-Z0-9])", r"<sub>\1</sub>", s)
     return f"<i>{s}</i>"
 
@@ -165,17 +268,40 @@ def preprocess_obsidian_markdown(text: str, base_dir: Path | None = None) -> str
 
 
 def _render_md_latex(text: str) -> str:
-    """Convert display ($$...$$, \\[...\\]) and inline ($...$, \\(...\\)) LaTeX math to HTML."""
+    """Convert display ($$...$$, \\[...\\], \\begin{equation}...) and inline ($...$, \\(...\\)) LaTeX math to HTML."""
+    code_slots: list[str] = []
+
+    def _stash_code(m: re.Match) -> str:
+        idx = len(code_slots)
+        code_slots.append(m.group(0))
+        return f"\x00CODE{idx}\x00"
+
+    out = re.sub(r"```[\s\S]*?```|`[^`\n]+`", _stash_code, text)
+
+    def _display_block(raw: str) -> str:
+        return f"\n\n<div align='center' style='margin:6px 0;'>{_latex_math_to_html(raw)}</div>\n\n"
+
+    out = re.sub(
+        r"\\begin\{(equation|align|gather|multline|eqnarray)\*?\}([\s\S]+?)\\end\{\1\*?\}",
+        lambda m: _display_block(m.group(2) or ""),
+        out,
+    )
     out = re.sub(
         r"\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]",
-        lambda m: f"<div align='center' style='margin:6px 0;'>{_latex_math_to_html(m.group(1) or m.group(2) or '')}</div>",
-        text,
+        lambda m: _display_block(m.group(1) or m.group(2) or ""),
+        out,
     )
     out = re.sub(
         r"(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)|\\\((.+?)\\\)",
         lambda m: _latex_math_to_html(m.group(1) or m.group(2) or ""),
         out,
     )
+    out = _replace_latex_cmd_1(out, r"\textbf", lambda a: f"**{a}**")
+    out = _replace_latex_cmd_1(out, r"\textit", lambda a: f"*{a}*")
+    out = _replace_latex_cmd_1(out, r"\emph", lambda a: f"*{a}*")
+    out = _replace_latex_cmd_1(out, r"\texttt", lambda a: f"`{a}`")
+    for idx, code in enumerate(code_slots):
+        out = out.replace(f"\x00CODE{idx}\x00", code)
     return out
 
 
@@ -510,7 +636,11 @@ class LivePreviewMixin:
     def _render_preview(self) -> None:
         self._current_preview_source = self.current_file
         vbar = self.md_preview.verticalScrollBar()
+        hbar = self.md_preview.horizontalScrollBar()
         saved_scroll = vbar.value()
+        saved_hscroll = hbar.value()
+        ed_vbar = self.editor.verticalScrollBar() if hasattr(self, "editor") else None
+        saved_ed_v = ed_vbar.value() if ed_vbar is not None else None
         prev_guard = getattr(self, "_sync_guard", False)
         self._sync_guard = True
         try:
@@ -568,6 +698,9 @@ class LivePreviewMixin:
             if hasattr(self.md_preview, "_apply_zoom_font"):
                 self.md_preview._apply_zoom_font()
             vbar.setValue(min(saved_scroll, vbar.maximum()))
+            hbar.setValue(min(saved_hscroll, hbar.maximum()))
+            if ed_vbar is not None and saved_ed_v is not None:
+                ed_vbar.setValue(min(saved_ed_v, ed_vbar.maximum()))
         finally:
             self._sync_guard = prev_guard
 

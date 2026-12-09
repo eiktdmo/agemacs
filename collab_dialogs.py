@@ -388,11 +388,22 @@ class CollabDialogsMixin:
         clip = (QApplication.clipboard().text() or "").strip()
         clip_norm = CollabClient.normalize_target(clip)
         is_clip_invite = " " not in clip and (CollabClient.is_ws_target(clip_norm) or (":" in clip and "/" in clip))
-        last_host = getattr(self, "_last_collab_host", "")
-        default_invite = clip if is_clip_invite else (
-            last_host if CollabClient.is_ws_target(CollabClient.normalize_target(last_host))
-            else f"{last_host}/{getattr(self, '_last_collab_room', '')}".strip("/")
-        )
+        info = self._shared_info_for_path(self.current_file) if hasattr(self, "_shared_info_for_path") else None
+        if info and info.get("server") and info.get("room"):
+            _saved_invite = f"{info['server'].rstrip('/')}/{info['room'].lstrip('/')}"
+        else:
+            last_host = getattr(self, "_last_collab_host", "")
+            last_room = getattr(self, "_last_collab_room", "")
+            if CollabClient.is_ws_target(CollabClient.normalize_target(last_host)):
+                from urllib.parse import urlparse
+                _p = urlparse(CollabClient.normalize_target(last_host))
+                if not _p.path.strip("/") and last_room:
+                    _saved_invite = f"{last_host.rstrip('/')}/{last_room.lstrip('/')}"
+                else:
+                    _saved_invite = last_host
+            else:
+                _saved_invite = f"{last_host}/{last_room}".strip("/")
+        default_invite = clip if is_clip_invite else _saved_invite
         dlg = QDialog(self)
         dlg.setWindowTitle("Join Shared Session")
         lay = QVBoxLayout(dlg)
@@ -443,6 +454,16 @@ class CollabDialogsMixin:
                 return
             self._collab_project = {"root": root, "id": project_id, "server": server}
             self._pending_project_open = {"root": root, "rel": rel, "server": server, "room": room, "user": user}
+            self._last_collab_host = server
+            self._last_collab_room = room
+            self._last_collab_user = user
+            known = list(getattr(self, "_known_shared_projects", []))
+            r_str = str(root)
+            if r_str not in known:
+                known.append(r_str)
+                self._known_shared_projects = known
+            if hasattr(self, "save_preferences"):
+                self.save_preferences()
             self.project_sync.live_paths = {rel}
             self.project_sync.start(server, project_id, root, user)
             self.statusBar().showMessage(f"Collab: downloading project '{project_id}'...", 5000)
