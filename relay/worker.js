@@ -16,6 +16,112 @@
 //   server -> others  file_changed {path,sha,size,by}
 
 const PROTO = 2;
+const OT_LOG = 4000;
+
+// ---- Operational transform: line-for-line copy of collab_ot.py (keep them in step).
+// An edit is a list of ["i", pos, text] / ["d", pos, n], applied in order.
+export function otNormalize(ops) {
+  if (!Array.isArray(ops)) throw new Error("bad op");
+  const out = [];
+  for (const op of ops) {
+    if (!Array.isArray(op) || op.length !== 3) throw new Error("bad op");
+    const pos = Number(op[1]);
+    if (!Number.isInteger(pos) || pos < 0) throw new Error("bad op");
+    if (op[0] === "i") {
+      if (typeof op[2] !== "string") throw new Error("bad op");
+      if (op[2].length) out.push(["i", pos, op[2]]);
+    } else if (op[0] === "d") {
+      const n = Number(op[2]);
+      if (!Number.isInteger(n) || n < 0) throw new Error("bad op");
+      if (n) out.push(["d", pos, n]);
+    } else throw new Error("bad op");
+  }
+  return out;
+}
+
+export function otApply(text, ops, strict = false) {
+  for (const [kind, p0, arg] of ops) {
+    if (strict && p0 > text.length) throw new Error("op out of range");
+    const pos = Math.min(p0, text.length);
+    if (kind === "i") text = text.slice(0, pos) + arg + text.slice(pos);
+    else {
+      if (strict && pos + arg > text.length) throw new Error("op out of range");
+      text = text.slice(0, pos) + text.slice(pos + arg);
+    }
+  }
+  return text;
+}
+
+const otDels = (ops) => ops.filter((op) => op[2] > 0);
+
+function otPair(a, b) {
+  if (a[0] === "i" && b[0] === "i") {
+    if (a[1] < b[1]) return [[a], [["i", b[1] + a[2].length, b[2]]]];
+    return [[["i", a[1] + b[2].length, a[2]]], [b]];
+  }
+  if (a[0] === "i") {
+    const [, ap, s] = a, [, bp, bn] = b;
+    if (ap <= bp) return [[a], [["d", bp + s.length, bn]]];
+    if (ap >= bp + bn) return [[["i", ap - bn, s]], [b]];
+    return [[["i", bp, s]], otDels([["d", bp, ap - bp], ["d", bp + s.length, bp + bn - ap]])];
+  }
+  if (b[0] === "i") {
+    const [, ap, an] = a, [, bp, s] = b;
+    if (bp <= ap) return [[["d", ap + s.length, an]], [b]];
+    if (bp >= ap + an) return [[a], [["i", bp - an, s]]];
+    return [otDels([["d", ap, bp - ap], ["d", ap + s.length, ap + an - bp]]), [["i", ap, s]]];
+  }
+  const a0 = a[1], a1 = a[1] + a[2], b0 = b[1], b1 = b[1] + b[2];
+  const mp = (x, s, e) => (x <= s ? x : x < e ? s : x - (e - s));
+  const ov = Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+  return [otDels([["d", mp(a0, b0, b1), a[2] - ov]]), otDels([["d", mp(b0, a0, a1), b[2] - ov]])];
+}
+
+function otMulti(x, bl) {
+  let xs = [x];
+  const out = [];
+  for (const b of bl) {
+    const nxs = [];
+    let cur = [b];
+    for (const y of xs) {
+      if (!cur.length) { nxs.push(y); continue; }
+      const [ys, c2] = cur.length === 1 ? otPair(y, cur[0]) : otMulti(y, cur);
+      cur = c2;
+      nxs.push(...ys);
+    }
+    xs = nxs;
+    out.push(...cur);
+  }
+  return [xs, out];
+}
+
+export function otTransform(A, B) {
+  const outA = [];
+  for (const a of A) {
+    let pa = [a];
+    const newB = [];
+    for (const b of B) {
+      let bl = [b];
+      const na = [];
+      for (const x of pa) {
+        if (!bl.length) { na.push(x); continue; }
+        const [xs, b2] = bl.length === 1 ? otPair(x, bl[0]) : otMulti(x, bl);
+        bl = b2;
+        na.push(...xs);
+      }
+      pa = na;
+      newB.push(...bl);
+    }
+    outA.push(...pa);
+    B = newB;
+  }
+  return [outA, B];
+}
+
+export async function otHash(text) {
+  const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("").slice(0, 16);
+}
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 export default {
@@ -49,6 +155,8 @@ export class CollabRoom {
     this.state = state;
     this.sessions = new Map(); // ws -> {cid, name, path, line, col}
     this.text = null;
+    this.rev = null;  // number of the last accepted edit (stored with the text)
+    this.log = [];    // [rev, ops | null] recent accepted edits, in memory only
     this.uploads = new Map(); // `${path}\n${sha}` -> received chunk count
   }
 
@@ -59,15 +167,62 @@ export class CollabRoom {
     return this.text;
   }
 
-  async _saveText(val) {
+  async _getRev() {
+    if (this.rev === null) this.rev = (await this.state.storage.get("rev")) || 0;
+    return this.rev;
+  }
+
+  async _saveText(val, logged) {
+    await this._getRev();
     this.text = val;
     this.textTs = Date.now();
-    await this.state.storage.put({ text: val, text_ts: this.textTs });
+    this.rev += 1;
+    this.log.push([this.rev, logged === undefined ? null : logged]);
+    if (this.log.length > OT_LOG) this.log.splice(0, this.log.length - OT_LOG);
+    await this.state.storage.put({ text: val, text_ts: this.textTs, rev: this.rev });
+  }
+
+  // Place a client's edits made at rev `base`; null when they can no longer be placed.
+  _otSubmit(cur, base, ops) {
+    try { ops = otNormalize(ops); } catch { return null; }
+    base = Number(base);
+    if (!Number.isInteger(base) || base > this.rev) return null;
+    if (base < this.rev) {
+      if (!this.log.length || this.log[0][0] > base + 1) return null;
+      for (const [rev, logged] of this.log) {
+        if (rev <= base) continue;
+        if (logged === null) return null;
+        ops = otTransform(ops, logged)[0];
+      }
+    }
+    try { return [ops, otApply(cur, ops, true)]; } catch { return null; }
+  }
+
+  async _syncMsg(resync = false, by = "") {
+    const text = await this._getText();
+    const ts = this.textTs ?? ((await this.state.storage.get("text_ts")) || 0);
+    const msg = { type: "sync", text, ts, rev: await this._getRev() };
+    if (resync) msg.resync = true;
+    if (by) msg.by = by;
+    return msg;
+  }
+
+  // Numbered edits to new clients; plain deltas (one per primitive) to older ones.
+  _fanoutOps(from, ops, name, line, col, h, legacyMsg) {
+    const fresh = JSON.stringify({ type: "ops", rev: this.rev, ops, sender: name, line, col, h });
+    for (const [peer, pinfo] of this.sessions) {
+      if (peer === from) continue;
+      if (pinfo.ot) this._send(peer, fresh);
+      else if (legacyMsg) this._send(peer, legacyMsg);
+      else for (const [kind, pos, arg] of ops) {
+        this._send(peer, { type: "delta", pos, removed: kind === "d" ? arg : 0, added: kind === "i" ? arg : "", sender: name, line, col });
+      }
+    }
   }
 
   _send(ws, obj) {
     try {
-      if (ws.readyState === 1) ws.send(JSON.stringify(obj));
+      if (ws.readyState === 1) ws.send(typeof obj === "string" ? obj : JSON.stringify(obj));
     } catch {}
   }
 
@@ -83,7 +238,7 @@ export class CollabRoom {
   _presence() {
     const users = [];
     for (const info of this.sessions.values()) {
-      if (info.name) users.push(info);
+      if (info.name) users.push({ cid: info.cid, name: info.name, path: info.path, line: info.line, col: info.col });
     }
     this._broadcast(null, { type: "presence", users });
   }
@@ -104,7 +259,9 @@ export class CollabRoom {
     server.accept();
     this.sessions.set(server, { cid: "", name: "", path: "", line: 1, col: 1 });
 
-    server.addEventListener("message", async (event) => {
+    // One message at a time per room, in arrival order: edits are numbered and must go out
+    // in the order they were accepted, even across the awaits below.
+    const handle = async (event) => {
       let msg;
       try {
         msg = JSON.parse(event.data);
@@ -117,31 +274,57 @@ export class CollabRoom {
         info.cid = String(msg.cid || "");
         info.name = String(msg.sender || "user").slice(0, 64);
         info.path = String(msg.path || msg.room || "");
-        this._send(server, { type: "hello", proto: PROTO, features: ["presence", "files", "focus", "chat"] });
+        info.ot = !!msg.ot;
+        this._send(server, { type: "hello", proto: PROTO, features: ["presence", "files", "focus", "chat", "ot"] });
         const chatHist = (await this.state.storage.get("chat_history")) || [];
         if (chatHist.length) {
           this._send(server, { type: "chat_history", messages: chatHist });
         }
         const cur = await this._getText();
-        if (cur !== null) {
-          const ts = this.textTs ?? ((await this.state.storage.get("text_ts")) || 0);
-          this._send(server, { type: "sync", text: cur, ts });
-        } else if (typeof msg.text === "string" && msg.text.length) {
+        if (cur === null && typeof msg.text === "string" && (msg.text.length || info.ot)) {
           await this._saveText(msg.text);
+          if (info.ot) this._send(server, await this._syncMsg());
+        } else if (cur !== null) {
+          this._send(server, await this._syncMsg());
         }
         this._presence();
-      } else if (mtype === "delta") {
-        const cur = (await this._getText()) ?? "";
-        const pos = Math.max(0, Math.min(Number(msg.pos || 0), cur.length));
-        const rem = Math.max(0, Number(msg.removed || 0));
-        const add = String(msg.added || "");
-        await this._saveText(cur.slice(0, pos) + add + cur.slice(pos + rem));
+      } else if (mtype === "ops") {
+        const cur = await this._getText();
+        await this._getRev();
+        const placed = cur === null ? null : this._otSubmit(cur, msg.rev, msg.ops);
+        if (!placed) {  // made against text we can no longer place: the client merges
+          if (cur !== null) this._send(server, await this._syncMsg(true));
+          return;
+        }
+        const [ops, text] = placed;
+        await this._saveText(text, ops);
         info.line = Number(msg.line || 1);
         info.col = Number(msg.col || 1);
-        this._broadcast(server, msg);
+        const h = await otHash(text);
+        this._send(server, { type: "ack", rev: this.rev, h });
+        this._fanoutOps(server, ops, info.name, info.line, info.col, h, null);
+      } else if (mtype === "resync") {
+        if ((await this._getText()) !== null) this._send(server, await this._syncMsg(true));
+      } else if (mtype === "delta") {  // older agemacs without edit numbering
+        const cur = (await this._getText()) ?? "";
+        const pos = Math.max(0, Math.min(Number(msg.pos || 0), cur.length));
+        const rem = Math.max(0, Math.min(Number(msg.removed || 0), cur.length - pos));
+        const add = String(msg.added || "");
+        const ops = [];
+        if (rem) ops.push(["d", pos, rem]);
+        if (add) ops.push(["i", pos, add]);
+        const text = cur.slice(0, pos) + add + cur.slice(pos + rem);
+        await this._saveText(text, ops);
+        info.line = Number(msg.line || 1);
+        info.col = Number(msg.col || 1);
+        this._fanoutOps(server, ops, info.name, info.line, info.col, await otHash(text), msg);
       } else if (mtype === "update") {
-        await this._saveText(String(msg.text || ""));
-        this._broadcast(server, msg);
+        await this._saveText(String(msg.text || ""), null);
+        const resync = JSON.stringify(await this._syncMsg(true, String(msg.sender || "")));
+        for (const [peer, pinfo] of this.sessions) {
+          if (peer === server) continue;
+          this._send(peer, pinfo.ot ? resync : msg);
+        }
       } else if (mtype === "cursor") {
         info.line = Number(msg.line || 1);
         info.col = Number(msg.col || 1);
@@ -208,9 +391,13 @@ export class CollabRoom {
           this._send(server, { type: "file_data", path, sha: meta.sha, size: meta.size, i, n: meta.n, data });
         }
       }
+    };
+    server.addEventListener("message", (event) => {
+      this.queue = (this.queue || Promise.resolve()).then(() => handle(event)).catch(() => {});
     });
 
     const cleanup = () => {
+      try { server.close(1000, "bye"); } catch {}  // answer the client's close handshake
       if (this.sessions.delete(server)) this._presence();
     };
     server.addEventListener("close", cleanup);

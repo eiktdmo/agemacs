@@ -160,7 +160,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python test_agemacs.py   # Run all 64+ offsc
 5. **Who is here**: coloured initials appear in the status bar for each collaborator. Hover to see their file and line; **click to jump to their cursor** (opening their file if needed).
 6. **Asynchronous workflow**:
    - Collaborators can edit anytime even when the host is offline; Cloudflare Durable Objects persist the latest text 24/7.
-   - When you return later, open the file and click **Tools → Quick Connect Collab** (or **Tools → 1-Click Share Document** on that file) to pull the latest cloud edits. If you have unsaved local edits, `agemacs` opens the cloud version side-by-side in a right pane so nothing is overwritten.
+   - When you return later, open the file and click **Join** (or **Push**, or **Tools → Quick Connect Collab**). agemacs remembers what you and the room last agreed on, so it merges without asking: only your side changed → your edits are sent; only theirs → you get theirs; different lines on both sides → both are kept. It asks only when you both changed the same lines (default **Merge Both**, with a backup copy of whatever is replaced).
+   - Typing at the same time is safe: the relay numbers every edit and shifts edits made against an older copy into place (operational transform, `collab_ot.py`), and each client checks its copy against the relay's after every edit. Older agemacs copies and older relays keep working with plain edits.
 
 ### B. Same Wi-Fi / LAN Mode (No Cloud Account Needed)
 - **Tools → 1-Click Share Document** without a relay URL offers **Share on LAN Only**: it starts `collab_server.py` locally and copies a `<lan-ip>:8765/<room>` invite code.
@@ -200,7 +201,7 @@ my-paper/
   - The document you have open is edited live; every other file syncs both ways when saved (and every ~15 s). If the same file changed on both sides, nothing is overwritten: the other person's copy is saved next to yours as `name.<user>-conflict.ext`.
   - The project id is kept in `.agemacs-collab.json` in the project folder, so sharing again later reuses the same invite. Switching to another `.tex` of the project moves the live session to that file.
   - Older agemacs versions can still join a single document's live session, but not the folder sync.
-- **Upgrading an existing relay**: folder sharing and presence need the updated relay. Redeploy once with **Tools → Set Cloud Relay URL → Run Setup in Terminal** (or `cd relay && npx wrangler deploy`); the URL does not change.
+- **Upgrading an existing relay**: folder sharing, presence and safe simultaneous typing need the updated relay. Redeploy once with **Tools → Set Cloud Relay URL → Run Setup in Terminal** (or `cd relay && npx wrangler deploy`); the URL does not change.
 
 ---
 

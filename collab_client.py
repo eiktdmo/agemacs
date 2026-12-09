@@ -1,8 +1,10 @@
 import json
 import uuid
-from PyQt6.QtCore import QObject, QUrl, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QAbstractSocket, QTcpSocket
 from PyQt6.QtWebSockets import QWebSocket
+
+from collab_ot import OTClient, normalize, text_hash
 
 
 class CollabClient(QObject):
@@ -13,6 +15,8 @@ class CollabClient(QObject):
     remote_cursor = pyqtSignal(str, int, int)  # sender, line, col
     status_changed = pyqtSignal(str)
     message = pyqtSignal(dict)  # protocol-2 messages: hello, presence, file_*, ...
+    remote_ops = pyqtSignal(list, str, int, int)  # numbered edits, already shifted for our text
+    legacy_mode = pyqtSignal()                    # the server does not number edits
     PROTO = 2
 
     def __init__(self, parent=None):
@@ -38,8 +42,25 @@ class CollabClient(QObject):
         self.cid = uuid.uuid4().hex[:12]  # distinguishes two users with the same name
         self.path = ""                    # project-relative path of the shared document
         self.server_proto = 0             # 0 until the server says hello (old relays never do)
+        # Edit numbering (collab_ot). Only the live-document client asks for it.
+        self.want_ot = False
+        self._closing = False
+        self.target_key = ""              # server + room: names the saved base text
+        self.mode = "pending"             # "pending" until hello, then "ot" or "legacy"
+        self.ot = OTClient()
+        self.sync_base: str | None = None  # our last known server text when a sync arrives
+        self.last_sync_resync = False
+        self.last_sync_by = ""
+        self._resync_asked = False
+        self._line, self._col = 1, 1
+        self._hello_timer = QTimer(self)
+        self._hello_timer.setSingleShot(True)
+        self._hello_timer.setInterval(2000)
+        self._hello_timer.timeout.connect(self._no_hello)
 
     def is_connected(self) -> bool:
+        if self._closing:  # leaving: nothing sent from now on could still arrive
+            return False
         if self._use_ws:
             return self.ws.state() == QAbstractSocket.SocketState.ConnectedState
         return self.socket.state() == QTcpSocket.SocketState.ConnectedState
@@ -62,9 +83,23 @@ class CollabClient(QObject):
             return "wss://" + raw
         return raw
 
+    def _reset_session(self) -> None:
+        self._closing = False
+        self.server_proto = 0
+        self.mode = "pending"
+        self.ot.reset(None, 0)
+        self.synced = False               # a sync (or a new room) told us the room text
+        self.sync_base = None
+        self._resync_asked = False
+
+    def _no_hello(self) -> None:
+        if self.mode == "pending" and self.is_connected():
+            self.mode = "legacy"
+            self.legacy_mode.emit()
+
     def connect_to_target(self, target: str, room: str, username: str, initial_text: str) -> None:
         raw = self.normalize_target(target)
-        self.server_proto = 0
+        self._reset_session()
         if self.is_ws_target(raw):
             if raw.lower().startswith("https://"):
                 raw = "wss://" + raw[8:]
@@ -72,6 +107,7 @@ class CollabClient(QObject):
                 raw = "ws://" + raw[7:]
             self._use_ws = True
             self.room = room
+            self.target_key = f"{raw.rstrip('/').lower()}|{room}"
             self.username = username
             self._initial_text = initial_text
             self.socket.abort()
@@ -85,8 +121,9 @@ class CollabClient(QObject):
 
     def connect_to_room(self, host: str, port: int, room: str, username: str, initial_text: str) -> None:
         self._use_ws = False
-        self.server_proto = 0
+        self._reset_session()
         self.room = room
+        self.target_key = f"{host.lower()}:{port}|{room}"
         self.username = username
         self._initial_text = initial_text
         self.ws.abort()
@@ -95,8 +132,12 @@ class CollabClient(QObject):
         self.status_changed.emit(f"Collab: Connecting to {host}:{port}...")
 
     def disconnect_room(self) -> None:
+        self._closing = True
+        self._hello_timer.stop()
         if self._use_ws:
             self.ws.close()
+            # Relays that never answer the close handshake would leave the socket half open.
+            QTimer.singleShot(1500, lambda: self.ws.abort() if self._closing else None)
         else:
             self.socket.disconnectFromHost()
 
@@ -125,6 +166,23 @@ class CollabClient(QObject):
             "line": line,
             "col": col,
         })
+
+    @property
+    def ot_active(self) -> bool:
+        return self.mode == "ot" and self.ot.ready
+
+    def send_ops(self, ops: list, line: int, col: int) -> None:
+        """Our edits (numbered mode). Sent at once, or after the previous batch is confirmed."""
+        self._line, self._col = line, col
+        batch = self.ot.local(ops)
+        if batch:
+            self._send_json({"type": "ops", "room": self.room, "sender": self.username, "rev": self.ot.rev,
+                             "ops": batch, "line": line, "col": col})
+
+    def request_resync(self) -> None:
+        if not self._resync_asked:
+            self._resync_asked = True
+            self._send_json({"type": "resync", "room": self.room, "sender": self.username})
 
     def send_update(self, text: str, line: int, col: int) -> None:
         self._send_json({
@@ -163,7 +221,9 @@ class CollabClient(QObject):
             "cid": self.cid,
             "path": self.path,
             "proto": self.PROTO,
+            "ot": self.want_ot,
         })
+        self._hello_timer.start()
         self.status_changed.emit(f"Collab: Connected to '{self.room}' as {self.username}")
 
     def _handle_message(self, raw_text: str) -> None:
@@ -179,14 +239,32 @@ class CollabClient(QObject):
                 self.server_proto = int(msg.get("proto", 0))
             except (TypeError, ValueError):
                 self.server_proto = 0
-        if mtype not in ("sync", "delta", "update", "cursor"):
+            if self.mode == "pending":
+                self._hello_timer.stop()
+                self.mode = "ot" if self.want_ot and "ot" in (msg.get("features") or []) else "legacy"
+                if self.mode == "legacy":
+                    self.legacy_mode.emit()
+        if mtype not in ("sync", "delta", "update", "cursor", "ops", "ack"):
             self.message.emit(msg)
+            return
+        if mtype == "ops":
+            self._on_ops(msg)
+            return
+        if mtype == "ack":
+            self._on_ack(msg)
             return
         if mtype == "sync":
             try:
                 self.last_sync_ts = int(msg.get("ts") or 0)
             except (TypeError, ValueError):
                 self.last_sync_ts = 0
+            self.last_sync_resync = bool(msg.get("resync"))
+            self.last_sync_by = str(msg.get("by") or "")
+            if self.mode == "ot" and "rev" in msg:
+                self.sync_base = self.ot.shadow
+                self.ot.reset(str(msg.get("text") or ""), int(msg.get("rev") or 0))
+                self._resync_asked = False
+            self.synced = True
             self.remote_update.emit(msg.get("text", ""), "server", 1, 1)
         elif mtype == "delta":
             self.remote_delta.emit(
@@ -210,6 +288,42 @@ class CollabClient(QObject):
                 int(msg.get("line", 1)),
                 int(msg.get("col", 1)),
             )
+
+    def _on_ops(self, msg: dict) -> None:
+        if self.mode != "ot" or not self.ot.ready or self._resync_asked:
+            return
+        try:
+            rev = int(msg.get("rev"))
+            ops = normalize(msg.get("ops"))
+        except (TypeError, ValueError):
+            self.request_resync()
+            return
+        if rev != self.ot.rev + 1:  # a gap: something was lost
+            self.request_resync()
+            return
+        mine = self.ot.remote(ops, rev)
+        if msg.get("h") and text_hash(self.ot.shadow) != msg["h"]:
+            self.request_resync()  # our copy of the server text drifted; merge back in
+        self.remote_ops.emit(mine, str(msg.get("sender") or "peer"), int(msg.get("line", 1)), int(msg.get("col", 1)))
+
+    def _on_ack(self, msg: dict) -> None:
+        if self.mode != "ot" or not self.ot.ready or self._resync_asked:
+            return
+        try:
+            rev = int(msg.get("rev"))
+        except (TypeError, ValueError):
+            self.request_resync()
+            return
+        if rev != self.ot.rev + 1:
+            self.request_resync()
+            return
+        nxt = self.ot.ack(rev)
+        if msg.get("h") and text_hash(self.ot.shadow) != msg["h"]:
+            self.request_resync()
+            return
+        if nxt:
+            self._send_json({"type": "ops", "room": self.room, "sender": self.username, "rev": self.ot.rev,
+                             "ops": nxt, "line": self._line, "col": self._col})
 
     def _on_ws_text(self, message: str) -> None:
         self._handle_message(message)

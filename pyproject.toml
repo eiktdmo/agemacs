@@ -43,6 +43,7 @@ py-modules = [
     "collab_dialogs",
     "collab_project",
     "collab_server",
+    "collab_ot",
     "doctor",
     "keybindings",
     "pdf_pane",

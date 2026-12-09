@@ -17,7 +17,7 @@
 - **LaTeX, preview & terminal**:
   - `tex_tools.py` (auto-BibTeX when `.aux`/`.bib` need it, `csv_to_latex_table` / `tex_paste_as_table`), `tex_pro_tools.py` (`TexProMixin`: `.build/` dir, journal templates, named snapshots & `latexdiff`, document outline, math hover tooltip, track changes), `pdf_pane.py` (zero-Pillow `pypdfium2`, color inversion, Save PDF), `preview_pane.py`, `terminal_pane.py`, `comments_pane.py` (Overleaf-style inline comment threads in `.agemacs_comments.json`).
 - **Collaboration**:
-  - `collab_client.py`, `collab_project.py` (`SKIP_DIRS` excludes `.agemacs_snapshots`, `.build`, `.obsidian`; `fetch_offline_presence`), `collab_server.py`, `chat_pane.py` (Overleaf-style Project Chat), `relay/` (Cloudflare Worker + Durable Object `/presence` & `chat_history` + local WebSocket relay).
+  - `collab_client.py`, `collab_project.py` (`SKIP_DIRS` excludes `.agemacs_snapshots`, `.build`, `.obsidian`; `fetch_offline_presence`), `collab_server.py`, `collab_ot.py` (operational transform for simultaneous typing; `relay/worker.js` holds a JS copy of `transform()`, keep both in step), `chat_pane.py` (Overleaf-style Project Chat), `relay/` (Cloudflare Worker + Durable Object `/presence` & `chat_history` + local WebSocket relay).
 - **Installers & verification**:
   - `install.sh`, `install-agemacs.bat` (standalone 1-file Windows installer mirroring `agymol`'s `install-agymol.bat`), `windows-installer.bat`, `install.bat`, `agemacs`, `agemacs.bat`, `agemacs.command`, `doctor.py`, `test_agemacs.py`, `pyproject.toml`, `scripts/make_oneclick_bundle.sh`.
 

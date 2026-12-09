@@ -10,6 +10,8 @@ import asyncio
 import json
 import time
 
+from collab_ot import OTDoc, text_hash
+
 PROTO = 2
 MAX_FILE_BYTES = 50 * 1024 * 1024
 
@@ -27,7 +29,7 @@ def _safe_path(p) -> str | None:
 class Room:
     def __init__(self) -> None:
         self.sessions: dict[asyncio.StreamWriter, dict] = {}
-        self.text: str | None = None
+        self.doc = OTDoc()                    # live text + numbered edit log (collab_ot)
         self.text_ts = 0
         self.files: dict[str, dict] = {}      # path -> {sha,size,n,by,ts}
         self.chunks: dict[str, str] = {}      # f"{sha}:{i}" -> base64 data
@@ -51,8 +53,35 @@ class CollabServer:
             if peer is not sender:
                 await self._send(peer, obj)
 
+    @staticmethod
+    def _sync_msg(room: Room, resync: bool = False, sender: str = "") -> dict:
+        msg = {"type": "sync", "text": room.doc.text, "ts": room.text_ts, "rev": room.doc.rev}
+        if resync:
+            msg["resync"] = True
+        if sender:
+            msg["by"] = sender
+        return msg
+
+    async def _fanout_ops(self, room: Room, sender, ops: list, name: str, line: int, col: int, h: str,
+                          legacy_msg: dict | None = None) -> None:
+        """Numbered edits to new clients; plain deltas (one per primitive) to older ones."""
+        new = {"type": "ops", "rev": room.doc.rev, "ops": ops, "sender": name, "line": line, "col": col, "h": h}
+        for peer, pinfo in list(room.sessions.items()):
+            if peer is sender:
+                continue
+            if pinfo.get("_ot"):
+                await self._send(peer, new)
+            elif legacy_msg is not None:
+                await self._send(peer, legacy_msg)
+            else:
+                for kind, pos, arg in ops:
+                    await self._send(peer, {"type": "delta", "pos": pos, "removed": arg if kind == "d" else 0,
+                                            "added": arg if kind == "i" else "", "sender": name,
+                                            "line": line, "col": col})
+
     async def _presence(self, room: Room) -> None:
-        users = [dict(info) for info in room.sessions.values() if info.get("name")]
+        users = [{k: v for k, v in info.items() if not k.startswith("_")}
+                 for info in room.sessions.values() if info.get("name")]
         await self._broadcast(room, None, {"type": "presence", "users": users})
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -77,27 +106,50 @@ class CollabServer:
                         "line": 1,
                         "col": 1,
                     }
-                    await self._send(writer, {"type": "hello", "proto": PROTO, "features": ["presence", "files", "focus"]})
-                    if room.text is not None:
-                        await self._send(writer, {"type": "sync", "text": room.text, "ts": room.text_ts})
-                    elif isinstance(msg.get("text"), str) and msg["text"]:
-                        room.text, room.text_ts = msg["text"], int(time.time() * 1000)
+                    ot = bool(msg.get("ot"))
+                    room.sessions[writer]["_ot"] = ot
+                    await self._send(writer, {"type": "hello", "proto": PROTO, "features": ["presence", "files", "focus", "ot"]})
+                    if room.doc.text is None and isinstance(msg.get("text"), str) and (msg["text"] or ot):
+                        room.doc.text, room.text_ts = msg["text"], int(time.time() * 1000)
+                        if not ot:
+                            await self._presence(room)
+                            continue
+                    if room.doc.text is not None:
+                        await self._send(writer, self._sync_msg(room))
                     await self._presence(room)
                     continue
                 if room is None:
                     continue
                 info = room.sessions.get(writer, {})
-                if mtype == "delta":
-                    cur = room.text or ""
-                    pos = max(0, min(int(msg.get("pos", 0)), len(cur)))
-                    rem = max(0, int(msg.get("removed", 0)))
-                    room.text = cur[:pos] + str(msg.get("added", "")) + cur[pos + rem:]
+                if mtype == "ops":
+                    ops = room.doc.submit(msg.get("rev", -1), msg.get("ops"))
+                    if ops is None:  # made against text we can no longer place: client merges
+                        await self._send(writer, self._sync_msg(room, resync=True))
+                        continue
                     room.text_ts = int(time.time() * 1000)
                     info["line"], info["col"] = int(msg.get("line", 1)), int(msg.get("col", 1))
-                    await self._broadcast(room, writer, msg)
+                    h = text_hash(room.doc.text)
+                    await self._send(writer, {"type": "ack", "rev": room.doc.rev, "h": h})
+                    await self._fanout_ops(room, writer, ops, info.get("name", ""), info["line"], info["col"], h)
+                elif mtype == "resync":
+                    if room.doc.text is not None:
+                        await self._send(writer, self._sync_msg(room, resync=True))
+                elif mtype == "delta":  # older agemacs without edit numbering
+                    ops = room.doc.legacy_delta(msg.get("pos", 0), msg.get("removed", 0), msg.get("added", ""))
+                    room.text_ts = int(time.time() * 1000)
+                    info["line"], info["col"] = int(msg.get("line", 1)), int(msg.get("col", 1))
+                    await self._fanout_ops(room, writer, ops, str(msg.get("sender", "")), info["line"], info["col"],
+                                           text_hash(room.doc.text), legacy_msg=msg)
                 elif mtype == "update":
-                    room.text, room.text_ts = str(msg.get("text", "")), int(time.time() * 1000)
-                    await self._broadcast(room, writer, msg)
+                    room.doc.replace(str(msg.get("text", "")))
+                    room.text_ts = int(time.time() * 1000)
+                    for peer, pinfo in list(room.sessions.items()):
+                        if peer is writer:
+                            continue
+                        if pinfo.get("_ot"):
+                            await self._send(peer, self._sync_msg(room, resync=True, sender=str(msg.get("sender", ""))))
+                        else:
+                            await self._send(peer, msg)
                 elif mtype == "cursor":
                     info["line"], info["col"] = int(msg.get("line", 1)), int(msg.get("col", 1))
                     await self._broadcast(room, writer, msg)

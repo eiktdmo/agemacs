@@ -114,6 +114,9 @@ class WsCollabServer:
                         "line": 1,
                         "col": 1,
                     }
+                    # No edit numbering here: agemacs falls back to plain deltas right away.
+                    writer.write(_encode_ws_text(json.dumps({"type": "hello", "proto": 1, "features": ["presence"]})))
+                    await writer.drain()
                     if room in self.room_text:
                         writer.write(_encode_ws_text(json.dumps({"type": "sync", "text": self.room_text[room]})))
                         await writer.drain()

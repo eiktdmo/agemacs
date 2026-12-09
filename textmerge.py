@@ -27,6 +27,8 @@ def merge3(base: str, mine: str, theirs: str) -> tuple[str, bool]:
     conflict = False
     chosen = list(ht)
     for m in hm:
+        if m in ht:  # the same change on both sides (e.g. a slightly stale base)
+            continue
         if any(overlaps(m, t) for t in ht):
             conflict = True
         else:
