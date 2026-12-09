@@ -764,7 +764,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         block = self.document().findBlockByNumber(line_number - 1)
         if not block.isValid():
             return
-        flash_color = QColor(255, 200, 60, 40)
+        flash_color = QColor(255, 200, 60, 85)
         sel = QTextEdit.ExtraSelection()
         sel.format.setBackground(flash_color)
         sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
@@ -778,11 +778,11 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             timer.setSingleShot(True)
             timer.timeout.connect(self._clear_flash_line)
             self._flash_timer = timer
-        timer.start(min(duration_ms, 1200))
+        timer.start(min(duration_ms, 1800))
 
     def _clear_flash_line(self) -> None:
         from PyQt6.QtGui import QColor
-        flash_color = QColor(255, 200, 60, 40)
+        flash_color = QColor(255, 200, 60, 85)
         self.setExtraSelections([s for s in self.extraSelections() if s.format.background().color() != flash_color])
 
     def goto_line(self, line_number: int, flash: bool = True) -> None:

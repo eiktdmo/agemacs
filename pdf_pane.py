@@ -416,7 +416,7 @@ class PdfViewerPane(QScrollArea):
         if band is None:
             band = QLabel(lbl)
             band.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            band.setStyleSheet("background-color: rgba(255, 200, 60, 38); border-left: 3px solid rgba(245, 158, 11, 170);")
+            band.setStyleSheet("background-color: rgba(255, 200, 60, 90); border-left: 4px solid rgba(245, 158, 11, 230);")
             self._flash_band = band
             self._flash_timer = QTimer(self)
             self._flash_timer.setSingleShot(True)
@@ -425,7 +425,7 @@ class PdfViewerPane(QScrollArea):
         y_pos = max(0, min(lbl.height() - h_band, int(lbl.height() * yr) - h_band // 2))
         band.setGeometry(0, y_pos, lbl.width(), h_band)
         band.show()
-        self._flash_timer.start(min(duration_ms, 1200))
+        self._flash_timer.start(min(duration_ms, 1800))
 
     def _map_click_xr(self, xr: float) -> float:
         lf, rf = self._crop_box if self.fit_width_mode else (0.0, 1.0)

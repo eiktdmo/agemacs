@@ -794,7 +794,7 @@ class TexToolsMixin:
             return
         self._sync_guard = True
         try:
-            self.tex_synctex_jump(flash=False)
+            self.tex_synctex_jump()
         finally:
             QTimer.singleShot(100, lambda: setattr(self, "_sync_guard", False))
 
