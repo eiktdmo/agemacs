@@ -44,7 +44,14 @@ def run_tests() -> None:
 
     # 3. Auto-pair
     ed.setPlainText("")
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_BraceLeft, Qt.KeyboardModifier.NoModifier, "{"))
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_BraceLeft,
+            Qt.KeyboardModifier.NoModifier,
+            "{",
+        )
+    )
     assert ed.toPlainText() == "{}"
 
     # 4. TeX outline & ref check
@@ -72,6 +79,7 @@ def run_tests() -> None:
 
     # 7. Pane title & per-pane tabs
     import tempfile
+
     with tempfile.TemporaryDirectory() as tmpd:
         f1 = Path(tmpd) / "alpha.md"
         f2 = Path(tmpd) / "beta.tex"
@@ -107,13 +115,32 @@ def run_tests() -> None:
     c = ed.textCursor()
     c.setPosition(1)  # col 1 on line 0 ('b')
     ed.setTextCursor(c)
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, ""))
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_V,
+            Qt.KeyboardModifier.ControlModifier,
+            "",
+        )
+    )
     assert ed._vim_state == "VISUAL_BLOCK"
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, Qt.KeyboardModifier.NoModifier, "j"))
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_L, Qt.KeyboardModifier.NoModifier, "l"))
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress, Qt.Key.Key_J, Qt.KeyboardModifier.NoModifier, "j"
+        )
+    )
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress, Qt.Key.Key_L, Qt.KeyboardModifier.NoModifier, "l"
+        )
+    )
     assert ed._rect_selection_bounds == (0, 1, 1, 3)
     assert len(ed._rect_selections()) == 2
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_D, Qt.KeyboardModifier.NoModifier, "d"))
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress, Qt.Key.Key_D, Qt.KeyboardModifier.NoModifier, "d"
+        )
+    )
     assert ed._vim_state == "NORMAL"
     assert ed.toPlainText() == "ade\n145\nvwxyz\n"
     assert ed._vim_register == "bc\n23"
@@ -122,13 +149,49 @@ def run_tests() -> None:
     c = ed.textCursor()
     c.setPosition(0)
     ed.setTextCursor(c)
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, ""))
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, Qt.KeyboardModifier.NoModifier, "j"))
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, Qt.KeyboardModifier.NoModifier, "j"))
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_I, Qt.KeyboardModifier.ShiftModifier, "I"))
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_V,
+            Qt.KeyboardModifier.ControlModifier,
+            "",
+        )
+    )
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress, Qt.Key.Key_J, Qt.KeyboardModifier.NoModifier, "j"
+        )
+    )
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress, Qt.Key.Key_J, Qt.KeyboardModifier.NoModifier, "j"
+        )
+    )
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_I,
+            Qt.KeyboardModifier.ShiftModifier,
+            "I",
+        )
+    )
     assert ed._vim_state == "INSERT"
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_NumberSign, Qt.KeyboardModifier.NoModifier, "#"))
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier, ""))
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_NumberSign,
+            Qt.KeyboardModifier.NoModifier,
+            "#",
+        )
+    )
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Escape,
+            Qt.KeyboardModifier.NoModifier,
+            "",
+        )
+    )
     assert ed._vim_state == "NORMAL"
     assert ed.toPlainText() == "#ade\n#145\n#vwxyz\n"
 
@@ -153,7 +216,12 @@ def run_tests() -> None:
         md_file.write_text("# Classroom Notes\n", encoding="utf-8")
         win.open_file(str(md_file))
         win.pdf_preview.show()
-        ev_enter = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+        ev_enter = QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Return,
+            Qt.KeyboardModifier.ControlModifier,
+            "",
+        )
         assert win.eventFilter(win.editor, ev_enter) is True
         assert win.md_preview.isHidden() is False
         assert win.pdf_preview.isHidden() is True
@@ -175,7 +243,12 @@ def run_tests() -> None:
         win.open_file(str(t2))
         assert pane.tab_bar.count() == 2
         assert pane.title_label.text().startswith("two.txt")
-        ev_ctab = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier, "")
+        ev_ctab = QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Tab,
+            Qt.KeyboardModifier.ControlModifier,
+            "",
+        )
         assert win.eventFilter(win.editor, ev_ctab) is True
         assert pane.title_label.text().startswith("one.txt")
 
@@ -200,6 +273,7 @@ def run_tests() -> None:
     # 13. Companion IPC & multi-file CLI parser
     from chem_tools import find_agymolden_command
     from editor import parse_args
+
     assert win._companion_server.isListening()
     assert find_agymolden_command() is not None
     parsed = parse_args(["job.inp", "job.out", "--line", "5"])
@@ -247,6 +321,7 @@ def run_tests() -> None:
 
         # Also test with LaTeX PDF preview + opening terminal console on source pane + C-x 0 closing PDF
         from PyQt6.QtGui import QPixmap
+
         win.pdf_preview.show()
         win._current_pdf_path = Path(tmpd) / "main.pdf"
         win._pdf_pixmaps = [QPixmap(100, 100)]
@@ -257,7 +332,13 @@ def run_tests() -> None:
         assert win.editor_splitter.orientation() == Qt.Orientation.Vertical
         p_sizes = win.splitter.sizes()
         assert p_sizes[win.splitter.indexOf(win.pdf_preview)] > 0
-        assert abs(p_sizes[win.splitter.indexOf(win.editor_splitter)] - p_sizes[win.splitter.indexOf(win.pdf_preview)]) <= 2
+        assert (
+            abs(
+                p_sizes[win.splitter.indexOf(win.editor_splitter)]
+                - p_sizes[win.splitter.indexOf(win.pdf_preview)]
+            )
+            <= 2
+        )
         # First C-x 0 closes terminal pane; second C-x 0 closes PDF pane
         win.close_current_pane()
         assert not win.pdf_preview.isHidden()
@@ -266,6 +347,7 @@ def run_tests() -> None:
 
     # 15. Lightweight live spellchecker & click-to-fix replacement
     from highlighter import SPELL_CHECKER, find_misspelled_spans
+
     assert SPELL_CHECKER.is_misspelled("teh") is True
     assert "the" in SPELL_CHECKER.suggest("teh")
     assert "The" in SPELL_CHECKER.suggest("Teh")
@@ -310,10 +392,21 @@ def run_tests() -> None:
         lint_chem_input,
         parse_chem_output,
     )
-    assert len(lint_chem_input("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\n", ext=".inp")) >= 1  # missing closing *
-    assert lint_chem_input("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\n*\n", ext=".inp") == []
-    assert len(lint_chem_input("#p B3LYP/6-31G Opt\n\nTitle\n\n0 1\nH 0 0 0", ext=".gjf")) >= 1  # missing trailing blank line
-    assert lint_chem_input("#p B3LYP/6-31G Opt\n\nTitle\n\n0 1\nH 0 0 0\n\n", ext=".gjf") == []
+
+    assert (
+        len(lint_chem_input("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\n", ext=".inp")) >= 1
+    )  # missing closing *
+    assert (
+        lint_chem_input("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\n*\n", ext=".inp") == []
+    )
+    assert (
+        len(lint_chem_input("#p B3LYP/6-31G Opt\n\nTitle\n\n0 1\nH 0 0 0", ext=".gjf"))
+        >= 1
+    )  # missing trailing blank line
+    assert (
+        lint_chem_input("#p B3LYP/6-31G Opt\n\nTitle\n\n0 1\nH 0 0 0\n\n", ext=".gjf")
+        == []
+    )
 
     orca_out = (
         "CARTESIAN COORDINATES (ANGSTROEM)\n"
@@ -345,15 +438,24 @@ def run_tests() -> None:
 
     ed.setPlainText(orca_out)
     win._refresh_outline()
-    assert win.outline_list.count() == len(find_chem_outline_items(orca_out)) and win.outline_list.count() >= 3
+    assert (
+        win.outline_list.count() == len(find_chem_outline_items(orca_out))
+        and win.outline_list.count() >= 3
+    )
 
     # 17. Chemistry format highlighters (.gjf, .pdb, .cif, .mol2, .molden, .bib), formula & TeX engine/assist
     from chem_tools import compute_molecular_formula
+
     for ext in (".gjf", ".pdb", ".cif", ".mol2", ".molden", ".bib"):
         ed.highlighter.set_extension(ext)
         assert len(ed.highlighter.rules) >= 2
-    assert compute_molecular_formula("3\nwater\nO 0 0 0\nH 1 0 0\nH 0 1 0\n") == (3, "H2O")
-    assert compute_molecular_formula("6\nbenzene\nC 0 0 0\nC 1 0 0\nH 0 1 0\nH 1 1 0\nH 2 0 0\nH 0 2 0\n") == (6, "C2H4")
+    assert compute_molecular_formula("3\nwater\nO 0 0 0\nH 1 0 0\nH 0 1 0\n") == (
+        3,
+        "H2O",
+    )
+    assert compute_molecular_formula(
+        "6\nbenzene\nC 0 0 0\nC 1 0 0\nH 0 1 0\nH 1 1 0\nH 2 0 0\nH 0 2 0\n"
+    ) == (6, "C2H4")
 
     win.set_tex_engine("xelatex")
     assert win._tex_engine == "xelatex"
@@ -366,18 +468,39 @@ def run_tests() -> None:
     c = ed.textCursor()
     c.movePosition(c.MoveOperation.End)
     ed.setTextCursor(c)
-    ed.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "\r"))
+    ed.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Return,
+            Qt.KeyboardModifier.NoModifier,
+            "\r",
+        )
+    )
     assert "\\end{equation}" in ed.toPlainText()
 
     # 18. Relative energy & Boltzmann table, XYZ trajectory splitter, ghost-atom toggle, SLURM linter, folding & warnings
-    from chem_tools import build_relative_energy_table, split_xyz_frames, toggle_ghost_atoms_text
-    rel = build_relative_energy_table([
-        ("conf_a", "FINAL SINGLE POINT ENERGY -100.0000\n"),
-        ("conf_b", "FINAL SINGLE POINT ENERGY -99.9985\n"),
-    ])
+    from chem_tools import (
+        build_relative_energy_table,
+        split_xyz_frames,
+        toggle_ghost_atoms_text,
+    )
+
+    rel = build_relative_energy_table(
+        [
+            ("conf_a", "FINAL SINGLE POINT ENERGY -100.0000\n"),
+            ("conf_b", "FINAL SINGLE POINT ENERGY -99.9985\n"),
+        ]
+    )
     assert len(rel["rows"]) == 2
     assert rel["rows"][0][2] == "0.00"
-    assert abs(float(rel["rows"][0][4].rstrip("%")) + float(rel["rows"][1][4].rstrip("%")) - 100.0) < 0.2
+    assert (
+        abs(
+            float(rel["rows"][0][4].rstrip("%"))
+            + float(rel["rows"][1][4].rstrip("%"))
+            - 100.0
+        )
+        < 0.2
+    )
     assert "\\begin{tabular}" in rel["latex_table"]
 
     traj = "2\nframe 1\nO 0 0 0\nH 1 0 0\n2\nframe 2\nO 0 0 0\nH 1.1 0 0\n"
@@ -390,7 +513,10 @@ def run_tests() -> None:
 
     with tempfile.TemporaryDirectory() as tmpd:
         inp_p = Path(tmpd) / "job.inp"
-        inp_p.write_text("! B3LYP def2-SVP\n%pal nprocs 8 end\n* xyz 0 1\nH 0 0 0\n*\n", encoding="utf-8")
+        inp_p.write_text(
+            "! B3LYP def2-SVP\n%pal nprocs 8 end\n* xyz 0 1\nH 0 0 0\n*\n",
+            encoding="utf-8",
+        )
         slurm_txt = "#!/bin/bash\n#SBATCH --cpus-per-task=4\n#SBATCH --mem=8G\norca job.inp > job.out\n"
         issues = lint_chem_input(slurm_txt, ext=".slurm", base_dir=Path(tmpd))
         assert any("CPU mismatch" in msg for _, msg in issues)
@@ -410,17 +536,30 @@ def run_tests() -> None:
     assert ed.document().findBlockByNumber(1).isVisible() is True
 
     win.toggle_tex_log_panel(False, remember=False)
-    win._on_tex_compile_done(Path("/tmp/fake.tex"), 0, "Overfull \\hbox (5.2pt too wide) in paragraph at lines 10--12\n")
+    win._on_tex_compile_done(
+        Path("/tmp/fake.tex"),
+        0,
+        "Overfull \\hbox (5.2pt too wide) in paragraph at lines 10--12\n",
+    )
     assert win.tex_log_list.isHidden() and win.tex_log_list.count() == 1
     win.toggle_tex_log_panel(True, remember=False)
     assert not win.tex_log_list.isHidden() and win.act_tex_log.isChecked()
-    win._on_tex_compile_done(Path("/tmp/fake.tex"), 0, "Overfull \\hbox (5.2pt too wide) in paragraph at lines 10--12\n")
+    win._on_tex_compile_done(
+        Path("/tmp/fake.tex"),
+        0,
+        "Overfull \\hbox (5.2pt too wide) in paragraph at lines 10--12\n",
+    )
     assert not win.tex_log_list.isHidden() and win.tex_log_list.count() == 1
     win.toggle_tex_log_panel(False, remember=False)
     assert win.tex_log_list.isHidden() and not win.act_tex_log.isChecked()
 
     # 19. Keybindings Map, Emacs/Vim conflict detection & alternative suggestions
-    from keybindings import KeybindingsDialog, check_keybinding_conflict, suggest_alternative
+    from keybindings import (
+        KeybindingsDialog,
+        check_keybinding_conflict,
+        suggest_alternative,
+    )
+
     _, reason_s = check_keybinding_conflict("Ctrl+S", mode="emacs")
     assert reason_s is not None and "Emacs" in reason_s
     _, reason_v = check_keybinding_conflict("Ctrl+V", mode="vim")
@@ -454,7 +593,10 @@ def run_tests() -> None:
 
         tex_p = Path(tmpd) / "paper.tex"
         pdf_p = Path(tmpd) / "paper.pdf"
-        tex_p.write_text("\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}\n", encoding="utf-8")
+        tex_p.write_text(
+            "\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}\n",
+            encoding="utf-8",
+        )
         pdf_p.write_bytes(b"%PDF-1.4\n")
         win._current_pdf_path = pdf_p
         win.pdf_preview.show()
@@ -482,8 +624,11 @@ def run_tests() -> None:
         c.setPosition(3, c.MoveMode.KeepAnchor)
         win.editor.setTextCursor(c)
         from PyQt6.QtCore import QPoint
+
         ctx_menu = win.editor.build_context_menu(QPoint(2, 2))
-        labels = [a.text().replace("&", "") for a in ctx_menu.actions() if not a.isSeparator()]
+        labels = [
+            a.text().replace("&", "") for a in ctx_menu.actions() if not a.isSeparator()
+        ]
         assert labels[0].startswith("✓  The")
         assert "Preview Selection (LaTeX)" in labels
         assert "Jump to PDF Page (SyncTeX)" in labels
@@ -505,13 +650,16 @@ def run_tests() -> None:
         # 24. Fuzzy Command Palette & PdfViewerPane extraction
         from command_palette import CommandPaletteDialog, fuzzy_match
         from pdf_pane import PdfViewerPane
+
         assert isinstance(win.pdf_preview, PdfViewerPane)
         ok, score_sub = fuzzy_match("comp", "TeX: Compile & View PDF")
         assert ok and score_sub > 0
         ok_no, _ = fuzzy_match("zzzz", "TeX: Compile & View PDF")
         assert not ok_no
         ran = []
-        dlg = CommandPaletteDialog([("Test Cmd", "Ctrl+T", "View", lambda: ran.append(1))], win)
+        dlg = CommandPaletteDialog(
+            [("Test Cmd", "Ctrl+T", "View", lambda: ran.append(1))], win
+        )
         dlg._refresh("tst")
         assert dlg.list_widget.count() == 1
         dlg._execute_item(dlg.list_widget.currentItem())
@@ -520,15 +668,21 @@ def run_tests() -> None:
         # 25. Project-local \cite / \ref completion across subdirectories
         sub = Path(tmpd) / "refs"
         sub.mkdir()
-        (sub / "paper.bib").write_text("@article{einstein1905,\n  title={Relativity}\n}\n", encoding="utf-8")
-        (sub / "sec1.tex").write_text("\\section{Intro}\\label{eq:rel}\n", encoding="utf-8")
+        (sub / "paper.bib").write_text(
+            "@article{einstein1905,\n  title={Relativity}\n}\n", encoding="utf-8"
+        )
+        (sub / "sec1.tex").write_text(
+            "\\section{Intro}\\label{eq:rel}\n", encoding="utf-8"
+        )
         win.editor._tex_dir = tmpd
         win.editor._is_tex = True
         win.editor.setPlainText("\\citep{alpha, ein")
         c = win.editor.textCursor()
         c.movePosition(c.MoveOperation.End)
         win.editor.setTextCursor(c)
-        ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_N, Qt.KeyboardModifier.NoModifier, "n")
+        ev = QKeyEvent(
+            QKeyEvent.Type.KeyPress, Qt.Key.Key_N, Qt.KeyboardModifier.NoModifier, "n"
+        )
         win.editor._handle_tex_assist(ev)
         assert "einstein1905" in win.editor._completer.model().stringList()
         win.editor.setPlainText("\\eqref{eq:")
@@ -550,8 +704,10 @@ def run_tests() -> None:
         win.pdf_preview.resize(400, 300)
         win.pdf_preview.render_pages()
         scaled_count = sum(
-            1 for i in range(1, win.pdf_preview.pdf_layout.count())
-            if getattr(win.pdf_preview.pdf_layout.itemAt(i).widget(), "_scaled_w", 0) > 0
+            1
+            for i in range(1, win.pdf_preview.pdf_layout.count())
+            if getattr(win.pdf_preview.pdf_layout.itemAt(i).widget(), "_scaled_w", 0)
+            > 0
         )
         assert 1 <= scaled_count < 10
 
@@ -565,11 +721,15 @@ def run_tests() -> None:
         assert isinstance(win, TexToolsMixin)
         assert win.act_symbol_outline.shortcut().toString() == "Ctrl+Shift+O"
 
-        tex_syms = extract_document_symbols("\\section{Intro}\n\\begin{frame}{Slide 1}\n", ".tex")
+        tex_syms = extract_document_symbols(
+            "\\section{Intro}\n\\begin{frame}{Slide 1}\n", ".tex"
+        )
         assert tex_syms == [(1, "Intro", "section"), (2, "Slide 1", "frame")]
         md_syms = extract_document_symbols("# Top\n## Sub\n", ".md")
         assert md_syms == [(1, "Top", "H1"), (2, "Sub", "H2")]
-        py_syms = extract_document_symbols("class Foo:\n    def bar(self):\n        pass\n", ".py")
+        py_syms = extract_document_symbols(
+            "class Foo:\n    def bar(self):\n        pass\n", ".py"
+        )
         assert py_syms == [(1, "Foo", "class"), (2, "  bar", "def")]
 
         win.current_file = Path(tmpd) / "demo.py"
@@ -588,12 +748,17 @@ def run_tests() -> None:
         assert "paper.bib" in win.tex_log_list.item(0).text()
 
         # In-memory PDF backend (mocked PyMuPDF / fitz)
-        fake_pix = types.SimpleNamespace(width=4, height=4, stride=16, samples=bytes([255] * 64))
-        fake_page = types.SimpleNamespace(get_pixmap=lambda matrix=None, alpha=True: fake_pix)
+        fake_pix = types.SimpleNamespace(
+            width=4, height=4, stride=16, samples=bytes([255] * 64)
+        )
+        fake_page = types.SimpleNamespace(
+            get_pixmap=lambda matrix=None, alpha=True: fake_pix
+        )
 
         class _FakeDoc:
             def __iter__(self):
                 return iter([fake_page])
+
             def close(self):
                 pass
 
@@ -606,7 +771,11 @@ def run_tests() -> None:
         try:
             assert has_pdf_backend() is True
             imgs = _render_pdf_in_memory(Path(tmpd) / "dummy.pdf", 144)
-            assert isinstance(imgs, list) and len(imgs) == 1 and isinstance(imgs[0], QImage)
+            assert (
+                isinstance(imgs, list)
+                and len(imgs) == 1
+                and isinstance(imgs[0], QImage)
+            )
         finally:
             if orig_fitz is None:
                 sys.modules.pop("fitz", None)
@@ -615,10 +784,12 @@ def run_tests() -> None:
 
         # 28. Usability & layout: single menu row, pinned PDF toolbar, EditorPane buttons, Wrap Selection submenu, modeline visibility
         from editor_widgets import EditorPane, FindBar, Minibuffer
+
         assert isinstance(win.find_bar, FindBar)
         assert isinstance(win.minibuffer, Minibuffer)
         # Single top row: the menu bar is the only toolbar-like row
         from PyQt6.QtWidgets import QToolBar
+
         assert not [t for t in win.findChildren(QToolBar) if t.parent() is win]
 
         # Zen mode hides and restores the menu bar
@@ -652,6 +823,7 @@ def run_tests() -> None:
 
         # TeX Wrap Selection submenu exists (under TeX or its Insert & Format submenu)
         tex_actions = [a for a in win.menuBar().actions() if "TeX" in a.text()]
+
         def _all_menu_texts(m):
             out = []
             for a in m.actions():
@@ -659,18 +831,28 @@ def run_tests() -> None:
                 if a.menu() is not None:
                     out.extend(_all_menu_texts(a.menu()))
             return out
-        assert tex_actions and any("Wrap Selection" in t for t in _all_menu_texts(tex_actions[0].menu()))
+
+        assert tex_actions and any(
+            "Wrap Selection" in t for t in _all_menu_texts(tex_actions[0].menu())
+        )
 
         # 29. KeyModesMixin, Edit menu basics, Tools/Help menus, toolbar context, PDF page_label
         from keymodes import KeyModesMixin
+
         assert isinstance(win.editor, KeyModesMixin)
 
         top_menus = [a.text().replace("&", "") for a in win.menuBar().actions()]
         assert "Tools" in top_menus and "Help" in top_menus
         assert "Mode" not in top_menus and "Collab" not in top_menus
 
-        edit_menu = next(a.menu() for a in win.menuBar().actions() if "Edit" in a.text())
-        edit_labels = [a.text().replace("&", "") for a in edit_menu.actions() if not a.isSeparator()]
+        edit_menu = next(
+            a.menu() for a in win.menuBar().actions() if "Edit" in a.text()
+        )
+        edit_labels = [
+            a.text().replace("&", "")
+            for a in edit_menu.actions()
+            if not a.isSeparator()
+        ]
         for req in ("Undo", "Redo", "Cut", "Copy", "Paste", "Select All"):
             assert req in edit_labels
 
@@ -703,6 +885,7 @@ def run_tests() -> None:
             target_sz = win.editor.font().pointSize()
             win._pdf_zoom = 1.5
             from PyQt6.QtGui import QCloseEvent
+
             ev_close = QCloseEvent()
             win.closeEvent(ev_close)
             assert ev_close.isAccepted()
@@ -761,32 +944,43 @@ def run_tests() -> None:
         # 31. Audit safeguards: packaging, missing-LaTeX guard, theme cohesion, user-config prefs, doctor deps
         # 31a. pyproject.toml py-modules includes every runtime top-level .py module (esp. collab_project)
         import re
+
         repo_root = Path(__file__).resolve().parent
         pyproject_txt = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
         try:
             import tomllib
+
             pyproject_data = tomllib.loads(pyproject_txt)
             py_modules = set(pyproject_data["tool"]["setuptools"]["py-modules"])
             deps = pyproject_data["project"]["dependencies"]
         except ImportError:
             m_mods = re.search(r"py-modules\s*=\s*\[(.*?)\]", pyproject_txt, re.DOTALL)
-            m_deps = re.search(r"dependencies\s*=\s*\[(.*?)\]", pyproject_txt, re.DOTALL)
-            py_modules = set(re.findall(r'"([^"]+)"', m_mods.group(1))) if m_mods else set()
+            m_deps = re.search(
+                r"dependencies\s*=\s*\[(.*?)\]", pyproject_txt, re.DOTALL
+            )
+            py_modules = (
+                set(re.findall(r'"([^"]+)"', m_mods.group(1))) if m_mods else set()
+            )
             deps = re.findall(r'"([^"]+)"', m_deps.group(1)) if m_deps else []
         assert "collab_project" in py_modules
         runtime_mods = {
-            p.stem for p in repo_root.glob("*.py")
-            if p.name != "test_agemacs.py"
+            p.stem for p in repo_root.glob("*.py") if p.name != "test_agemacs.py"
         }
         missing_from_pkg = runtime_mods - py_modules
-        assert not missing_from_pkg, f"Modules missing from pyproject.toml py-modules: {missing_from_pkg}"
+        assert not missing_from_pkg, (
+            f"Modules missing from pyproject.toml py-modules: {missing_from_pkg}"
+        )
         assert "pypdfium2>=4.0" in deps
 
         # 31b. tex_compile_and_view gracefully invites 1-click LaTeX install when pdflatex is missing
         import shutil
         from PyQt6.QtWidgets import QMessageBox
+
         tex_tmp = Path(tmpd) / "missing_tex.tex"
-        tex_tmp.write_text("\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n", encoding="utf-8")
+        tex_tmp.write_text(
+            "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n",
+            encoding="utf-8",
+        )
         win.open_file(str(tex_tmp))
         prompted = []
         orig_which = shutil.which
@@ -802,10 +996,15 @@ def run_tests() -> None:
 
         # 31c. Theme-aware syntax highlighting, CommandPaletteDialog, PdfViewerPane, and all 7 themes
         from command_palette import CommandPaletteDialog
+
         win.set_theme("dark")
-        dark_kw = next(f.foreground().color().name() for _, f in win.editor.highlighter.rules)
+        dark_kw = next(
+            f.foreground().color().name() for _, f in win.editor.highlighter.rules
+        )
         win.set_theme("light")
-        light_kw = next(f.foreground().color().name() for _, f in win.editor.highlighter.rules)
+        light_kw = next(
+            f.foreground().color().name() for _, f in win.editor.highlighter.rules
+        )
         assert dark_kw != light_kw
 
         pal_light = CommandPaletteDialog([("Test", "", "Cat", lambda: None)], win)
@@ -816,7 +1015,16 @@ def run_tests() -> None:
 
         from PyQt6.QtGui import QPalette
         from PyQt6.QtWidgets import QFileDialog, QSplitter, QToolButton
-        for th in ("light", "dark", "high_contrast", "dracula", "nord", "solarized_dark", "gruvbox_dark"):
+
+        for th in (
+            "light",
+            "dark",
+            "high_contrast",
+            "dracula",
+            "nord",
+            "solarized_dark",
+            "gruvbox_dark",
+        ):
             win.set_theme(th)
             assert win._theme == th
             assert "QPushButton" in win.pdf_preview._toolbar_widget.styleSheet()
@@ -838,7 +1046,11 @@ def run_tests() -> None:
             fdlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
             fdlg.show()
             app.processEvents()
-            tbtns = [b for b in fdlg.findChildren(QToolButton) if b.objectName().endswith("Button")]
+            tbtns = [
+                b
+                for b in fdlg.findChildren(QToolButton)
+                if b.objectName().endswith("Button")
+            ]
             assert len(tbtns) >= 6
             assert all(b.width() >= 22 and not b.icon().isNull() for b in tbtns)
             fsp = fdlg.findChild(QSplitter)
@@ -872,7 +1084,11 @@ def run_tests() -> None:
         assert '"pyte"' in doctor_src and '"pypdfium2"' in doctor_src
 
         # 32. Streamlined Tools menu, dynamic collab state, Copy Invite Link, Join display name & Relay probe
-        top_texts = [a.text().replace("&", "") for a in win.tools_menu.actions() if not a.isSeparator()]
+        top_texts = [
+            a.text().replace("&", "")
+            for a in win.tools_menu.actions()
+            if not a.isSeparator()
+        ]
         assert "Share Document / Project..." in top_texts
         assert "Join Shared Session..." in top_texts
         assert "Copy Invite Link" in top_texts
@@ -903,7 +1119,9 @@ def run_tests() -> None:
         # 32c. join_invite accepts explicit user display name
         orig_conn_room = win.collab.connect_to_room
         captured_join = []
-        win.collab.connect_to_room = lambda h, p, r, u, t: captured_join.append((h, p, r, u))
+        win.collab.connect_to_room = lambda h, p, r, u, t: captured_join.append(
+            (h, p, r, u)
+        )
         try:
             win.join_invite("127.0.0.1:8765/paper", user="Dr. Ada")
             assert captured_join and captured_join[0][3] == "Dr. Ada"
@@ -920,6 +1138,7 @@ def run_tests() -> None:
 
         # 33. QM Output Navigator (openLOWDIN, ORCA, PySCF/newBRORSEN, Gaussian)
         from qm_navigator import detect_qm_program, index_qm_output
+
         samples = {
             "ORCA": (
                 "O   R   C   A\nGEOMETRY OPTIMIZATION CYCLE   1\nTOTAL SCF ENERGY\n"
@@ -973,6 +1192,7 @@ def run_tests() -> None:
 
         # 33c. Switching to .tex auto-hides qm_nav & theme switching works
         from codeeditor import THEMES
+
         win.open_file(str(tex_tmp))
         assert win.qm_nav.isHidden()
         win.qm_nav.apply_theme(THEMES["light"], light=True)
@@ -980,7 +1200,10 @@ def run_tests() -> None:
 
         # 34. VisualPreviewPane zoom, bidirectional source <-> visual sync, and QM Ctrl+Enter runner
         md_sync = Path(tmpd) / "sync_test.md"
-        md_sync.write_text("# First Heading\n\nAlpha paragraph\n\n## Second Heading\n\nBeta target line\n", encoding="utf-8")
+        md_sync.write_text(
+            "# First Heading\n\nAlpha paragraph\n\n## Second Heading\n\nBeta target line\n",
+            encoding="utf-8",
+        )
         win.open_file(str(md_sync))
         win.toggle_markdown_preview(True)
         assert abs(win.md_preview.zoom_factor - 1.0) < 1e-6
@@ -995,22 +1218,67 @@ def run_tests() -> None:
         win._sync_guard = False
         win._auto_sync_source_to_md()
         assert len(win.md_preview.extraSelections()) == 1
-        assert "Beta target line" in win.md_preview.extraSelections()[0].cursor.block().text()
+        assert (
+            "Beta target line"
+            in win.md_preview.extraSelections()[0].cursor.block().text()
+        )
         assert win.md_preview.pos_label.text() == "Line 7"
 
         # Visual -> Source sync
         from preview_pane import find_source_line_for_preview_text
-        assert find_source_line_for_preview_text(md_sync.read_text(), "Alpha paragraph", 0.3, ".md") == 3
+
+        assert (
+            find_source_line_for_preview_text(
+                md_sync.read_text(), "Alpha paragraph", 0.3, ".md"
+            )
+            == 3
+        )
         win.toggle_markdown_preview(False)
 
         # QM input format detection
         from qm_runner import detect_qm_input_code, save_qm_route, get_qm_route
-        assert detect_qm_input_code("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\n*\n", Path("a.inp")) == "orca"
-        assert detect_qm_input_code("%mem=2GB\n#p B3LYP/6-31G(d)\n\nTitle\n\n0 1\nH 0 0 0\n\n", Path("a.gjf")) == "gaussian"
-        assert detect_qm_input_code("SYSTEM_DESCRIPTION='h2'\nGEOMETRY\nH 0 0 0\nEND GEOMETRY\nTASKS\nmethod = HF\nEND TASKS\n", Path("a.lowdin")) == "openlowdin"
-        assert detect_qm_input_code("$molecule\n0 1\nH 0 0 0\n$end\n$rem\nMETHOD B3LYP\n$end\n", Path("a.in")) == "qchem"
-        assert detect_qm_input_code("molecule h2 {\n0 1\nH 0 0 0\n}\nset basis cc-pvdz\nenergy('scf')\n", Path("a.dat")) == "psi4"
-        assert detect_qm_input_code("from pyscf import gto\nmol = gto.M(atom='H 0 0 0')\n", Path("run_pyscf.py")) == "pyscf"
+
+        assert (
+            detect_qm_input_code(
+                "! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\n*\n", Path("a.inp")
+            )
+            == "orca"
+        )
+        assert (
+            detect_qm_input_code(
+                "%mem=2GB\n#p B3LYP/6-31G(d)\n\nTitle\n\n0 1\nH 0 0 0\n\n",
+                Path("a.gjf"),
+            )
+            == "gaussian"
+        )
+        assert (
+            detect_qm_input_code(
+                "SYSTEM_DESCRIPTION='h2'\nGEOMETRY\nH 0 0 0\nEND GEOMETRY\nTASKS\nmethod = HF\nEND TASKS\n",
+                Path("a.lowdin"),
+            )
+            == "openlowdin"
+        )
+        assert (
+            detect_qm_input_code(
+                "$molecule\n0 1\nH 0 0 0\n$end\n$rem\nMETHOD B3LYP\n$end\n",
+                Path("a.in"),
+            )
+            == "qchem"
+        )
+        assert (
+            detect_qm_input_code(
+                "molecule h2 {\n0 1\nH 0 0 0\n}\nset basis cc-pvdz\nenergy('scf')\n",
+                Path("a.dat"),
+            )
+            == "psi4"
+        )
+        assert (
+            detect_qm_input_code(
+                "from pyscf import gto\nmol = gto.M(atom='H 0 0 0')\n",
+                Path("run_pyscf.py"),
+            )
+            == "pyscf"
+        )
         assert detect_qm_input_code("print('hello')\n", Path("plain.py")) is None
         assert detect_qm_input_code("\\section{Intro}\n", Path("paper.tex")) is None
 
@@ -1026,9 +1294,17 @@ def run_tests() -> None:
         save_qm_route("orca", f"{sys.executable} {mock_orca}")
         try:
             orca_inp = Path(tmpd) / "h2_test.inp"
-            orca_inp.write_text("! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n", encoding="utf-8")
+            orca_inp.write_text(
+                "! B3LYP def2-SVP\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n",
+                encoding="utf-8",
+            )
             win.open_file(str(orca_inp))
-            ev_qm = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+            ev_qm = QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.ControlModifier,
+                "",
+            )
             assert win.eventFilter(win.editor, ev_qm) is True
             assert win._qm_process is not None
             win._qm_process.waitForFinished(5000)
@@ -1044,16 +1320,31 @@ def run_tests() -> None:
 
         # 35. Collab connected peers appear as clickable named buttons at the bottom
         from PyQt6.QtWidgets import QToolButton
+
         win.editor.setPlainText("line1\nline2\nline3\nline4\n")
         win.collab.username = "Me"
         win.collab.cid = "me-cid"
-        win._on_collab_message({
-            "type": "presence",
-            "users": [
-                {"cid": "me-cid", "name": "Me", "path": "doc.tex", "line": 1, "col": 1},
-                {"cid": "alice-cid", "name": "Alice", "path": "doc.tex", "line": 3, "col": 2},
-            ],
-        })
+        win._on_collab_message(
+            {
+                "type": "presence",
+                "users": [
+                    {
+                        "cid": "me-cid",
+                        "name": "Me",
+                        "path": "doc.tex",
+                        "line": 1,
+                        "col": 1,
+                    },
+                    {
+                        "cid": "alice-cid",
+                        "name": "Alice",
+                        "path": "doc.tex",
+                        "line": 3,
+                        "col": 2,
+                    },
+                ],
+            }
+        )
         assert not win.presence_bar.isHidden()
         btns = win.presence_bar.findChildren(QToolButton)
         assert len(btns) == 1
@@ -1080,13 +1371,19 @@ def run_tests() -> None:
         win._on_app_focus_changed(None, win.editor)
         assert not win.qm_nav.isHidden()
         # Ctrl+Enter in QM output pane toggles smart analyzer off and back on
-        ev_nav = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+        ev_nav = QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Return,
+            Qt.KeyboardModifier.ControlModifier,
+            "",
+        )
         assert win.eventFilter(win.editor, ev_nav) is True
         assert win.qm_nav.isHidden()
         assert win.eventFilter(win.editor, ev_nav) is True
         assert not win.qm_nav.isHidden()
 
         from tex_tools import find_tex_executable, get_latex_install_command
+
         for plat in ("linux", "darwin", "win32"):
             os_lbl, alt, cmd = get_latex_install_command(plat)
             assert os_lbl and alt and "tinytex" in cmd.lower()
@@ -1094,6 +1391,7 @@ def run_tests() -> None:
 
         # 37. Smart QM OptTS + Freq Steps Explorer, Convergence, & Final Results
         from qm_navigator import extract_geometry_at_line
+
         optts_txt = (
             "O   R   C   A\n"
             "! B3LYP def2-SVP OptTS Freq\n"
@@ -1138,7 +1436,9 @@ def run_tests() -> None:
         assert info_ts["steps"][1]["conv_passed"] == 5
         assert info_ts["steps"][1]["delta_e_kcal"] < 0
         assert info_ts["final_results"]["gibbs"] == "-1.115000"
-        xyz_step1 = extract_geometry_at_line(optts_txt, info_ts["steps"][0]["geom_line"])
+        xyz_step1 = extract_geometry_at_line(
+            optts_txt, info_ts["steps"][0]["geom_line"]
+        )
         assert xyz_step1 is not None and "0.900000" in xyz_step1
 
         win.open_file(str(ts_out))
@@ -1146,12 +1446,24 @@ def run_tests() -> None:
         assert "Transition State" in win.qm_nav.verdict_label.text()
         win.qm_nav.steps_table.selectRow(0)
         win.qm_nav.btn_step_geom.click()
-        assert win.editor.textCursor().blockNumber() + 1 == info_ts["steps"][0]["geom_line"]
+        assert (
+            win.editor.textCursor().blockNumber() + 1
+            == info_ts["steps"][0]["geom_line"]
+        )
 
         # 38. AgyMolden parity: Psi4/Q-Chem detection, HOMO/LUMO gap, Dipole, & QC Doctor diagnostics
         from qm_navigator import diagnose_qm_output
-        assert detect_qm_program("Psi4: An Open-Source Ab Initio Electronic Structure Package", ".out") == "Psi4"
-        assert detect_qm_program("Welcome to Q-Chem\nQ-Chem, Version 6.0", ".out") == "Q-Chem"
+
+        assert (
+            detect_qm_program(
+                "Psi4: An Open-Source Ab Initio Electronic Structure Package", ".out"
+            )
+            == "Psi4"
+        )
+        assert (
+            detect_qm_program("Welcome to Q-Chem\nQ-Chem, Version 6.0", ".out")
+            == "Q-Chem"
+        )
         orb_log = (
             "O   R   C   A\n"
             "ORBITAL ENERGIES\n"
@@ -1176,7 +1488,9 @@ def run_tests() -> None:
         assert orb_info["orbitals"][1]["tag"] == "LUMO"
         assert win.qm_nav.mo_table.rowCount() == 2
         win.qm_nav._on_mo_row_clicked(1, 0)
-        assert win.editor.textCursor().blockNumber() + 1 == orb_info["orbitals"][1]["line"]
+        assert (
+            win.editor.textCursor().blockNumber() + 1 == orb_info["orbitals"][1]["line"]
+        )
 
         assert len(info_ts["vibrations"]) == 2
         assert info_ts["vibrations"][0]["is_imag"] is True
@@ -1185,7 +1499,10 @@ def run_tests() -> None:
         win._refresh_qm_navigator(auto_toggle=True)
         assert win.qm_nav.vib_table.rowCount() == 2
         win.qm_nav._on_vib_row_clicked(0, 0)
-        assert win.editor.textCursor().blockNumber() + 1 == info_ts["vibrations"][0]["line"]
+        assert (
+            win.editor.textCursor().blockNumber() + 1
+            == info_ts["vibrations"][0]["line"]
+        )
 
         # 40. Emacs & Vim mode switching across new tabs/panes + ShortcutOverride protection
         win.new_tab()
@@ -1207,7 +1524,12 @@ def run_tests() -> None:
         win.act_toggle_mode.trigger()
         assert all(ed.mode == "vim" for ed in win.panes)
         for k in (Qt.Key.Key_R, Qt.Key.Key_D, Qt.Key.Key_U, Qt.Key.Key_V, Qt.Key.Key_W):
-            ev_so = QKeyEvent(QKeyEvent.Type.ShortcutOverride, k, Qt.KeyboardModifier.ControlModifier, "")
+            ev_so = QKeyEvent(
+                QKeyEvent.Type.ShortcutOverride,
+                k,
+                Qt.KeyboardModifier.ControlModifier,
+                "",
+            )
             assert win.eventFilter(win.editor, ev_so) is True and ev_so.isAccepted()
         win.set_mode("standard")
         win.close_other_panes()
@@ -1244,6 +1566,7 @@ def run_tests() -> None:
 
         # 43. Cross-OS QM setup guide and QMEnginesDialog Folder/Browse buttons
         from qm_runner import QMEnginesDialog, get_qm_setup_guide
+
         for plat in ("win32", "darwin", "linux"):
             guide = get_qm_setup_guide(plat)
             assert "Folder" in guide and "Browse" in guide
@@ -1253,6 +1576,7 @@ def run_tests() -> None:
 
         # 44. Audit regressions: ORCA framed Geometry convergence, Opt vs OptTS, Gaussian binary name
         from qm_runner import detect_qm_executable
+
         g_info = detect_qm_executable("gaussian")
         assert not g_info.resolved_path.endswith("grate")
         framed_orca = (
@@ -1267,12 +1591,19 @@ def run_tests() -> None:
         )
         f_info = index_qm_output(framed_orca, ".out")
         assert f_info["job_type"] == "Opt"
-        assert f_info["steps"][0]["conv_passed"] == 2 and f_info["steps"][0]["conv_total"] == 2
+        assert (
+            f_info["steps"][0]["conv_passed"] == 2
+            and f_info["steps"][0]["conv_total"] == 2
+        )
 
         # 45. Windows F12 cmd.exe packaging & plain-pipe fallback line submission
-        assert "pywinpty>=2.0; sys_platform == 'win32'" in Path("pyproject.toml").read_text(encoding="utf-8")
+        assert "pywinpty>=2.0; sys_platform == 'win32'" in Path(
+            "pyproject.toml"
+        ).read_text(encoding="utf-8")
         assert not Path("bundle_template/Run_Windows.bat").exists()
-        assert "--only-binary=:all: pywinpty" in Path("bundle_template/windows-installer.bat").read_text(encoding="utf-8")
+        assert "--only-binary=:all: pywinpty" in Path(
+            "bundle_template/windows-installer.bat"
+        ).read_text(encoding="utf-8")
         term = win.open_terminal_pane()
         written_pipe: list[bytes] = []
 
@@ -1292,6 +1623,7 @@ def run_tests() -> None:
 
         # 46. AppImage/frozen-safe env cleanup, Python discovery, & Ctrl+Enter on .py
         from qm_runner import build_clean_subprocess_env, detect_python_executable
+
         old_env = os.environ.copy()
         try:
             os.environ["APPIMAGE"] = "/tmp/AgyEditor.AppImage"
@@ -1299,13 +1631,17 @@ def run_tests() -> None:
             os.environ["PYTHONHOME"] = "/tmp/.mount_test/usr"
             os.environ["QT_PLUGIN_PATH"] = "/tmp/.mount_test/plugins"
             os.environ["LD_LIBRARY_PATH"] = "/tmp/.mount_test/usr/lib:/usr/local/lib"
-            os.environ["PATH"] = f"/tmp/.mount_test/usr/bin{os.pathsep}{old_env.get('PATH', '')}"
+            os.environ["PATH"] = (
+                f"/tmp/.mount_test/usr/bin{os.pathsep}{old_env.get('PATH', '')}"
+            )
             cleaned = build_clean_subprocess_env(sys.executable)
             assert "APPIMAGE" not in cleaned and "APPDIR" not in cleaned
             assert "PYTHONHOME" not in cleaned and "QT_PLUGIN_PATH" not in cleaned
             assert "/tmp/.mount_test" not in cleaned.get("LD_LIBRARY_PATH", "")
             assert "/tmp/.mount_test" not in cleaned.get("PATH", "")
-            assert cleaned["PATH"].split(os.pathsep)[0] == os.path.dirname(os.path.abspath(sys.executable))
+            assert cleaned["PATH"].split(os.pathsep)[0] == os.path.dirname(
+                os.path.abspath(sys.executable)
+            )
 
             # Simulate frozen/AppImage: detect_python_executable must not return sys.executable
             orig_frozen = getattr(sys, "frozen", False)
@@ -1313,7 +1649,9 @@ def run_tests() -> None:
             try:
                 py_info = detect_python_executable(script_dir=Path(tmpd))
                 assert py_info.found
-                assert os.path.normpath(py_info.resolved_path) != os.path.normpath(os.path.abspath(sys.executable))
+                assert os.path.normpath(py_info.resolved_path) != os.path.normpath(
+                    os.path.abspath(sys.executable)
+                )
             finally:
                 if orig_frozen:
                     sys.frozen = orig_frozen
@@ -1328,7 +1666,12 @@ def run_tests() -> None:
         py_script = Path(tmpd) / "hello_run.py"
         py_script.write_text("print('PYTHON_CTRL_ENTER_OK')\n", encoding="utf-8")
         win.open_file(str(py_script))
-        ev_py = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+        ev_py = QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Return,
+            Qt.KeyboardModifier.ControlModifier,
+            "",
+        )
         assert win.eventFilter(win.editor, ev_py) is True
         assert win._qm_process is not None
         win._qm_process.waitForFinished(5000)
@@ -1341,6 +1684,7 @@ def run_tests() -> None:
 
         # 47. AgyMolden Windows bundle discovery, Output Navigator calc resolution, & Desktop shortcut
         from chem_tools import _resolve_agymolden_in_dir
+
         fake_molden_bundle = Path(tmpd) / "AgyMolden_OneClick_Bundle"
         fake_molden_dir = fake_molden_bundle / "agymolden_env" / "Scripts"
         fake_molden_dir.mkdir(parents=True, exist_ok=True)
@@ -1369,17 +1713,80 @@ def run_tests() -> None:
         from tex_tools import find_tex_executable
 
         # Key event matching across Return, numpad Key_Enter, KeypadModifier, GroupSwitchModifier, macOS Meta
-        assert _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, ""))
-        assert _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier, ""))
-        assert _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.GroupSwitchModifier, ""))
-        assert _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.MetaModifier, ""), platform_name="darwin")
-        assert not _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier, ""))
-        assert not _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, ""))
-        assert not _is_ctrl_enter_event(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier, ""))
+        assert _is_ctrl_enter_event(
+            QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.ControlModifier,
+                "",
+            )
+        )
+        assert _is_ctrl_enter_event(
+            QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Enter,
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.KeypadModifier,
+                "",
+            )
+        )
+        assert _is_ctrl_enter_event(
+            QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.GroupSwitchModifier,
+                "",
+            )
+        )
+        assert _is_ctrl_enter_event(
+            QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.MetaModifier,
+                "",
+            ),
+            platform_name="darwin",
+        )
+        assert not _is_ctrl_enter_event(
+            QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.ShiftModifier,
+                "",
+            )
+        )
+        assert not _is_ctrl_enter_event(
+            QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.NoModifier,
+                "",
+            )
+        )
+        assert not _is_ctrl_enter_event(
+            QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+                "",
+            )
+        )
 
         # Separate dialog must not be hijacked by MainWindow.eventFilter
         dlg = QDialog()
-        assert win.eventFilter(dlg, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is False
+        assert (
+            win.eventFilter(
+                dlg,
+                QKeyEvent(
+                    QKeyEvent.Type.KeyPress,
+                    Qt.Key.Key_Return,
+                    Qt.KeyboardModifier.ControlModifier,
+                    "",
+                ),
+            )
+            is False
+        )
 
         # Ctrl+Enter works in Standard, Emacs, and Vim modes (both Key_Return and Key_Enter)
         win.toggle_markdown_preview(False)
@@ -1388,10 +1795,21 @@ def run_tests() -> None:
             txt_p = Path(tmpd) / f"doc_{mode_name}.txt"
             txt_p.write_text(f"# Heading {mode_name}\nBody\n", encoding="utf-8")
             win.open_file(str(txt_p))
-            ev_open = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier, "")
+            ev_open = QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Enter,
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.KeypadModifier,
+                "",
+            )
             assert win.eventFilter(win.editor, ev_open) is True
             assert not win.md_preview.isHidden()
-            ev_close = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")
+            ev_close = QKeyEvent(
+                QKeyEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.ControlModifier,
+                "",
+            )
             assert win.eventFilter(win.editor, ev_close) is True
             assert win.md_preview.isHidden()
         win.editor.set_mode("emacs")
@@ -1400,31 +1818,80 @@ def run_tests() -> None:
         yaml_p = Path(tmpd) / "config.yaml"
         yaml_p.write_text("# comment\nname: agemacs\n", encoding="utf-8")
         win.open_file(str(yaml_p))
-        assert win.eventFilter(win.editor, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is True
+        assert (
+            win.eventFilter(
+                win.editor,
+                QKeyEvent(
+                    QKeyEvent.Type.KeyPress,
+                    Qt.Key.Key_Return,
+                    Qt.KeyboardModifier.ControlModifier,
+                    "",
+                ),
+            )
+            is True
+        )
         assert not win.md_preview.isHidden()
         assert "agemacs" in win.md_preview.toPlainText()
         win.toggle_markdown_preview(False)
 
         svg_p = Path(tmpd) / "icon.svg"
-        svg_p.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>', encoding="utf-8")
+        svg_p.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>',
+            encoding="utf-8",
+        )
         win.open_file(str(svg_p))
-        assert win.eventFilter(win.editor, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is True
+        assert (
+            win.eventFilter(
+                win.editor,
+                QKeyEvent(
+                    QKeyEvent.Type.KeyPress,
+                    Qt.Key.Key_Return,
+                    Qt.KeyboardModifier.ControlModifier,
+                    "",
+                ),
+            )
+            is True
+        )
         assert not win.md_preview.isHidden()
         assert "data:image/svg+xml;base64," in win.md_preview.toHtml()
         win.toggle_markdown_preview(False)
 
         win.new_tab()
         win.editor.setPlainText("Untitled scratch notes")
-        assert win.eventFilter(win.editor, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is True
+        assert (
+            win.eventFilter(
+                win.editor,
+                QKeyEvent(
+                    QKeyEvent.Type.KeyPress,
+                    Qt.Key.Key_Return,
+                    Qt.KeyboardModifier.ControlModifier,
+                    "",
+                ),
+            )
+            is True
+        )
         assert not win.md_preview.isHidden()
         win.toggle_markdown_preview(False)
 
         # Ctrl+Enter on .sh script streams stdout asynchronously to right pane
         win.close_other_panes()
         sh_p = Path(tmpd) / "hello_script.sh"
-        sh_p.write_text("#!/usr/bin/env bash\necho 'SH_CTRL_ENTER_OK'\n", encoding="utf-8")
+        sh_p.write_text(
+            "#!/usr/bin/env bash\necho 'SH_CTRL_ENTER_OK'\n", encoding="utf-8"
+        )
         win.open_file(str(sh_p))
-        assert win.eventFilter(win.editor, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier, "")) is True
+        assert (
+            win.eventFilter(
+                win.editor,
+                QKeyEvent(
+                    QKeyEvent.Type.KeyPress,
+                    Qt.Key.Key_Return,
+                    Qt.KeyboardModifier.ControlModifier,
+                    "",
+                ),
+            )
+            is True
+        )
         assert win._qm_process is not None
         win._qm_process.waitForFinished(5000)
         app.processEvents()
@@ -1436,8 +1903,12 @@ def run_tests() -> None:
         # Cross-OS build_script_command checks
         bat_p = Path(tmpd) / "build.bat"
         bat_p.write_text("@echo off\necho hi\n", encoding="utf-8")
-        exe_win, args_win, _, err_win = build_script_command(bat_p, platform_name="win32")
-        assert exe_win == "cmd.exe" and args_win == ["/c", str(bat_p)] and err_win is None
+        exe_win, args_win, _, err_win = build_script_command(
+            bat_p, platform_name="win32"
+        )
+        assert (
+            exe_win == "cmd.exe" and args_win == ["/c", str(bat_p)] and err_win is None
+        )
         exe_lin, _, _, err_lin = build_script_command(bat_p, platform_name="linux")
         assert exe_lin is None and err_lin is not None
 
@@ -1451,22 +1922,30 @@ def run_tests() -> None:
 
         shebang_p = Path(tmpd) / "custom_tool"
         shebang_p.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
-        exe_sb, args_sb, _, err_sb = build_script_command(shebang_p, shebang_p.read_text(encoding="utf-8"), platform_name="linux")
+        exe_sb, args_sb, _, err_sb = build_script_command(
+            shebang_p, shebang_p.read_text(encoding="utf-8"), platform_name="linux"
+        )
         assert exe_sb is not None and args_sb == [str(shebang_p)] and err_sb is None
 
         # find_tex_executable discovers custom binary via user search path
         tex_bin_dir = Path(tmpd) / "custom_tex_bin"
         tex_bin_dir.mkdir(exist_ok=True)
-        fake_pdflatex = tex_bin_dir / ("pdflatex.exe" if os.name == "nt" else "pdflatex")
+        fake_pdflatex = tex_bin_dir / (
+            "pdflatex.exe" if os.name == "nt" else "pdflatex"
+        )
         fake_pdflatex.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         fake_pdflatex.chmod(0o755)
         old_path = os.environ.get("PATH", "")
         try:
             os.environ["PATH"] = str(tex_bin_dir)
             import qm_runner
+
             qm_runner._USER_SEARCH_PATH_CACHE = None
             found_tex = find_tex_executable("pdflatex")
-            assert found_tex is not None and Path(found_tex).resolve() == fake_pdflatex.resolve()
+            assert (
+                found_tex is not None
+                and Path(found_tex).resolve() == fake_pdflatex.resolve()
+            )
         finally:
             os.environ["PATH"] = old_path
             qm_runner._USER_SEARCH_PATH_CACHE = None
@@ -1502,13 +1981,22 @@ def run_tests() -> None:
             os.environ["CONDA_DEFAULT_ENV"] = "base"
             os.environ["_AGYMOLDEN_ORIG_LD_PRELOAD"] = ""
             os.environ["LD_PRELOAD"] = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6"
-            os.environ["PATH"] = f"/home/user/anaconda3/bin{os.pathsep}/home/user/miniconda3/condabin{os.pathsep}{old_env_qm.get('PATH', '')}"
-            os.environ["LD_LIBRARY_PATH"] = f"/home/user/anaconda3/lib{os.pathsep}/usr/local/lib"
-            os.environ["PYTHONPATH"] = f"/home/user/anaconda3/lib/python3.11{os.pathsep}/tmp/userlib"
+            os.environ["PATH"] = (
+                f"/home/user/anaconda3/bin{os.pathsep}/home/user/miniconda3/condabin{os.pathsep}{old_env_qm.get('PATH', '')}"
+            )
+            os.environ["LD_LIBRARY_PATH"] = (
+                f"/home/user/anaconda3/lib{os.pathsep}/usr/local/lib"
+            )
+            os.environ["PYTHONPATH"] = (
+                f"/home/user/anaconda3/lib/python3.11{os.pathsep}/tmp/userlib"
+            )
             qm_runner._USER_SEARCH_PATH_CACHE = None
 
             cleaned_qm = build_clean_subprocess_env(sys.executable)
-            assert "CONDA_PREFIX" not in cleaned_qm and "CONDA_DEFAULT_ENV" not in cleaned_qm
+            assert (
+                "CONDA_PREFIX" not in cleaned_qm
+                and "CONDA_DEFAULT_ENV" not in cleaned_qm
+            )
             assert "LD_PRELOAD" not in cleaned_qm
             assert "_AGYMOLDEN_ORIG_LD_PRELOAD" not in cleaned_qm
             assert "anaconda3" not in cleaned_qm.get("PATH", "").lower()
@@ -1531,8 +2019,12 @@ def run_tests() -> None:
         fake_orca.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         fake_orca.chmod(0o755)
         orca_inp = space_dir / "water job.inp"
-        orca_inp.write_text("! HF def2-SVP\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n", encoding="utf-8")
-        exe_o, args_o, out_o, stdin_o, _env_o, fmode_o = build_qm_command("orca", orca_inp, custom_route=str(fake_orca))
+        orca_inp.write_text(
+            "! HF def2-SVP\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n", encoding="utf-8"
+        )
+        exe_o, args_o, out_o, stdin_o, _env_o, fmode_o = build_qm_command(
+            "orca", orca_inp, custom_route=str(fake_orca)
+        )
         assert os.path.isabs(exe_o) and Path(exe_o).resolve() == fake_orca.resolve()
         assert args_o == ["water job.inp"]
         assert out_o == space_dir / "water job.out"
@@ -1548,7 +2040,10 @@ def run_tests() -> None:
         cleanup_orca_stale_files(orca_inp)
         assert not gbw_p.exists() and not ges_p.exists() and not tmp_p.exists()
 
-        orca_inp.write_text("! HF def2-SVP MORead\n%moinp \"water job.gbw\"\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n", encoding="utf-8")
+        orca_inp.write_text(
+            '! HF def2-SVP MORead\n%moinp "water job.gbw"\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n',
+            encoding="utf-8",
+        )
         gbw_p.write_text("keep", encoding="utf-8")
         cleanup_orca_stale_files(orca_inp)
         assert gbw_p.exists()
@@ -1583,6 +2078,7 @@ def run_tests() -> None:
         # 50. Global UI scale & cross-theme/OS clickable choice styling
         from PyQt6.QtGui import QFont
         from command_palette import CommandPaletteDialog
+
         orig_ui_scale = win._ui_scale
         orig_ed_pt = win.editor.font().pointSize()
         try:
@@ -1618,7 +2114,15 @@ def run_tests() -> None:
                 win._prefs_path = orig_pp
 
             # Every theme must style all interactive choices explicitly
-            for th_name in ("light", "dark", "high_contrast", "dracula", "nord", "solarized_dark", "gruvbox_dark"):
+            for th_name in (
+                "light",
+                "dark",
+                "high_contrast",
+                "dracula",
+                "nord",
+                "solarized_dark",
+                "gruvbox_dark",
+            ):
                 win.set_theme(th_name)
                 qss = win.styleSheet()
                 for token in (
@@ -1632,7 +2136,9 @@ def run_tests() -> None:
                 ):
                     assert token in qss, f"Missing {token} in theme {th_name}"
 
-            dlg_cp = CommandPaletteDialog([("Test Cmd", "Ctrl+T", "Test", lambda: None)], win, ui_scale=1.5)
+            dlg_cp = CommandPaletteDialog(
+                [("Test Cmd", "Ctrl+T", "Test", lambda: None)], win, ui_scale=1.5
+            )
             assert "font-size: 20px;" in dlg_cp.styleSheet()
         finally:
             win.set_ui_scale(orig_ui_scale, scale_editor=False, remember=False)
@@ -1652,20 +2158,42 @@ def run_tests() -> None:
         )
 
         # ORCA core-count parsing & single-core rewrite
-        assert orca_requested_nprocs("! B3LYP def2-SVP\n%pal nprocs 4 end\n* xyz 0 1\nH 0 0 0\n*\n") == 4
-        assert orca_requested_nprocs("! B3LYP\n%pal\n  nprocs 8\nend\n* xyz 0 1\nH 0 0 0\n*\n") == 8
+        assert (
+            orca_requested_nprocs(
+                "! B3LYP def2-SVP\n%pal nprocs 4 end\n* xyz 0 1\nH 0 0 0\n*\n"
+            )
+            == 4
+        )
+        assert (
+            orca_requested_nprocs(
+                "! B3LYP\n%pal\n  nprocs 8\nend\n* xyz 0 1\nH 0 0 0\n*\n"
+            )
+            == 8
+        )
         assert orca_requested_nprocs("! B3LYP PAL4 Opt\n* xyz 0 1\nH 0 0 0\n*\n") == 4
         assert orca_requested_nprocs("! B3LYP Opt\n* xyz 0 1\nH 0 0 0\n*\n") == 1
 
-        rewritten = rewrite_orca_input_single_core("! B3LYP PAL4 Opt\n%pal nprocs 4 end\n* xyz 0 1\nH 0 0 0\n*\n")
-        assert "PAL4" not in rewritten and "nprocs 1" in rewritten and "B3LYP" in rewritten
+        rewritten = rewrite_orca_input_single_core(
+            "! B3LYP PAL4 Opt\n%pal nprocs 4 end\n* xyz 0 1\nH 0 0 0\n*\n"
+        )
+        assert (
+            "PAL4" not in rewritten and "nprocs 1" in rewritten and "B3LYP" in rewritten
+        )
         assert orca_requested_nprocs(rewritten) == 1
 
         # MPI failure detection
-        assert is_mpi_failure_output("ORCA finished by error termination in Startup\nmpirun: not found\n")
-        assert is_mpi_failure_output("There are not enough slots available in the system to satisfy the 4 slots")
-        assert is_mpi_failure_output("error while loading shared libraries: libmpi.so.40")
-        assert not is_mpi_failure_output("SCF CONVERGED AFTER 7 CYCLES\nFINAL SINGLE POINT ENERGY -76.123456\n")
+        assert is_mpi_failure_output(
+            "ORCA finished by error termination in Startup\nmpirun: not found\n"
+        )
+        assert is_mpi_failure_output(
+            "There are not enough slots available in the system to satisfy the 4 slots"
+        )
+        assert is_mpi_failure_output(
+            "error while loading shared libraries: libmpi.so.40"
+        )
+        assert not is_mpi_failure_output(
+            "SCF CONVERGED AFTER 7 CYCLES\nFINAL SINGLE POINT ENERGY -76.123456\n"
+        )
 
         # Bidirectional IPC: AgyMolden -> Agemacs
         ipc_test_file = Path(tmpd) / "from_agymolden.inp"
@@ -1673,13 +2201,20 @@ def run_tests() -> None:
         sock_to_ag = QLocalSocket()
         sock_to_ag.connectToServer("agemacs_companion_ipc")
         assert sock_to_ag.waitForConnected(1000)
-        sock_to_ag.write(json.dumps({"action": "open", "files": [str(ipc_test_file)], "line": 2}).encode("utf-8"))
+        sock_to_ag.write(
+            json.dumps(
+                {"action": "open", "files": [str(ipc_test_file)], "line": 2}
+            ).encode("utf-8")
+        )
         sock_to_ag.flush()
         sock_to_ag.waitForBytesWritten(1000)
         sock_to_ag.disconnectFromServer()
         for _ in range(10):
             app.processEvents()
-        assert win.current_file is not None and win.current_file.resolve() == ipc_test_file.resolve()
+        assert (
+            win.current_file is not None
+            and win.current_file.resolve() == ipc_test_file.resolve()
+        )
 
         # Bidirectional IPC: Agemacs -> AgyMolden
         mock_srv_name = "agymolden_companion_ipc_test"
@@ -1693,14 +2228,21 @@ def run_tests() -> None:
                 cs = mock_srv.nextPendingConnection()
                 if cs is not None:
                     cs.waitForReadyRead(500)
-                    raw_msg = bytes(cs.readAll()).decode("utf-8", errors="ignore").strip()
+                    raw_msg = (
+                        bytes(cs.readAll()).decode("utf-8", errors="ignore").strip()
+                    )
                     cs.disconnectFromServer()
                     if raw_msg:
                         received_msgs.append(json.loads(raw_msg))
 
         mock_srv.newConnection.connect(_on_mock_conn)
         try:
-            assert win._launch_or_send_agymolden(ipc_test_file, prompt_if_missing=False, _server_name=mock_srv_name) is True
+            assert (
+                win._launch_or_send_agymolden(
+                    ipc_test_file, prompt_if_missing=False, _server_name=mock_srv_name
+                )
+                is True
+            )
             for _ in range(10):
                 app.processEvents()
             assert len(received_msgs) == 1
@@ -1716,12 +2258,18 @@ def run_tests() -> None:
         fake_appimg = appimg_dir / "AgyMolden-x86_64.AppImage"
         fake_appimg.write_text("", encoding="utf-8")
         if os.name != "nt":
-            assert Path(_find_agymolden_appimage([appimg_dir])).resolve() == fake_appimg.resolve()
+            assert (
+                Path(_find_agymolden_appimage([appimg_dir])).resolve()
+                == fake_appimg.resolve()
+            )
 
         # 52. Dynamic UI scaling of chrome, clickability cursors, 1-click Run/Stop button, & theme_manager
         import theme_manager
+
         assert hasattr(theme_manager, "ThemeManagerMixin")
-        assert '"theme_manager"' in (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        assert '"theme_manager"' in (repo_root / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
 
         orig_s52 = win._ui_scale
         try:
@@ -1736,10 +2284,19 @@ def run_tests() -> None:
             assert win.qm_nav.maximumWidth() >= 480
             assert win.file_tree.maximumWidth() >= 340
 
-            assert pane_s52.btn_split_h.cursor().shape() == Qt.CursorShape.PointingHandCursor
+            assert (
+                pane_s52.btn_split_h.cursor().shape()
+                == Qt.CursorShape.PointingHandCursor
+            )
             assert win.run_button.cursor().shape() == Qt.CursorShape.PointingHandCursor
-            assert win.agymolden_button.cursor().shape() == Qt.CursorShape.PointingHandCursor
-            assert win.qm_nav.btn_load_calc.cursor().shape() == Qt.CursorShape.PointingHandCursor
+            assert (
+                win.agymolden_button.cursor().shape()
+                == Qt.CursorShape.PointingHandCursor
+            )
+            assert (
+                win.qm_nav.btn_load_calc.cursor().shape()
+                == Qt.CursorShape.PointingHandCursor
+            )
         finally:
             win.set_ui_scale(orig_s52, scale_editor=False, remember=False)
 
@@ -1762,7 +2319,9 @@ def run_tests() -> None:
         for _ in range(10):
             app.processEvents()
         assert win.run_button.text().startswith("▶ Run")
-        assert "RUN_BTN_OK" in win._all_editor_panes()[-1].current_editor().toPlainText()
+        assert (
+            "RUN_BTN_OK" in win._all_editor_panes()[-1].current_editor().toPlainText()
+        )
         win.close_other_panes()
 
         # Disabled QMNavigatorPane buttons carry explanatory tooltips
@@ -1779,7 +2338,9 @@ def run_tests() -> None:
         from theme_manager import fit_dialog_to_screen
 
         assert hasattr(collab_dialogs, "CollabDialogsMixin")
-        assert '"collab_dialogs"' in (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        assert '"collab_dialogs"' in (repo_root / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
 
         test_dlg = QDialog(win)
         dl_lay = _QVBL(test_dlg)
@@ -1802,18 +2363,27 @@ def run_tests() -> None:
             win.set_ui_scale(orig_s53, scale_editor=False, remember=False)
 
         qm_dlg = QMEnginesDialog(win)
-        assert qm_dlg.findChildren(_QPB)[0].cursor().shape() == Qt.CursorShape.PointingHandCursor
+        assert (
+            qm_dlg.findChildren(_QPB)[0].cursor().shape()
+            == Qt.CursorShape.PointingHandCursor
+        )
         kb_dlg = KeybindingsDialog(win)
-        assert kb_dlg.findChildren(_QPB)[0].cursor().shape() == Qt.CursorShape.PointingHandCursor
+        assert (
+            kb_dlg.findChildren(_QPB)[0].cursor().shape()
+            == Qt.CursorShape.PointingHandCursor
+        )
 
         # run_qm_input uses _start_streaming_process and resets Run button after finish
         fake_orca_53 = Path(tmpd) / ("orca.exe" if os.name == "nt" else "orca")
-        fake_orca_53.write_text("#!/bin/sh\necho 'ORCA TERMINATED NORMALLY'\n", encoding="utf-8")
+        fake_orca_53.write_text(
+            "#!/bin/sh\necho 'ORCA TERMINATED NORMALLY'\n", encoding="utf-8"
+        )
         fake_orca_53.chmod(0o755)
         qm_inp_53 = Path(tmpd) / "qm_btn_test.inp"
         qm_inp_53.write_text("! HF def2-SVP\n* xyz 0 1\nH 0 0 0\n*\n", encoding="utf-8")
         win.open_file(str(qm_inp_53))
         from qm_runner import get_qm_route as _gqr, save_qm_route as _sqr
+
         prev_orca_53 = _gqr("orca")
         try:
             _sqr("orca", str(fake_orca_53))
@@ -1828,7 +2398,15 @@ def run_tests() -> None:
 
         # 54. Every pane has an X close button and mode-specific close key
         from PyQt6.QtTest import QTest as _QTest54
-        for side_w in (win.file_tree, win.outline_list, win.qm_nav, win.md_preview, win.pdf_preview, win.tex_log_list):
+
+        for side_w in (
+            win.file_tree,
+            win.outline_list,
+            win.qm_nav,
+            win.md_preview,
+            win.pdf_preview,
+            win.tex_log_list,
+        ):
             assert hasattr(side_w, "_pane_close_btn")
             side_w.show()
             app.processEvents()
@@ -1870,22 +2448,33 @@ def run_tests() -> None:
     # 55. Auto-BibTeX detection (_needs_bibtex)
     with tempfile.TemporaryDirectory() as tmpdir:
         from tex_tools import _needs_bibtex
+
         p = Path(tmpdir)
         tex = p / "main.tex"
-        tex.write_text("\\documentclass{article}\\begin{document}\\cite{a}\\bibliography{refs}\\end{document}", encoding="utf-8")
+        tex.write_text(
+            "\\documentclass{article}\\begin{document}\\cite{a}\\bibliography{refs}\\end{document}",
+            encoding="utf-8",
+        )
         assert not _needs_bibtex(tex), "no .aux yet -> False"
-        (p / "main.aux").write_text("\\citation{a}\n\\bibdata{refs}\n", encoding="utf-8")
+        (p / "main.aux").write_text(
+            "\\citation{a}\n\\bibdata{refs}\n", encoding="utf-8"
+        )
         assert _needs_bibtex(tex), "missing .bbl with citation -> True"
         (p / "refs.bib").write_text("@article{a, title={X}}\n", encoding="utf-8")
-        (p / "main.bbl").write_text("\\begin{thebibliography}{1}\\end{thebibliography}\n", encoding="utf-8")
+        (p / "main.bbl").write_text(
+            "\\begin{thebibliography}{1}\\end{thebibliography}\n", encoding="utf-8"
+        )
         assert not _needs_bibtex(tex), "up-to-date .bbl -> False"
 
     # 56. Overleaf-style inline comments & replies (CommentStore)
     with tempfile.TemporaryDirectory() as tmpdir:
         from comments_pane import CommentStore
+
         root = Path(tmpdir)
         store = CommentStore(root)
-        t = store.add_thread("main.tex", 42, "Alice", "Check this citation", quote="\\cite{a}")
+        t = store.add_thread(
+            "main.tex", 42, "Alice", "Check this citation", quote="\\cite{a}"
+        )
         assert len(store.threads) == 1
         assert store.add_reply(t["id"], "Bob", "Fixed!")
         assert store.set_resolved(t["id"], True)
@@ -1914,57 +2503,109 @@ def run_tests() -> None:
         "! Text line contains an invalid character.\nl.1 ...@^^@\n" * 10
     )
     win._populate_tex_errors(dup_log)
-    assert not win.tex_log_list.isHidden(), "expected tex_log_list to be visible on error"
-    assert win.tex_log_list.count() == 4, f"expected header + 3 distinct entries, got {win.tex_log_list.count()}"
-    assert "×10" in win.tex_log_list.item(2).text(), f"expected repeat count, got {win.tex_log_list.item(2).text()}"
+    assert not win.tex_log_list.isHidden(), (
+        "expected tex_log_list to be visible on error"
+    )
+    assert win.tex_log_list.count() == 4, (
+        f"expected header + 3 distinct entries, got {win.tex_log_list.count()}"
+    )
+    assert "×10" in win.tex_log_list.item(2).text(), (
+        f"expected repeat count, got {win.tex_log_list.item(2).text()}"
+    )
 
     # 59. Shared project banner, per-file WSS memory, and Recent Files indicator
     with tempfile.TemporaryDirectory() as td:
         proj_dir = Path(td) / "paper-demo"
         proj_dir.mkdir()
         (proj_dir / ".agemacs-collab.json").write_text(
-            json.dumps({"project": "paper-demo-abc123", "server": "wss://relay.example.dev", "base": {}}),
+            json.dumps(
+                {
+                    "project": "paper-demo-abc123",
+                    "server": "wss://relay.example.dev",
+                    "base": {},
+                }
+            ),
             encoding="utf-8",
         )
         tex_f = proj_dir / "main.tex"
-        tex_f.write_text("\\documentclass{article}\n\\begin{document}Hi\\end{document}\n", encoding="utf-8")
+        tex_f.write_text(
+            "\\documentclass{article}\n\\begin{document}Hi\\end{document}\n",
+            encoding="utf-8",
+        )
         win.open_file(str(tex_f))
-        assert not win.shared_doc_banner.isHidden(), "expected shared_doc_banner visible for shared project"
+        assert not win.shared_doc_banner.isHidden(), (
+            "expected shared_doc_banner visible for shared project"
+        )
         assert "paper-demo-abc123" in win.shared_banner_label.text()
-        assert not win.btn_shared_push.isEnabled(), "expected Push disabled when shared project has no modifications"
+        assert not win.btn_shared_push.isEnabled(), (
+            "expected Push disabled when shared project has no modifications"
+        )
         # Disk modification relative to synced base enables Push
         (proj_dir / ".agemacs-collab.json").write_text(
-            json.dumps({"project": "paper-demo-abc123", "server": "wss://relay.example.dev", "base": {"main.tex": "0" * 64}}),
+            json.dumps(
+                {
+                    "project": "paper-demo-abc123",
+                    "server": "wss://relay.example.dev",
+                    "base": {"main.tex": "0" * 64},
+                }
+            ),
             encoding="utf-8",
         )
         win._update_shared_doc_banner()
-        assert win.btn_shared_push.isEnabled(), "expected Push enabled when main.tex differs from synced base"
+        assert win.btn_shared_push.isEnabled(), (
+            "expected Push enabled when main.tex differs from synced base"
+        )
         # When project files match synced base and editor is clean, Push must be disabled
         import hashlib
+
         base_hash = hashlib.sha256(tex_f.read_bytes()).hexdigest()
         (proj_dir / ".agemacs-collab.json").write_text(
-            json.dumps({"project": "paper-demo-abc123", "server": "wss://relay.example.dev", "base": {"main.tex": base_hash}}),
+            json.dumps(
+                {
+                    "project": "paper-demo-abc123",
+                    "server": "wss://relay.example.dev",
+                    "base": {"main.tex": base_hash},
+                }
+            ),
             encoding="utf-8",
         )
         win._update_shared_doc_banner()
-        assert not win.btn_shared_push.isEnabled(), "expected Push disabled when shared project matches synced base"
+        assert not win.btn_shared_push.isEnabled(), (
+            "expected Push disabled when shared project matches synced base"
+        )
         win.editor.document().setModified(True)
-        assert win.btn_shared_push.isEnabled(), "expected Push enabled when editor document is modified"
+        assert win.btn_shared_push.isEnabled(), (
+            "expected Push enabled when editor document is modified"
+        )
         win.editor.document().setModified(False)
-        assert not win.btn_shared_push.isEnabled(), "expected Push disabled again when editor modification is cleared"
-        assert win.windowTitle().startswith("☁ "), f"expected cloud prefix in title, got {win.windowTitle()}"
-        win._save_collab_prefs("wss://relay.example.dev", "paper-demo-abc123/main.tex", "Tester")
+        assert not win.btn_shared_push.isEnabled(), (
+            "expected Push disabled again when editor modification is cleared"
+        )
+        assert win.windowTitle().startswith("☁ "), (
+            f"expected cloud prefix in title, got {win.windowTitle()}"
+        )
+        win._save_collab_prefs(
+            "wss://relay.example.dev", "paper-demo-abc123/main.tex", "Tester"
+        )
         assert str(tex_f.resolve()) in win._collab_file_links
-        assert win._collab_file_links[str(tex_f.resolve())]["server"] == "wss://relay.example.dev"
+        assert (
+            win._collab_file_links[str(tex_f.resolve())]["server"]
+            == "wss://relay.example.dev"
+        )
         # Recent files should mark shared file with cloud icon
         win._refresh_recent_menu()
         assert any(a.text().startswith("☁ ") for a in win.recent_menu.actions())
 
     # 60. CSV/TSV to LaTeX table helper & Paste Clipboard as LaTeX Table
     from tex_tools import csv_to_latex_table
-    tsv_tbl = csv_to_latex_table("Method\tE_rel (kcal/mol)\tErr%\nHF\t0.0\t12.3\nCCSD(T)\t-4.2\t0.5")
+
+    tsv_tbl = csv_to_latex_table(
+        "Method\tE_rel (kcal/mol)\tErr%\nHF\t0.0\t12.3\nCCSD(T)\t-4.2\t0.5"
+    )
     assert tsv_tbl is not None
-    assert "\\toprule" in tsv_tbl and "\\midrule" in tsv_tbl and "\\bottomrule" in tsv_tbl
+    assert (
+        "\\toprule" in tsv_tbl and "\\midrule" in tsv_tbl and "\\bottomrule" in tsv_tbl
+    )
     assert "E\\_rel (kcal/mol)" in tsv_tbl and "Err\\%" in tsv_tbl
     assert "\\begin{tabular}{lcc}" in tsv_tbl
     csv_tbl = csv_to_latex_table('"A, 1",B\n10,20', use_booktabs=False)
@@ -1973,7 +2614,10 @@ def run_tests() -> None:
     win.new_tab()
     QApplication.clipboard().setText("X\tY\n1\t2")
     win.tex_paste_as_table()
-    assert "\\toprule" in win.editor.toPlainText() and "1 & 2 \\\\" in win.editor.toPlainText()
+    assert (
+        "\\toprule" in win.editor.toPlainText()
+        and "1 & 2 \\\\" in win.editor.toPlainText()
+    )
 
     # 61. TexProMixin: outline, math hover extraction, track changes, templates, snapshots/diff, .build/ toggle
     from tex_pro_tools import (
@@ -1983,6 +2627,7 @@ def run_tests() -> None:
         extract_math_at_pos,
         extract_tex_outline,
     )
+
     assert len(TEX_TEMPLATES) >= 7 and "ACS (achemso)" in TEX_TEMPLATES
     sample_tex = "\\section{Intro}\n\\label{sec:intro}\n% TODO: add refs\n\\subsection{Sub}\n$E = mc^2$\n"
     outline = extract_tex_outline(sample_tex)
@@ -1996,8 +2641,12 @@ def run_tests() -> None:
     assert apply_track_changes(tc_src, accept=False) == "Hello old world"
     assert "+new line" in diff_tex_texts("a\n", "a\nnew line\n")
     from PyQt6.QtCore import QSettings as _QSettings
+
     _qs = _QSettings("AgyEditor", "agemacs")
-    _saved_qs = {k: _qs.value(k) for k in ("tex/use_build_dir", "ui/show_ribbon", "ui/ribbon_actions")}
+    _saved_qs = {
+        k: _qs.value(k)
+        for k in ("tex/use_build_dir", "ui/show_ribbon", "ui/ribbon_actions")
+    }
     try:
         win.toggle_tex_build_dir(True)
         assert win._tex_use_build_dir() is True
@@ -2006,6 +2655,7 @@ def run_tests() -> None:
 
         # 62. Toggleable, context-aware, customizable ActionRibbon (isolated QSettings)
         from ribbon_bar import CustomizeRibbonDialog, category_for_path
+
         assert category_for_path(Path("paper.tex")) == "tex"
         assert category_for_path(Path("calc.inp")) == "qm"
         assert category_for_path(Path("script.py")) == "py"
@@ -2016,17 +2666,35 @@ def run_tests() -> None:
         dlg_def = CustomizeRibbonDialog(set(), win)
         dlg_def._reset_defaults()
         win.action_ribbon.set_enabled_ids(dlg_def.selected_ids(), Path("paper.tex"))
-        assert win.act_tex_compile in [b.defaultAction() for b in win.action_ribbon._buttons]
+        assert win.act_tex_compile in [
+            b.defaultAction() for b in win.action_ribbon._buttons
+        ]
         assert win.action_ribbon._action_map["tex_spell"] is win.act_spell
         # Overleaf/TeXstudio ribbon additions: default-on (Math $, Figure, Symbols) & customizable actions
-        for aid in ("tex_inline_math", "tex_figure", "tex_symbols", "tex_underline", "tex_code", "tex_frac", "tex_itemize", "tex_enumerate", "tex_label", "tex_comment"):
+        for aid in (
+            "tex_inline_math",
+            "tex_figure",
+            "tex_symbols",
+            "tex_underline",
+            "tex_code",
+            "tex_frac",
+            "tex_itemize",
+            "tex_enumerate",
+            "tex_label",
+            "tex_comment",
+        ):
             assert aid in win.action_ribbon._action_map, f"missing ribbon action {aid}"
-        assert {"tex_inline_math", "tex_figure", "tex_symbols"}.issubset(dlg_def.selected_ids())
+        assert {"tex_inline_math", "tex_figure", "tex_symbols"}.issubset(
+            dlg_def.selected_ids()
+        )
         win.new_tab()
         win.editor.setPlainText("plot.png")
         win.editor.selectAll()
         win._insert_tex_figure()
-        assert "\\includegraphics[width=0.8\\linewidth]{plot.png}" in win.editor.toPlainText()
+        assert (
+            "\\includegraphics[width=0.8\\linewidth]{plot.png}"
+            in win.editor.toPlainText()
+        )
         win.editor.setPlainText("line 1\nline 2")
         win.editor.selectAll()
         win._toggle_tex_comment()
@@ -2038,11 +2706,20 @@ def run_tests() -> None:
         app.processEvents()
         assert win.minimumSizeHint().width() <= 1280
         win.toggle_zen_mode(True)
-        assert win.action_ribbon.isHidden() is True and win.zen_exit_btn.isHidden() is False
+        assert (
+            win.action_ribbon.isHidden() is True
+            and win.zen_exit_btn.isHidden() is False
+        )
         win.zen_exit_btn.click()
-        assert win.action_ribbon.isHidden() is False and win.zen_exit_btn.isHidden() is True
+        assert (
+            win.action_ribbon.isHidden() is False
+            and win.zen_exit_btn.isHidden() is True
+        )
         win.action_ribbon.set_enabled_ids({"save", "tex_synctex"}, Path("paper.tex"))
-        assert [b.defaultAction() for b in win.action_ribbon._buttons] == [win.act_save, win._ribbon_tex_acts["tex_synctex"]]
+        assert [b.defaultAction() for b in win.action_ribbon._buttons] == [
+            win.act_save,
+            win._ribbon_tex_acts["tex_synctex"],
+        ]
         dlg = CustomizeRibbonDialog({"save"}, win)
         dlg._reset_defaults()
         assert "tex_compile" in dlg.selected_ids()
@@ -2051,6 +2728,7 @@ def run_tests() -> None:
 
         # 63. PDF Fit Width default cropping, centering (zero horizontal overflow), Fit vs Fit W toggle, SyncTeX xr mapping
         from PyQt6.QtGui import QImage as _QImage, QColor as _QColor
+
         _img = _QImage(800, 1000, _QImage.Format.Format_RGB32)
         _img.fill(_QColor(255, 255, 255))
         for _y in range(100, 900, 10):
@@ -2065,19 +2743,29 @@ def run_tests() -> None:
         for _ in range(5):
             app.processEvents()
         _lf, _rf = win.pdf_preview._crop_box
-        assert win.pdf_preview.fit_width_mode is True and win.pdf_preview.btn_fit_width.isChecked() is True
+        assert (
+            win.pdf_preview.fit_width_mode is True
+            and win.pdf_preview.btn_fit_width.isChecked() is True
+        )
         assert 0.21 <= _lf <= 0.25 and 0.81 <= _rf <= 0.86
         assert win.pdf_preview.horizontalScrollBar().maximum() == 0
         assert abs(win.pdf_preview._map_click_xr(0.5) - ((_lf + _rf) / 2.0)) < 1e-6
         win.pdf_preview.zoom(0.0)
-        assert win.pdf_preview.fit_width_mode is False and win.pdf_preview._crop_box == (0.0, 1.0)
+        assert (
+            win.pdf_preview.fit_width_mode is False
+            and win.pdf_preview._crop_box == (0.0, 1.0)
+        )
         win.pdf_preview.hide()
 
         # 64. Non-modal Document Outline jump + flash_line + isolated .build/ end-to-end compile
         win.new_tab()
-        win.editor.setPlainText("\\documentclass{article}\n\\begin{document}\n\\section{First}\nText\n\\subsection{Second}\nMore\n\\end{document}\n")
+        win.editor.setPlainText(
+            "\\documentclass{article}\n\\begin{document}\n\\section{First}\nText\n\\subsection{Second}\nMore\n\\end{document}\n"
+        )
         win.tex_show_outline()
-        assert hasattr(win, "_outline_dialog") and win._outline_dialog.isModal() is False
+        assert (
+            hasattr(win, "_outline_dialog") and win._outline_dialog.isModal() is False
+        )
         _ol_list = win._outline_dialog.findChild(type(win.tex_log_list))
         assert _ol_list is not None and _ol_list.count() == 2
         _ol_list.setCurrentRow(1)
@@ -2086,10 +2774,14 @@ def run_tests() -> None:
         win._outline_dialog.close()
 
         import shutil as _shutil
+
         if _shutil.which("pdflatex"):
             with tempfile.TemporaryDirectory() as _btd:
                 _btex = Path(_btd) / "btest.tex"
-                _btex.write_text("\\documentclass{article}\n\\begin{document}\nHello build dir.\n\\end{document}\n", encoding="utf-8")
+                _btex.write_text(
+                    "\\documentclass{article}\n\\begin{document}\nHello build dir.\n\\end{document}\n",
+                    encoding="utf-8",
+                )
                 win.open_file(str(_btex))
                 win.toggle_tex_build_dir(True)
                 win.tex_compile_and_view()
@@ -2122,7 +2814,9 @@ def run_tests() -> None:
                 assert _lbl.width() == max(200, _vp_w - 20)
                 _left_gap = _lbl.x()
                 _right_gap = _vp_w - (_lbl.x() + _lbl.width())
-                assert abs(_left_gap - _right_gap) <= 2, f"Not centered: {_left_gap} vs {_right_gap}"
+                assert abs(_left_gap - _right_gap) <= 2, (
+                    f"Not centered: {_left_gap} vs {_right_gap}"
+                )
                 _p.hide()
 
         # 66. Obsidian Vault Compatibility (SKIP_DIRS, YAML frontmatter, ![[embeds]], [[WikiLinks]], callouts, Ctrl+Click nav)
@@ -2154,7 +2848,10 @@ def run_tests() -> None:
             assert resolve_obsidian_target("SubNote#Sec|Alias", _vroot) == _sub
             win.open_file(str(_main))
             win._open_obsidian_wikilink("SubNote")
-            assert win.current_file is not None and win.current_file.resolve() == _sub.resolve()
+            assert (
+                win.current_file is not None
+                and win.current_file.resolve() == _sub.resolve()
+            )
             win.open_file(str(_main))
             win._open_obsidian_wikilink("BrandNewNote")
             assert (_vroot / "BrandNewNote.md").is_file()
@@ -2172,15 +2869,26 @@ def run_tests() -> None:
             "This is \\textbf{bold} text with $x^2 + y^2 = z^2$ and \\cite{ref1}.\n"
             "\\end{document}\n"
         )
-        assert count_latex_words(_tex_wc_src) == 8, f"unexpected word count: {count_latex_words(_tex_wc_src)}"
+        assert count_latex_words(_tex_wc_src) == 8, (
+            f"unexpected word count: {count_latex_words(_tex_wc_src)}"
+        )
         win.new_tab()
         win.editor.set_mode("standard")
         win.editor.setPlainText("  \\begin{equation}")
         _c = win.editor.textCursor()
         _c.movePosition(_c.MoveOperation.End)
         win.editor.setTextCursor(_c)
-        win.editor.keyPressEvent(_QKeyEvent(_QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, "\r"))
-        assert win.editor.toPlainText() == "  \\begin{equation}\n      \n  \\end{equation}"
+        win.editor.keyPressEvent(
+            _QKeyEvent(
+                _QEvent.Type.KeyPress,
+                Qt.Key.Key_Return,
+                Qt.KeyboardModifier.NoModifier,
+                "\r",
+            )
+        )
+        assert (
+            win.editor.toPlainText() == "  \\begin{equation}\n      \n  \\end{equation}"
+        )
         assert win.editor.textCursor().blockNumber() == 1
         with tempfile.TemporaryDirectory() as _itd:
             _ip = Path(_itd)
@@ -2191,7 +2899,10 @@ def run_tests() -> None:
             _tf.write_text("", encoding="utf-8")
             win.open_file(str(_tf))
             win._on_editor_image_dropped(str(_img_f))
-            assert "\\includegraphics[width=0.8\\linewidth]{figs/spectrum.png}" in win.editor.toPlainText()
+            assert (
+                "\\includegraphics[width=0.8\\linewidth]{figs/spectrum.png}"
+                in win.editor.toPlainText()
+            )
             _mf = _ip / "notes.md"
             _mf.write_text("", encoding="utf-8")
             win.open_file(str(_mf))
@@ -2204,20 +2915,45 @@ def run_tests() -> None:
         assert extract_python_cell("x = 1\nprint(x)\n", 1) is None
         _cell_src = "# %% Cell 1\na = 10\nprint(a)\n# %% Cell 2\nb = 20\nprint(b)\n"
         _c1 = extract_python_cell(_cell_src, 2)
-        assert _c1 is not None and _c1[0] == "a = 10\nprint(a)" and (_c1[1], _c1[2]) == (1, 3)
+        assert (
+            _c1 is not None
+            and _c1[0] == "a = 10\nprint(a)"
+            and (_c1[1], _c1[2]) == (1, 3)
+        )
         _c2 = extract_python_cell(_cell_src, 5)
-        assert _c2 is not None and _c2[0] == "b = 20\nprint(b)" and (_c2[1], _c2[2]) == (4, 6)
+        assert (
+            _c2 is not None
+            and _c2[0] == "b = 20\nprint(b)"
+            and (_c2[1], _c2[2]) == (4, 6)
+        )
 
         # 69. Unified Ctrl+Alt+... LaTeX hotkeys (zero conflict across Standard/Emacs/Vim) + Ctrl+Alt+Return for Beamer slide
         from keybindings import check_keybinding_conflict
 
         _reg = {e["id"]: e["default"] for e in win._keybinding_registry}
         assert _reg["tex.slide"] == "Ctrl+Alt+Return"
-        for _tid in ("tex.bold", "tex.italic", "tex.underline", "tex.section", "tex.inline_math", "tex.equation", "tex.figure", "tex.symbols", "tex.cite", "tex.ref", "tex.label", "tex.comment"):
-            assert _tid in _reg and _reg[_tid].startswith("Ctrl+Alt+"), f"expected Ctrl+Alt+ for {_tid}, got {_reg.get(_tid)}"
+        for _tid in (
+            "tex.bold",
+            "tex.italic",
+            "tex.underline",
+            "tex.section",
+            "tex.inline_math",
+            "tex.equation",
+            "tex.figure",
+            "tex.symbols",
+            "tex.cite",
+            "tex.ref",
+            "tex.label",
+            "tex.comment",
+        ):
+            assert _tid in _reg and _reg[_tid].startswith("Ctrl+Alt+"), (
+                f"expected Ctrl+Alt+ for {_tid}, got {_reg.get(_tid)}"
+            )
             for _m in ("standard", "emacs", "vim"):
                 _, _reason = check_keybinding_conflict(_reg[_tid], mode=_m)
-                assert not _reason, f"unexpected conflict for {_tid} ({_reg[_tid]}) in {_m}: {_reason}"
+                assert not _reason, (
+                    f"unexpected conflict for {_tid} ({_reg[_tid]}) in {_m}: {_reason}"
+                )
 
         # 70. Multi-tab session persistence (session_tabs + active file + window_geometry)
         with tempfile.TemporaryDirectory() as _std:
@@ -2227,26 +2963,40 @@ def run_tests() -> None:
             _f1.write_text("line1\nline2\nline3\n", encoding="utf-8")
             _f2.write_text("# Note\nline2\n", encoding="utf-8")
             _prefs_p = win._prefs_path()
-            _orig_prefs = _prefs_p.read_text(encoding="utf-8") if _prefs_p.exists() else None
+            _orig_prefs = (
+                _prefs_p.read_text(encoding="utf-8") if _prefs_p.exists() else None
+            )
             try:
                 _prefs_p.parent.mkdir(parents=True, exist_ok=True)
                 _prefs_p.write_text(
-                    json.dumps({
-                        "session_tabs": [
-                            {"file": str(_f1), "line": 3},
-                            {"file": str(_f2), "line": 2},
-                        ],
-                        "last_file": str(_f1),
-                        "last_line": 3,
-                        "window_geometry": [10, 10, 1180, 740],
-                    }),
+                    json.dumps(
+                        {
+                            "session_tabs": [
+                                {"file": str(_f1), "line": 3},
+                                {"file": str(_f2), "line": 2},
+                            ],
+                            "last_file": str(_f1),
+                            "last_line": 3,
+                            "window_geometry": [10, 10, 1180, 740],
+                        }
+                    ),
                     encoding="utf-8",
                 )
                 _win2 = MainWindow()
                 from codeeditor import CodeEditor as _CodeEditor
-                _opened = {str(getattr(ed, "_file_path", "")) for ed in _win2.findChildren(_CodeEditor) if getattr(ed, "_file_path", None)}
-                assert str(_f1) in _opened and str(_f2) in _opened, f"expected both session tabs restored, got {_opened}"
-                assert _win2.current_file is not None and _win2.current_file.resolve() == _f1.resolve()
+
+                _opened = {
+                    str(getattr(ed, "_file_path", ""))
+                    for ed in _win2.findChildren(_CodeEditor)
+                    if getattr(ed, "_file_path", None)
+                }
+                assert str(_f1) in _opened and str(_f2) in _opened, (
+                    f"expected both session tabs restored, got {_opened}"
+                )
+                assert (
+                    _win2.current_file is not None
+                    and _win2.current_file.resolve() == _f1.resolve()
+                )
                 assert _win2.editor.textCursor().blockNumber() + 1 == 3
                 _win2.close()
             finally:
@@ -2258,23 +3008,38 @@ def run_tests() -> None:
         # 71. Code-quality safeguard: no duplicate non-property methods in MainWindow
         import ast as _ast
         from collections import Counter as _Counter
-        _mw_tree = _ast.parse((Path(__file__).parent / "mainwindow.py").read_text(encoding="utf-8"))
+
+        _mw_tree = _ast.parse(
+            (Path(__file__).parent / "mainwindow.py").read_text(encoding="utf-8")
+        )
         for _node in _mw_tree.body:
             if isinstance(_node, _ast.ClassDef) and _node.name == "MainWindow":
-                _mc = _Counter(n.name for n in _node.body if isinstance(n, _ast.FunctionDef) and not n.decorator_list)
+                _mc = _Counter(
+                    n.name
+                    for n in _node.body
+                    if isinstance(n, _ast.FunctionDef) and not n.decorator_list
+                )
                 _dups = {k: v for k, v in _mc.items() if v > 1}
                 assert not _dups, f"Duplicate MainWindow methods found: {_dups}"
 
         # 72. Offline presence banner & Overleaf-style Project Chat panel
         from chat_pane import format_chat_entry_html
 
-        _ch_html = format_chat_entry_html({"user": "Alice", "text": "Ready to submit!", "ts": 1700000000000})
+        _ch_html = format_chat_entry_html(
+            {"user": "Alice", "text": "Ready to submit!", "ts": 1700000000000}
+        )
         assert "Alice" in _ch_html and "Ready to submit!" in _ch_html
         with tempfile.TemporaryDirectory() as _ctd:
             _cp = Path(_ctd) / "chat-proj"
             _cp.mkdir()
             (_cp / ".agemacs-collab.json").write_text(
-                json.dumps({"project": "chat-proj-xyz", "server": "wss://relay.example.dev", "base": {}}),
+                json.dumps(
+                    {
+                        "project": "chat-proj-xyz",
+                        "server": "wss://relay.example.dev",
+                        "base": {},
+                    }
+                ),
                 encoding="utf-8",
             )
             _cf = _cp / "main.tex"
@@ -2282,8 +3047,12 @@ def run_tests() -> None:
             win.open_file(str(_cf))
             win._apply_offline_presence("chat-proj-xyz", ["Alice", "Bob"])
             assert "2 online: Alice, Bob" in win.shared_banner_label.text()
-            win._on_project_chat_history([{"user": "Alice", "text": "Hello", "ts": 1700000000000}])
-            win._on_project_chat({"user": "Bob", "text": "Hi Alice", "ts": 1700000060000})
+            win._on_project_chat_history(
+                [{"user": "Alice", "text": "Hello", "ts": 1700000000000}]
+            )
+            win._on_project_chat(
+                {"user": "Bob", "text": "Hi Alice", "ts": 1700000060000}
+            )
             assert win._chat_unread == 1
             win.toggle_chat_panel()
             assert win._chat_unread == 0 and win._chat_dock.isVisible()
@@ -2294,29 +3063,52 @@ def run_tests() -> None:
         win.toggle_annotation_overlay(True)
         assert win.annotation_overlay is not None
         assert win.annotation_overlay.parentWidget() is win.centralWidget()
-        assert not win.annotation_overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        assert not win.annotation_overlay.testAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        )
         win.toggle_annotation_overlay(False)
-        assert win.annotation_overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        assert win.annotation_overlay.testAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        )
 
         # 74. My Shared Projects discovery list
         with tempfile.TemporaryDirectory() as _spd:
             _sp_root = Path(_spd) / "my-shared-paper"
             _sp_root.mkdir()
             (_sp_root / ".agemacs-collab.json").write_text(
-                json.dumps({"project": "my-shared-paper-999", "server": "wss://relay.example.dev", "base": {}}),
+                json.dumps(
+                    {
+                        "project": "my-shared-paper-999",
+                        "server": "wss://relay.example.dev",
+                        "base": {},
+                    }
+                ),
                 encoding="utf-8",
             )
-            (_sp_root / "main.tex").write_text("\\documentclass{article}\n", encoding="utf-8")
+            (_sp_root / "main.tex").write_text(
+                "\\documentclass{article}\n", encoding="utf-8"
+            )
             win._known_shared_projects = [str(_sp_root)]
             _found = win._discover_shared_projects()
-            assert any(p["project"] == "my-shared-paper-999" and p["main_file"] == _sp_root / "main.tex" for p in _found)
+            assert any(
+                p["project"] == "my-shared-paper-999"
+                and p["main_file"] == _sp_root / "main.tex"
+                for p in _found
+            )
 
             # 74b. Joining a shared project persists project folder & credentials
             from unittest.mock import patch as _mock_patch
-            with _mock_patch.object(win, "_choose_project_folder", return_value=_sp_root), \
-                 _mock_patch.object(win.project_sync, "start"):
+
+            with (
+                _mock_patch.object(
+                    win, "_choose_project_folder", return_value=_sp_root
+                ),
+                _mock_patch.object(win.project_sync, "start"),
+            ):
                 win._known_shared_projects = []
-                win.join_invite("wss://relay.example.dev/my-shared-paper-999/main.tex", user="Alice")
+                win.join_invite(
+                    "wss://relay.example.dev/my-shared-paper-999/main.tex", user="Alice"
+                )
                 assert str(_sp_root) in win._known_shared_projects
                 assert win._last_collab_host == "wss://relay.example.dev"
                 assert win._last_collab_room == "my-shared-paper-999/main.tex"
@@ -2342,10 +3134,14 @@ def run_tests() -> None:
             _dummy_pdf = Path(_pd) / "sample.pdf"
             _dummy_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
             _pdf_pane.current_pdf_path = _dummy_pdf
-            with _mock_patch.object(QDesktopServices, "openUrl", return_value=True) as _m_open:
+            with _mock_patch.object(
+                QDesktopServices, "openUrl", return_value=True
+            ) as _m_open:
                 assert _pdf_pane.open_external() is True
                 assert _m_open.called
-                assert _m_open.call_args[0][0].toLocalFile() == str(_dummy_pdf.resolve())
+                assert _m_open.call_args[0][0].toLocalFile() == str(
+                    _dummy_pdf.resolve()
+                )
         _pm1 = QPixmap(600, 800)
         _pm1.fill(Qt.GlobalColor.white)
         _pm2 = QPixmap(600, 800)
@@ -2378,9 +3174,14 @@ def run_tests() -> None:
         assert not _pdf_pane._search_bar_widget.isVisible()
         _synctex_clicks = []
         _pdf_pane.clicked.connect(lambda p, x, y: _synctex_clicks.append((p, x, y)))
-        with _mock_patch.object(QDesktopServices, "openUrl", return_value=True) as _m_uri:
+        with _mock_patch.object(
+            QDesktopServices, "openUrl", return_value=True
+        ) as _m_uri:
             _pdf_pane._handle_page_click(1, 0.6, 0.15)  # external link
-            assert _m_uri.called and _m_uri.call_args[0][0].toString() == "https://example.org/paper"
+            assert (
+                _m_uri.called
+                and _m_uri.call_args[0][0].toString() == "https://example.org/paper"
+            )
             assert len(_synctex_clicks) == 0
         _pdf_pane._handle_page_click(1, 0.2, 0.15)  # internal link -> page 2
         assert len(_synctex_clicks) == 0
@@ -2397,6 +3198,7 @@ def run_tests() -> None:
     # Regression: Markdown visual mode LaTeX rendering (nested frac, sqrt, equation env, code-span protection)
     from PyQt6.QtWidgets import QTextEdit
     from preview_pane import _render_md_latex
+
     _md_latex_sample = (
         "# Heading\n"
         "Inline: $E = mc^2$, $\\alpha + \\beta_1$, $\\sqrt{\\frac{a}{b}}$, $\\bra{\\psi}\\hat{H}\\ket{\\psi}$, and `$not_math$`.\n\n"
@@ -2419,6 +3221,185 @@ def run_tests() -> None:
     assert "(∂ f)/(∂ x) = ∑i=1n xi" in _md_plain
     assert "$not_math$" in _md_plain
     assert "bold and italic." in _md_plain
+
+    # 73. Batch 1-4: .agemacs.json, DOI/arXiv BibTeX, cite hover, clipboard image paste, word count, multi-cursor, follow mode, Python cells
+    from project_config import save_project_config, load_project_config
+    from tex_tools import (
+        parse_doi_or_arxiv,
+        build_arxiv_bibtex,
+        extract_bibtex_key,
+        lookup_bib_entry_summary,
+    )
+    from tex_pro_tools import save_clipboard_image_snippet
+    from qm_runner import next_python_cell_line, prev_python_cell_line
+    from PyQt6.QtGui import QImage
+
+    with tempfile.TemporaryDirectory() as _btd:
+        _root = Path(_btd)
+        _sub = _root / "chapters"
+        _sub.mkdir()
+        _main_tex = _root / "main.tex"
+        _main_tex.write_text(
+            "\\documentclass{article}\n\\begin{document}Hi\\end{document}\n",
+            encoding="utf-8",
+        )
+        _ch_tex = _sub / "ch1.tex"
+        _ch_tex.write_text("Hello \\cite{einstein1905} world.\n", encoding="utf-8")
+        (_root / "refs.bib").write_text(
+            "@article{einstein1905,\n  author={Albert Einstein},\n  title={On the Electrodynamics},\n  year={1905}\n}\n",
+            encoding="utf-8",
+        )
+        save_project_config(
+            _root,
+            {
+                "tex_use_build_dir": True,
+                "tex_engine": "xelatex",
+                "tex_main_file": "main.tex",
+            },
+        )
+        _fr, _fcfg = load_project_config(_ch_tex)
+        assert _fr == _root and _fcfg["tex_engine"] == "xelatex"
+
+        _mw = MainWindow()
+        _mw.current_file = _ch_tex
+        assert _mw._effective_tex_engine() == "xelatex"
+        assert _mw._resolve_tex_root() == _main_tex.resolve()
+        assert _mw._tex_use_build_dir() is True
+        _dlg = _mw.open_project_settings_dialog()
+        assert _dlg.isModal() is False
+        _dlg.close()
+
+        # BibTeX helpers & cite lookup
+        assert parse_doi_or_arxiv("https://arxiv.org/abs/2301.12345v2") == (
+            "arxiv",
+            "2301.12345v2",
+        )
+        assert parse_doi_or_arxiv("https://doi.org/10.1021/jacs.0c01234") == (
+            "doi",
+            "10.1021/jacs.0c01234",
+        )
+        _atom = (
+            '<feed xmlns="http://www.w3.org/2005/Atom"><entry>'
+            "<title>Quantum Test</title><published>2023-01-30T00:00:00Z</published>"
+            "<author><name>Jane Doe</name></author></entry></feed>"
+        )
+        _abib = build_arxiv_bibtex(_atom, "2301.12345")
+        assert extract_bibtex_key(_abib) == "doe2023arxiv"
+        _summary = lookup_bib_entry_summary(_sub, "einstein1905")
+        assert (
+            _summary is not None
+            and "Albert Einstein" in _summary
+            and "1905" in _summary
+        )
+
+        # Clipboard image paste (.tex -> figures/, Obsidian .md -> assets/)
+        _img = QImage(4, 4, QImage.Format.Format_RGB32)
+        _img.fill(0xFFFFFFFF)
+        _dest_tex, _snip_tex = save_clipboard_image_snippet(
+            _img, _ch_tex, is_tex=True, stamp="test1"
+        )
+        assert _dest_tex.exists() and _dest_tex.parent.name == "figures"
+        assert "\\includegraphics" in _snip_tex and "figures/img_test1.png" in _snip_tex
+        (_root / ".obsidian").mkdir()
+        _md_note = _root / "note.md"
+        _dest_md, _snip_md = save_clipboard_image_snippet(
+            _img, _md_note, is_tex=False, stamp="test2"
+        )
+        assert _dest_md.exists() and _dest_md.parent.name == "assets"
+        assert _snip_md == "![img_test2](assets/img_test2.png)"
+
+        # LaTeX-aware word count
+        _mw.editor.setPlainText(
+            "\\documentclass{article}\n\\begin{document}\nHello world % comment\n\\end{document}\n"
+        )
+        _mw.tex_word_count()
+        assert "2 words" in _mw.statusBar().currentMessage()
+
+        # Multi-cursor select_next_occurrence
+        _mw.editor.setPlainText("atom H\natom O\natom H\n")
+        _c = _mw.editor.textCursor()
+        _c.setPosition(5)
+        _mw.editor.setTextCursor(_c)
+        assert _mw.editor.select_next_occurrence() is True
+        assert _mw.editor.select_next_occurrence() is True
+        _mw.editor._apply_multi_cursor_edit("insert", "He")
+        assert _mw.editor.toPlainText() == "atom He\natom O\natom He\n"
+        _mw.editor.clear_multi_cursors()
+
+        # Collaborator follow mode toggle
+        _mw._jump_to_collaborator({"name": "Alice", "line": 2, "col": 1})
+        assert _mw._follow_collaborator_name == "Alice"
+        _mw._jump_to_collaborator({"name": "Alice", "line": 2, "col": 1})
+        assert _mw._follow_collaborator_name == ""
+
+        # Python cell navigation
+        _py_src = "# %%\na = 1\n# %%\nb = 2\n"
+        assert next_python_cell_line(_py_src, 2) == 3
+        assert prev_python_cell_line(_py_src, 4) == 3
+
+    # 74. Drag-and-drop figure import (copy/convert into project + format-aware snippets)
+    from tex_pro_tools import import_dropped_figure
+
+    with tempfile.TemporaryDirectory() as _ftd:
+        _proj = Path(_ftd) / "paper"
+        _ext_dir = Path(_ftd) / "downloads"
+        _proj.mkdir()
+        _ext_dir.mkdir()
+        _tex_f = _proj / "paper.tex"
+        _tex_f.write_text(
+            "\\documentclass{article}\n\\begin{document}\n\\end{document}\n",
+            encoding="utf-8",
+        )
+
+        _ext_png = _ext_dir / "my plot.png"
+        _qimg = QImage(4, 4, QImage.Format.Format_RGB32)
+        _qimg.fill(0xFF0000FF)
+        _qimg.save(str(_ext_png), "PNG")
+
+        _d1, _s1, _n1 = import_dropped_figure(
+            _ext_png, _tex_f, "\\documentclass{article}"
+        )
+        assert (
+            _d1.exists()
+            and _d1.parent == _proj / "figures"
+            and _d1.name == "my_plot.png"
+        )
+        assert "\\includegraphics[width=0.8\\linewidth]{figures/my_plot.png}" in _s1
+        assert "graphicx" in _n1
+
+        _local_pdf = _proj / "existing.pdf"
+        _local_pdf.write_bytes(b"%PDF-1.4")
+        _d2, _s2, _ = import_dropped_figure(
+            _local_pdf, _tex_f, "\\usepackage{graphicx}"
+        )
+        assert _d2 == _local_pdf.resolve()
+        assert "{existing.pdf}" in _s2
+
+        _ext_bmp = _ext_dir / "raw.bmp"
+        _qimg.save(str(_ext_bmp), "BMP")
+        _d3, _s3, _ = import_dropped_figure(_ext_bmp, _tex_f, "\\usepackage{graphicx}")
+        assert _d3.suffix == ".png" and _d3.exists() and _d3.parent == _proj / "figures"
+        assert "figures/raw.png" in _s3
+
+        _ext_svg = _ext_dir / "vec.svg"
+        _ext_svg.write_text(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'></svg>",
+            encoding="utf-8",
+        )
+        _d4, _s4, _ = import_dropped_figure(_ext_svg, _tex_f, "\\usepackage{svg}")
+        assert _d4.suffix == ".svg" and "\\includesvg" in _s4
+
+        (_proj / ".obsidian").mkdir()
+        _md_f = _proj / "note.md"
+        _d5, _s5, _ = import_dropped_figure(_ext_png, _md_f)
+        assert _d5.parent == _proj / "assets" and _s5.startswith(
+            "![my plot](assets/my_plot"
+        )
+
+        _d6, _s6, _ = import_dropped_figure(_ext_png, _proj / "index.html")
+        assert _s6.startswith('<img src="figures/')
+        _d7, _s7, _ = import_dropped_figure(_ext_png, _proj / "doc.rst")
+        assert _s7.startswith(".. figure:: figures/")
 
     print("ALL SAFEGUARD TESTS PASSED", flush=True)
     if __name__ == "__main__":

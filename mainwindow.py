@@ -10,8 +10,27 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from PyQt6.QtCore import QEvent, QFileSystemWatcher, QSettings, QThread, QTimer, Qt, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QFileSystemModel, QFont, QIcon, QKeySequence, QPalette, QPixmap, QShortcut, QTextDocument
+from PyQt6.QtCore import (
+    QEvent,
+    QFileSystemWatcher,
+    QSettings,
+    QThread,
+    QTimer,
+    Qt,
+    pyqtSignal,
+)
+from PyQt6.QtGui import (
+    QAction,
+    QColor,
+    QFileSystemModel,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QPalette,
+    QPixmap,
+    QShortcut,
+    QTextDocument,
+)
 from PyQt6.QtNetwork import QLocalServer
 from PyQt6.QtWidgets import (
     QDialog,
@@ -46,7 +65,11 @@ from command_palette import CommandPaletteDialog, extract_document_symbols
 from editor_widgets import EditorPane, FindBar, Minibuffer
 from highlighter import AgyHighlighter
 from pdf_pane import PdfViewerPane, _PdfPageLabel
-from preview_pane import LivePreviewMixin, VisualPreviewPane, find_source_line_for_preview_text
+from preview_pane import (
+    LivePreviewMixin,
+    VisualPreviewPane,
+    find_source_line_for_preview_text,
+)
 from qm_navigator import QMNavigatorPane, detect_qm_program
 from qm_runner import QM_CODE_DISPLAY, detect_qm_input_code
 from terminal_pane import TerminalPane
@@ -61,20 +84,34 @@ def _is_ctrl_enter_event(event, platform_name: str | None = None) -> bool:
     """Return True if event is Ctrl+Enter/Return (or Cmd+Enter/Return on macOS), including numpad."""
     if event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
         return False
-    mods = event.modifiers() & ~(Qt.KeyboardModifier.KeypadModifier | Qt.KeyboardModifier.GroupSwitchModifier)
+    mods = event.modifiers() & ~(
+        Qt.KeyboardModifier.KeypadModifier | Qt.KeyboardModifier.GroupSwitchModifier
+    )
     if mods == Qt.KeyboardModifier.ControlModifier:
         return True
     plat = platform_name or sys.platform
     return plat == "darwin" and mods == Qt.KeyboardModifier.MetaModifier
 
 
-class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, TexProMixin, ThemeManagerMixin, CollabDialogsMixin):
+class MainWindow(
+    QMainWindow,
+    ChemToolsMixin,
+    LivePreviewMixin,
+    TexToolsMixin,
+    TexProMixin,
+    ThemeManagerMixin,
+    CollabDialogsMixin,
+):
     _offline_presence_ready = pyqtSignal(str, list)
     """Main application window for AgyEditor."""
 
     @property
     def current_file(self) -> Path | None:
-        return getattr(self.editor, "_file_path", None) if hasattr(self, "editor") else None
+        return (
+            getattr(self.editor, "_file_path", None)
+            if hasattr(self, "editor")
+            else None
+        )
 
     @current_file.setter
     def current_file(self, value: Path | None) -> None:
@@ -86,6 +123,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         _icon_path = Path(__file__).resolve().parent / "assets" / "icon-256.png"
         if _icon_path.exists():
             from PyQt6.QtGui import QIcon
+
             self.setWindowIcon(QIcon(str(_icon_path)))
         self._ui_scale: float = 1.0
 
@@ -110,7 +148,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         self.qm_nav = QMNavigatorPane(self)
         self.qm_nav.jump_requested.connect(
-            lambda ln: (self.editor.goto_line(ln), self.editor.centerCursor(), self.editor.setFocus())
+            lambda ln: (
+                self.editor.goto_line(ln),
+                self.editor.centerCursor(),
+                self.editor.setFocus(),
+            )
         )
         self.qm_nav.open_sibling_requested.connect(lambda p: self.open_file(p))
         self.qm_nav.open_agymolden_requested.connect(self.open_calculation_in_agymolden)
@@ -124,6 +166,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.editor = CodeEditor()
+        self.editor._image_paste_handler = self.paste_clipboard_image
         self.editor._file_path = None
         self.editor.highlighter = AgyHighlighter(self.editor.document())
         pane0 = EditorPane()
@@ -157,29 +200,61 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._src_to_md_timer.timeout.connect(self._auto_sync_source_to_md)
         self._md_to_src_timer = QTimer(self)
         self._md_to_src_timer.setSingleShot(True)
-        self._md_to_src_timer.timeout.connect(lambda: self._auto_sync_md_to_source(from_cursor=False))
+        self._md_to_src_timer.timeout.connect(
+            lambda: self._auto_sync_md_to_source(from_cursor=False)
+        )
         self.md_preview.verticalScrollBar().valueChanged.connect(
-            lambda _v: self._md_to_src_timer.start(200) if (not self._sync_guard and self.md_preview.isVisible()) else None
+            lambda _v: (
+                self._md_to_src_timer.start(200)
+                if (not self._sync_guard and self.md_preview.isVisible())
+                else None
+            )
         )
         self.md_preview.cursorPositionChanged.connect(
-            lambda: self._auto_sync_md_to_source(from_cursor=True)
-            if (not self._sync_guard and self.md_preview.isVisible() and self.md_preview.hasFocus())
-            else None
+            lambda: (
+                self._auto_sync_md_to_source(from_cursor=True)
+                if (
+                    not self._sync_guard
+                    and self.md_preview.isVisible()
+                    and self.md_preview.hasFocus()
+                )
+                else None
+            )
         )
         self.pdf_preview.verticalScrollBar().valueChanged.connect(
-            lambda _v: self._pdf_to_src_timer.start(250)
-            if (not self._sync_guard and getattr(self, "_auto_sync_nav", True)) else None
+            lambda _v: (
+                self._pdf_to_src_timer.start(250)
+                if (not self._sync_guard and getattr(self, "_auto_sync_nav", True))
+                else None
+            )
         )
         self.splitter.addWidget(self.pdf_preview)
         if hasattr(self.pdf_preview, "btn_autosync"):
             self.pdf_preview.btn_autosync.toggled.connect(self.toggle_auto_sync_nav)
         self.splitter.splitterMoved.connect(self._on_splitter_resized)
         self._pane_close_prefix = ""
-        self._attach_pane_close_button(self.file_tree, lambda: (self.file_tree.hide(), self.editor.setFocus()))
-        self._attach_pane_close_button(self.outline_list, lambda: (self.outline_list.hide(), self.editor.setFocus()))
-        self._attach_pane_close_button(self.qm_nav, lambda: (self.qm_nav.hide(), setattr(self, "_qm_nav_user_hidden", True), self.editor.setFocus()))
-        self._attach_pane_close_button(self.md_preview, lambda: (self.toggle_markdown_preview(False), self.editor.setFocus()))
-        self._attach_pane_close_button(self.pdf_preview, lambda: (self.pdf_preview.hide(), self.editor.setFocus()))
+        self._attach_pane_close_button(
+            self.file_tree, lambda: (self.file_tree.hide(), self.editor.setFocus())
+        )
+        self._attach_pane_close_button(
+            self.outline_list,
+            lambda: (self.outline_list.hide(), self.editor.setFocus()),
+        )
+        self._attach_pane_close_button(
+            self.qm_nav,
+            lambda: (
+                self.qm_nav.hide(),
+                setattr(self, "_qm_nav_user_hidden", True),
+                self.editor.setFocus(),
+            ),
+        )
+        self._attach_pane_close_button(
+            self.md_preview,
+            lambda: (self.toggle_markdown_preview(False), self.editor.setFocus()),
+        )
+        self._attach_pane_close_button(
+            self.pdf_preview, lambda: (self.pdf_preview.hide(), self.editor.setFocus())
+        )
         self.find_bar = FindBar(self.editor)
         self.minibuffer = Minibuffer(self)
         self._theme = "dark"
@@ -206,8 +281,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.collab.status_changed.connect(self._on_collab_status_changed)
         self.collab.message.connect(self._on_collab_message)
         from collab_project import ProjectSync
+
         self.project_sync = ProjectSync(self)
-        self.project_sync.status.connect(lambda m: self.statusBar().showMessage(m, 6000))
+        self.project_sync.status.connect(
+            lambda m: self.statusBar().showMessage(m, 6000)
+        )
         self.project_sync.presence.connect(self._on_project_presence)
         self.project_sync.chat_received.connect(self._on_project_chat)
         self.project_sync.chat_history_received.connect(self._on_project_chat_history)
@@ -226,6 +304,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._collab_project = None
         self._pending_project_open = None
         self._collab_followed_rel = ""
+        self._follow_collaborator_name = ""
         self._active_collab_invite: str = ""
         self.file_watcher = QFileSystemWatcher(self)
         self.file_watcher.fileChanged.connect(self._on_external_file_changed)
@@ -249,7 +328,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.tex_log_list.itemClicked.connect(self._on_tex_error_clicked)
         self.tex_log_list.hide()
         layout.addWidget(self.tex_log_list)
-        self._attach_pane_close_button(self.tex_log_list, lambda: (self.toggle_tex_log_panel(False), self.editor.setFocus()))
+        self._attach_pane_close_button(
+            self.tex_log_list,
+            lambda: (self.toggle_tex_log_panel(False), self.editor.setFocus()),
+        )
         self._main_layout = layout
         layout.addWidget(self.find_bar)
         layout.addWidget(self.minibuffer)
@@ -277,6 +359,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         self.md_preview.viewport().installEventFilter(self)
         from PyQt6.QtWidgets import QApplication
+
         if QApplication.instance():
             QApplication.instance().installEventFilter(self)
             QApplication.instance().focusChanged.connect(self._on_app_focus_changed)
@@ -285,7 +368,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.open_file(file_path, line=line)
         elif getattr(self, "_session_tabs", None):
             restored = [
-                t for t in self._session_tabs
+                t
+                for t in self._session_tabs
                 if isinstance(t, dict) and t.get("file") and Path(t["file"]).exists()
             ]
             for idx, t in enumerate(restored):
@@ -333,7 +417,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                         self.open_file(str(p), line=target_line if idx == 0 else None)
                         opened.append(p.name)
                 if opened:
-                    self.statusBar().showMessage(f"Opened from companion: {', '.join(opened)}", 3000)
+                    self.statusBar().showMessage(
+                        f"Opened from companion: {', '.join(opened)}", 3000
+                    )
                 self.showNormal()
                 self.raise_()
                 self.activateWindow()
@@ -364,12 +450,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         file_menu.addAction(act_file_search_proj)
 
         act_file_join_shared = QAction("&Join Shared Project...", self)
-        act_file_join_shared.setStatusTip("Join a shared document or project using an invite link")
+        act_file_join_shared.setStatusTip(
+            "Join a shared document or project using an invite link"
+        )
         act_file_join_shared.triggered.connect(self.collab_one_click_join)
         file_menu.addAction(act_file_join_shared)
 
         act_file_my_shared = QAction("My Shared &Projects...", self)
-        act_file_my_shared.setStatusTip("List all local shared projects and open or join them in one click")
+        act_file_my_shared.setStatusTip(
+            "List all local shared projects and open or join them in one click"
+        )
         act_file_my_shared.triggered.connect(self.show_shared_projects_dialog)
         file_menu.addAction(act_file_my_shared)
 
@@ -398,6 +488,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_save_prefs = QAction("Save &Preferences", self)
         act_save_prefs.triggered.connect(self.save_preferences)
         file_menu.addAction(act_save_prefs)
+        act_proj_cfg = QAction("Project Settings (.agemacs.json)...", self)
+        act_proj_cfg.triggered.connect(self.open_project_settings_dialog)
+        file_menu.addAction(act_proj_cfg)
 
         file_menu.addSeparator()
         act_exit = QAction("E&xit", self)
@@ -429,19 +522,40 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_paste.triggered.connect(lambda: self.editor.paste())
         edit_menu.addAction(act_paste)
 
+        act_paste_img = QAction("Paste &Image from Clipboard", self)
+        act_paste_img.triggered.connect(self.paste_clipboard_image)
+        edit_menu.addAction(act_paste_img)
+
         act_sel_all = QAction("Select &All", self)
         act_sel_all.triggered.connect(lambda: self.editor.selectAll())
         edit_menu.addAction(act_sel_all)
 
+        act_sel_next = QAction("Select &Next Occurrence", self)
+        act_sel_next.setShortcut(QKeySequence("Ctrl+Shift+D"))
+        act_sel_next.triggered.connect(lambda: self.editor.select_next_occurrence())
+        edit_menu.addAction(act_sel_next)
+
+        act_py_cell_run = QAction("Run Python Cell && Advance", self)
+        act_py_cell_run.triggered.connect(self.run_python_cell_and_advance)
+        edit_menu.addAction(act_py_cell_run)
+
+        act_py_cell_ins = QAction("Insert Python Cell (# %%)", self)
+        act_py_cell_ins.triggered.connect(self.insert_python_cell_marker)
+        edit_menu.addAction(act_py_cell_ins)
+
         edit_menu.addSeparator()
         self.act_find = QAction("&Find...", self)
         self.act_find.setShortcut(QKeySequence("Ctrl+F"))
-        self.act_find.triggered.connect(lambda: self.find_bar.open_and_focus(replace=False))
+        self.act_find.triggered.connect(
+            lambda: self.find_bar.open_and_focus(replace=False)
+        )
         edit_menu.addAction(self.act_find)
 
         self.act_replace = QAction("&Replace...", self)
         self.act_replace.setShortcut(QKeySequence("Ctrl+H"))
-        self.act_replace.triggered.connect(lambda: self.find_bar.open_and_focus(replace=True))
+        self.act_replace.triggered.connect(
+            lambda: self.find_bar.open_and_focus(replace=True)
+        )
         edit_menu.addAction(self.act_replace)
 
         self.act_goto = QAction("&Go to Line...", self)
@@ -468,7 +582,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         mode_menu.addAction(self.act_toggle_mode)
         mode_menu.addSeparator()
         self._mode_actions: dict[str, QAction] = {}
-        for m_key, m_label in (("standard", "Standard"), ("emacs", "Emacs"), ("vim", "Vim")):
+        for m_key, m_label in (
+            ("standard", "Standard"),
+            ("emacs", "Emacs"),
+            ("vim", "Vim"),
+        ):
             act_m = QAction(m_label, self)
             act_m.setCheckable(True)
             act_m.setChecked(m_key == "emacs")
@@ -512,7 +630,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         scale_menu = view_menu.addMenu("UI &Scale / Font Size")
         act_scale_up = QAction("Increase Everything (UI + Text)", self)
-        act_scale_up.setShortcuts([QKeySequence("Ctrl+Alt+="), QKeySequence("Ctrl+Alt++")])
+        act_scale_up.setShortcuts(
+            [QKeySequence("Ctrl+Alt+="), QKeySequence("Ctrl+Alt++")]
+        )
         act_scale_up.triggered.connect(lambda: self.adjust_ui_scale(0.15))
         scale_menu.addAction(act_scale_up)
 
@@ -539,7 +659,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             act_sc = QAction(lbl, self)
             act_sc.setCheckable(True)
             act_sc.setChecked(pct == 100)
-            act_sc.triggered.connect(lambda _c=False, p=pct: self.set_ui_scale(p / 100.0))
+            act_sc.triggered.connect(
+                lambda _c=False, p=pct: self.set_ui_scale(p / 100.0)
+            )
             scale_menu.addAction(act_sc)
             self._ui_scale_actions[pct] = act_sc
 
@@ -550,12 +672,24 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         # TeX menu
         tex_menu = menu_bar.addMenu("&TeX")
         self.act_tex_compile = QAction("&Compile && View PDF", self)
-        self.act_tex_compile.setShortcuts([QKeySequence("Ctrl+Shift+B"), QKeySequence("Ctrl+Return"), QKeySequence("Ctrl+Enter")])
+        self.act_tex_compile.setShortcuts(
+            [
+                QKeySequence("Ctrl+Shift+B"),
+                QKeySequence("Ctrl+Return"),
+                QKeySequence("Ctrl+Enter"),
+            ]
+        )
         self.act_tex_compile.triggered.connect(self.smart_compile_or_run)
         tex_menu.addAction(self.act_tex_compile)
 
         act_tex_slide = QAction("Compile Current &Slide (Beamer)", self)
-        act_tex_slide.setShortcuts([QKeySequence("Ctrl+Alt+Return"), QKeySequence("Ctrl+Alt+Enter"), QKeySequence("Ctrl+Shift+L")])
+        act_tex_slide.setShortcuts(
+            [
+                QKeySequence("Ctrl+Alt+Return"),
+                QKeySequence("Ctrl+Alt+Enter"),
+                QKeySequence("Ctrl+Shift+L"),
+            ]
+        )
         act_tex_slide.triggered.connect(self.tex_compile_current_slide)
         tex_menu.addAction(act_tex_slide)
 
@@ -617,11 +751,19 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._periodic_compile_timer.timeout.connect(self._on_periodic_compile_tick)
         periodic_menu = tex_build_menu.addMenu("Periodic Auto-Com&pile")
         self._periodic_compile_actions: dict[int, QAction] = {}
-        for mins, label in ((0, "Off"), (1, "Every 1 minute"), (2, "Every 2 minutes"), (5, "Every 5 minutes"), (10, "Every 10 minutes")):
+        for mins, label in (
+            (0, "Off"),
+            (1, "Every 1 minute"),
+            (2, "Every 2 minutes"),
+            (5, "Every 5 minutes"),
+            (10, "Every 10 minutes"),
+        ):
             act_p = QAction(label, self)
             act_p.setCheckable(True)
             act_p.setChecked(mins == 0)
-            act_p.triggered.connect(lambda _c=False, m=mins: self.set_periodic_auto_compile(m))
+            act_p.triggered.connect(
+                lambda _c=False, m=mins: self.set_periodic_auto_compile(m)
+            )
             periodic_menu.addAction(act_p)
             self._periodic_compile_actions[mins] = act_p
 
@@ -710,7 +852,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             ("As $...$", "$", "$"),
         ):
             act_w = QAction(w_label, self)
-            act_w.triggered.connect(lambda _c=False, p=w_pre, s=w_suf: self._wrap_selection(p, s))
+            act_w.triggered.connect(
+                lambda _c=False, p=w_pre, s=w_suf: self._wrap_selection(p, s)
+            )
             wrap_menu.addAction(act_w)
 
         act_fold = QAction("&Fold / Unfold Block at Cursor", self)
@@ -720,19 +864,29 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         bib_menu = tex_insert_menu.addMenu("Insert &BibTeX")
         for b_label, b_tmpl in (
-            ("@article", "@article{key,\n  author = {},\n  title = {},\n  journal = {},\n  year = {},\n}\n"),
-            ("@book", "@book{key,\n  author = {},\n  title = {},\n  publisher = {},\n  year = {},\n}\n"),
-            ("@inproceedings", "@inproceedings{key,\n  author = {},\n  title = {},\n  booktitle = {},\n  year = {},\n}\n"),
+            (
+                "@article",
+                "@article{key,\n  author = {},\n  title = {},\n  journal = {},\n  year = {},\n}\n",
+            ),
+            (
+                "@book",
+                "@book{key,\n  author = {},\n  title = {},\n  publisher = {},\n  year = {},\n}\n",
+            ),
+            (
+                "@inproceedings",
+                "@inproceedings{key,\n  author = {},\n  title = {},\n  booktitle = {},\n  year = {},\n}\n",
+            ),
         ):
             act_b = QAction(b_label, self)
-            act_b.triggered.connect(lambda _c=False, t=b_tmpl: self.editor.textCursor().insertText(t))
+            act_b.triggered.connect(
+                lambda _c=False, t=b_tmpl: self.editor.textCursor().insertText(t)
+            )
             bib_menu.addAction(act_b)
 
         self.act_proj_tree = QAction("Toggle &Project File Tree", self)
         self.act_proj_tree.setCheckable(True)
         self.act_proj_tree.triggered.connect(self.toggle_project_tree)
         view_menu.addAction(self.act_proj_tree)
-
 
         self.act_zen = QAction("Toggle &Zen Mode", self)
         self.act_zen.setShortcut(QKeySequence("Ctrl+Shift+Z"))
@@ -744,7 +898,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         self.act_toggle_ribbon = QAction("Toggle Action &Ribbon", self)
         self.act_toggle_ribbon.setCheckable(True)
-        show_ribbon = bool(QSettings("AgyEditor", "agemacs").value("ui/show_ribbon", False, type=bool))
+        show_ribbon = bool(
+            QSettings("AgyEditor", "agemacs").value("ui/show_ribbon", False, type=bool)
+        )
         self.act_toggle_ribbon.setChecked(show_ribbon)
         self.act_toggle_ribbon.toggled.connect(self.toggle_action_ribbon)
         view_menu.addAction(self.act_toggle_ribbon)
@@ -769,16 +925,28 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         snip_menu = tex_insert_menu.addMenu("Insert &Snippet")
         for label, snippet in (
             ("Equation", "\\begin{equation}\n    \n\\end{equation}\n"),
-            ("Figure", "\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=0.8\\textwidth]{}\n    \\caption{}\n    \\label{fig:}\n\\end{figure}\n"),
-            ("Table", "\\begin{table}[htbp]\n    \\centering\n    \\begin{tabular}{cc}\n        \\hline\n        A & B \\\\\n        \\hline\n    \\end{tabular}\n    \\caption{}\n    \\label{tab:}\n\\end{table}\n"),
+            (
+                "Figure",
+                "\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=0.8\\textwidth]{}\n    \\caption{}\n    \\label{fig:}\n\\end{figure}\n",
+            ),
+            (
+                "Table",
+                "\\begin{table}[htbp]\n    \\centering\n    \\begin{tabular}{cc}\n        \\hline\n        A & B \\\\\n        \\hline\n    \\end{tabular}\n    \\caption{}\n    \\label{tab:}\n\\end{table}\n",
+            ),
             ("Section", "\\section{}\n"),
         ):
             act_s = QAction(label, self)
-            act_s.triggered.connect(lambda _c=False, s=snippet: self.editor.textCursor().insertText(s))
+            act_s.triggered.connect(
+                lambda _c=False, s=snippet: self.editor.textCursor().insertText(s)
+            )
             snip_menu.addAction(act_s)
 
         dpi_menu = tex_build_menu.addMenu("PDF Render &Quality")
-        for dpi, label in ((150, "150 DPI (Fast)"), (200, "200 DPI (Balanced)"), (300, "300 DPI (Sharp)")):
+        for dpi, label in (
+            (150, "150 DPI (Fast)"),
+            (200, "200 DPI (Balanced)"),
+            (300, "300 DPI (Sharp)"),
+        ):
             act_d = QAction(label, self)
             act_d.triggered.connect(lambda _c=False, d=dpi: self.set_pdf_dpi(d))
             dpi_menu.addAction(act_d)
@@ -824,19 +992,25 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         tools_menu.addSeparator()
 
         act_collab_share = QAction("&Share Document / Project...", self)
-        act_collab_share.setStatusTip("Share this document or project folder and copy the invite link")
+        act_collab_share.setStatusTip(
+            "Share this document or project folder and copy the invite link"
+        )
         act_collab_share.triggered.connect(self.collab_one_click_share)
         tools_menu.addAction(act_collab_share)
         self.act_collab_share = act_collab_share
 
         act_collab_join = QAction("&Join Shared Session...", self)
-        act_collab_join.setStatusTip("Join a shared document or project using an invite link")
+        act_collab_join.setStatusTip(
+            "Join a shared document or project using an invite link"
+        )
         act_collab_join.triggered.connect(self.collab_one_click_join)
         tools_menu.addAction(act_collab_join)
         self.act_collab_join = act_collab_join
 
         act_shared_list = QAction("My Shared &Projects...", self)
-        act_shared_list.setStatusTip("List all local shared projects and open or join them in one click")
+        act_shared_list.setStatusTip(
+            "List all local shared projects and open or join them in one click"
+        )
         act_shared_list.triggered.connect(self.show_shared_projects_dialog)
         tools_menu.addAction(act_shared_list)
 
@@ -846,7 +1020,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         tools_menu.addAction(act_collab_name)
 
         act_collab_copy = QAction("&Copy Invite Link", self)
-        act_collab_copy.setStatusTip("Copy the active collaboration invite link to the clipboard")
+        act_collab_copy.setStatusTip(
+            "Copy the active collaboration invite link to the clipboard"
+        )
         act_collab_copy.setEnabled(False)
         act_collab_copy.triggered.connect(self.collab_copy_invite)
         tools_menu.addAction(act_collab_copy)
@@ -875,14 +1051,18 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.collab_adv_menu = tools_menu.addMenu("&Advanced Collaboration")
 
         self._auto_push_on_compile = True
-        self.act_auto_push_compile = QAction("Auto-&Push Shared Project on Successful Compile", self)
+        self.act_auto_push_compile = QAction(
+            "Auto-&Push Shared Project on Successful Compile", self
+        )
         self.act_auto_push_compile.setCheckable(True)
         self.act_auto_push_compile.setChecked(True)
         self.act_auto_push_compile.triggered.connect(self.toggle_auto_push_on_compile)
         self.collab_adv_menu.addAction(self.act_auto_push_compile)
 
         act_collab_relay = QAction("Cloud Sharing &Setup (LAN only)...", self)
-        act_collab_relay.setStatusTip("Configure your free 24/7 Cloudflare Worker relay for internet collab")
+        act_collab_relay.setStatusTip(
+            "Configure your free 24/7 Cloudflare Worker relay for internet collab"
+        )
         act_collab_relay.triggered.connect(self.collab_set_relay_url)
         self.collab_adv_menu.addAction(act_collab_relay)
         self.act_collab_relay = act_collab_relay
@@ -913,7 +1093,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         tools_menu.addSeparator()
         act_desktop_icon = QAction("Create &Desktop Shortcut...", self)
         act_desktop_icon.setStatusTip("Create a Desktop launcher icon for agemacs")
-        act_desktop_icon.triggered.connect(lambda _c=False: self.create_desktop_shortcut())
+        act_desktop_icon.triggered.connect(
+            lambda _c=False: self.create_desktop_shortcut()
+        )
         tools_menu.addAction(act_desktop_icon)
         self.act_desktop_icon = act_desktop_icon
 
@@ -923,7 +1105,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         help_menu = menu_bar.addMenu("&Help")
         act_guide = QAction("&User Guide && Workflows (README)...", self)
         act_guide.setShortcut(QKeySequence("F1"))
-        act_guide.setStatusTip("Open full instructions for Collab, Figures/Folders, Git, and OS setup (F1)")
+        act_guide.setStatusTip(
+            "Open full instructions for Collab, Figures/Folders, Git, and OS setup (F1)"
+        )
         act_guide.triggered.connect(self.open_user_guide_dialog)
         help_menu.addAction(act_guide)
 
@@ -985,11 +1169,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         sc_h_dec = QShortcut(QKeySequence("Ctrl+Up"), self)
         sc_h_dec.setContext(Qt.ShortcutContext.ApplicationShortcut)
-        sc_h_dec.activated.connect(lambda: self.resize_active_pane(-40, Qt.Orientation.Vertical))
+        sc_h_dec.activated.connect(
+            lambda: self.resize_active_pane(-40, Qt.Orientation.Vertical)
+        )
 
         sc_h_inc = QShortcut(QKeySequence("Ctrl+Down"), self)
         sc_h_inc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-        sc_h_inc.activated.connect(lambda: self.resize_active_pane(40, Qt.Orientation.Vertical))
+        sc_h_inc.activated.connect(
+            lambda: self.resize_active_pane(40, Qt.Orientation.Vertical)
+        )
 
         sc_buf = QShortcut(QKeySequence("Ctrl+B"), self)
         sc_buf.setContext(Qt.ShortcutContext.ApplicationShortcut)
@@ -1001,7 +1189,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         sc_ctab = QShortcut(QKeySequence("Ctrl+Shift+W"), self)
         sc_ctab.setContext(Qt.ShortcutContext.ApplicationShortcut)
-        sc_ctab.activated.connect(lambda: self.close_tab(self._active_pane().tab_bar.currentIndex()))
+        sc_ctab.activated.connect(
+            lambda: self.close_tab(self._active_pane().tab_bar.currentIndex())
+        )
 
         sc_ptab = QShortcut(QKeySequence("Ctrl+PageUp"), self)
         sc_ptab.setContext(Qt.ShortcutContext.ApplicationShortcut)
@@ -1012,15 +1202,20 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         sc_nxtab.activated.connect(self.next_tab)
 
         view_menu.addSeparator()
-        self.act_md_preview = QAction("Toggle &Live Preview (.md/.html/.csv/.json/.tex/.xyz)", self)
+        self.act_md_preview = QAction(
+            "Toggle &Live Preview (.md/.html/.csv/.json/.tex/.xyz)", self
+        )
         self.act_md_preview.setShortcut(QKeySequence("Ctrl+Shift+M"))
         self.act_md_preview.setCheckable(True)
         self.act_md_preview.triggered.connect(self.toggle_markdown_preview)
         view_menu.addAction(self.act_md_preview)
 
         from ribbon_bar import ActionRibbon
+
         act_ribbon_split = QAction("Split", self)
-        act_ribbon_split.triggered.connect(lambda: self.split_pane(Qt.Orientation.Horizontal))
+        act_ribbon_split.triggered.connect(
+            lambda: self.split_pane(Qt.Orientation.Horizontal)
+        )
         act_ribbon_qm = QAction("Run QM/Py", self)
         act_ribbon_qm.triggered.connect(self.smart_compile_or_run)
         act_ribbon_agymol = QAction("AgyMolden", self)
@@ -1035,7 +1230,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_tex_italic.triggered.connect(lambda: self._wrap_selection("\\textit{", "}"))
         act_tex_underline = QAction("Underline (\\underline{})", self)
         act_tex_underline.setShortcut(QKeySequence("Ctrl+Alt+U"))
-        act_tex_underline.triggered.connect(lambda: self._wrap_selection("\\underline{", "}"))
+        act_tex_underline.triggered.connect(
+            lambda: self._wrap_selection("\\underline{", "}")
+        )
         act_tex_code = QAction("Code (\\texttt{})", self)
         act_tex_code.triggered.connect(lambda: self._wrap_selection("\\texttt{", "}"))
         act_tex_sec = QAction("Section (\\section{})", self)
@@ -1046,7 +1243,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_tex_inline_math.triggered.connect(lambda: self._wrap_selection("$", "$"))
         act_tex_eq = QAction("Equation", self)
         act_tex_eq.setShortcut(QKeySequence("Ctrl+Alt+E"))
-        act_tex_eq.triggered.connect(lambda: self._wrap_selection("\\begin{equation}\n    ", "\n\\end{equation}\n"))
+        act_tex_eq.triggered.connect(
+            lambda: self._wrap_selection(
+                "\\begin{equation}\n    ", "\n\\end{equation}\n"
+            )
+        )
         act_tex_frac = QAction("Fraction (\\frac{}{})", self)
         act_tex_frac.triggered.connect(lambda: self._wrap_selection("\\frac{", "}{}"))
         act_tex_symbols = QAction("Insert Math/Greek Symbol...", self)
@@ -1056,9 +1257,17 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         act_tex_figure.setShortcut(QKeySequence("Ctrl+Alt+G"))
         act_tex_figure.triggered.connect(self._insert_tex_figure)
         act_tex_itemize = QAction("Bullet List (itemize)", self)
-        act_tex_itemize.triggered.connect(lambda: self._wrap_selection("\\begin{itemize}\n    \\item ", "\n\\end{itemize}\n"))
+        act_tex_itemize.triggered.connect(
+            lambda: self._wrap_selection(
+                "\\begin{itemize}\n    \\item ", "\n\\end{itemize}\n"
+            )
+        )
         act_tex_enumerate = QAction("Numbered List (enumerate)", self)
-        act_tex_enumerate.triggered.connect(lambda: self._wrap_selection("\\begin{enumerate}\n    \\item ", "\n\\end{enumerate}\n"))
+        act_tex_enumerate.triggered.connect(
+            lambda: self._wrap_selection(
+                "\\begin{enumerate}\n    \\item ", "\n\\end{enumerate}\n"
+            )
+        )
         act_tex_cite = QAction("Cite (\\cite{})", self)
         act_tex_cite.setShortcut(QKeySequence("Ctrl+Alt+K"))
         act_tex_cite.triggered.connect(lambda: self._wrap_selection("\\cite{", "}"))
@@ -1074,9 +1283,18 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if "tex_table" in self._ribbon_tex_acts:
             self._ribbon_tex_acts["tex_table"].setShortcut(QKeySequence("Ctrl+Alt+T"))
         for _a in (
-            act_tex_bold, act_tex_italic, act_tex_underline, act_tex_sec,
-            act_tex_inline_math, act_tex_eq, act_tex_symbols, act_tex_figure,
-            act_tex_cite, act_tex_ref, act_tex_label, act_tex_comment,
+            act_tex_bold,
+            act_tex_italic,
+            act_tex_underline,
+            act_tex_sec,
+            act_tex_inline_math,
+            act_tex_eq,
+            act_tex_symbols,
+            act_tex_figure,
+            act_tex_cite,
+            act_tex_ref,
+            act_tex_label,
+            act_tex_comment,
         ):
             self.addAction(_a)
         ribbon_map = {
@@ -1115,7 +1333,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             "md_preview": self.act_md_preview,
         }
         self.action_ribbon = ActionRibbon(ribbon_map, self)
-        self.action_ribbon.setVisible(bool(QSettings("AgyEditor", "agemacs").value("ui/show_ribbon", False, type=bool)))
+        self.action_ribbon.setVisible(
+            bool(
+                QSettings("AgyEditor", "agemacs").value(
+                    "ui/show_ribbon", False, type=bool
+                )
+            )
+        )
         self._main_layout.insertWidget(0, self.action_ribbon)
 
         act_md_theme = QAction("Toggle Markdown Preview &Light / Dark", self)
@@ -1134,10 +1358,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.act_spell_hover.triggered.connect(self.toggle_spell_hover)
         view_menu.addAction(self.act_spell_hover)
 
-        self.act_auto_sync_nav = QAction("Automatic &Navigation (Source \u2194 PDF/Preview)", self)
+        self.act_auto_sync_nav = QAction(
+            "Automatic &Navigation (Source \u2194 PDF/Preview)", self
+        )
         self.act_auto_sync_nav.setCheckable(True)
         self.act_auto_sync_nav.setChecked(True)
-        self.act_auto_sync_nav.setToolTip("Follow the cursor between the source and the PDF / preview automatically")
+        self.act_auto_sync_nav.setToolTip(
+            "Follow the cursor between the source and the PDF / preview automatically"
+        )
         self.act_auto_sync_nav.toggled.connect(self.toggle_auto_sync_nav)
         view_menu.addAction(self.act_auto_sync_nav)
 
@@ -1146,7 +1374,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.act_tex_log.setChecked(False)
         self.act_tex_log.triggered.connect(self.toggle_tex_log_panel)
         view_menu.addAction(self.act_tex_log)
-        view_menu.aboutToShow.connect(lambda: self.act_tex_log.setChecked(not self.tex_log_list.isHidden()))
+        view_menu.aboutToShow.connect(
+            lambda: self.act_tex_log.setChecked(not self.tex_log_list.isHidden())
+        )
 
         spell_lang_menu = view_menu.addMenu("Spellcheck &Language")
         self._spell_lang_actions: dict[str, QAction] = {}
@@ -1159,48 +1389,266 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             act_sl = QAction(label, self)
             act_sl.setCheckable(True)
             act_sl.setChecked(code == "all")
-            act_sl.triggered.connect(lambda _c=False, c=code: self.set_spellcheck_language(c))
+            act_sl.triggered.connect(
+                lambda _c=False, c=code: self.set_spellcheck_language(c)
+            )
             spell_lang_menu.addAction(act_sl)
             self._spell_lang_actions[code] = act_sl
 
         self._custom_keybindings: dict[str, str] = {}
         self._keybinding_registry: list[dict] = [
-            {"id": "file.new", "category": "File", "label": "New File", "default": "Ctrl+N", "obj": self.act_new},
-            {"id": "file.open", "category": "File", "label": "Open File...", "default": "Ctrl+O", "obj": self.act_open},
-            {"id": "file.quick_open", "category": "File", "label": "Quick Open...", "default": "Ctrl+P", "obj": self.act_quick_open},
-            {"id": "file.save", "category": "File", "label": "Save", "default": "Ctrl+S", "obj": self.act_save},
-            {"id": "edit.find", "category": "Edit", "label": "Find...", "default": "Ctrl+F", "obj": self.act_find},
-            {"id": "edit.replace", "category": "Edit", "label": "Replace...", "default": "Ctrl+H", "obj": self.act_replace},
-            {"id": "edit.goto", "category": "Edit", "label": "Go to Line...", "default": "Ctrl+G", "obj": self.act_goto},
-            {"id": "edit.symbol_outline", "category": "Edit", "label": "Go to Symbol / Outline...", "default": "Ctrl+Shift+O", "obj": self.act_symbol_outline},
-            {"id": "view.next_tab", "category": "View", "label": "Cycle Tabs in Active Pane", "default": "Ctrl+Tab", "obj": act_next_tab},
-            {"id": "view.next_pane", "category": "View", "label": "Switch Window / Pane", "default": "Ctrl+Shift+Tab", "obj": act_next_win},
-            {"id": "view.pdf_focus", "category": "View", "label": "Switch Focus: Editor <-> PDF", "default": "F6", "obj": act_pdf_focus},
-            {"id": "view.md_preview", "category": "View", "label": "Toggle Live Preview", "default": "Ctrl+Shift+M", "obj": self.act_md_preview},
-            {"id": "view.zen", "category": "View", "label": "Toggle Zen Mode", "default": "Ctrl+Shift+Z", "obj": self.act_zen},
-            {"id": "view.annotate", "category": "View", "label": "Toggle Pen / Annotate Overlay", "default": "F8", "obj": self.act_annotate},
-            {"id": "view.terminal", "category": "View", "label": "Open Terminal Pane", "default": "F12", "obj": self.act_term},
-            {"id": "view.run_cmd", "category": "View", "label": "Run Shell Command...", "default": "Ctrl+Shift+R", "obj": act_run_cmd},
-            {"id": "view.switch_buf", "category": "View", "label": "Switch Buffer / Recent", "default": "Ctrl+B", "obj": sc_buf},
-            {"id": "view.new_tab", "category": "View", "label": "New Tab", "default": "Ctrl+T", "obj": sc_ntab},
-            {"id": "view.close_tab", "category": "View", "label": "Close Tab", "default": "Ctrl+Shift+W", "obj": sc_ctab},
-            {"id": "tex.compile", "category": "TeX", "label": "Compile & View PDF", "default": "Ctrl+Shift+B", "obj": self.act_tex_compile},
-            {"id": "tex.slide", "category": "TeX", "label": "Compile Current Slide (Beamer)", "default": "Ctrl+Alt+Return", "obj": act_tex_slide},
-            {"id": "tex.toggle_pdf", "category": "TeX", "label": "Toggle PDF Pane", "default": "Ctrl+Shift+P", "obj": self.act_toggle_pdf},
-            {"id": "tex.eq_preview", "category": "TeX", "label": "Preview Equation / \\ce{...}", "default": "Ctrl+Shift+Q", "obj": self.act_eq_prev},
-            {"id": "tex.fold", "category": "TeX", "label": "Fold / Unfold Block", "default": "Ctrl+Alt+F", "obj": act_fold},
-            {"id": "tex.bold", "category": "TeX", "label": "Bold (\\textbf{})", "default": "Ctrl+Alt+B", "obj": act_tex_bold},
-            {"id": "tex.italic", "category": "TeX", "label": "Italic (\\textit{})", "default": "Ctrl+Alt+I", "obj": act_tex_italic},
-            {"id": "tex.underline", "category": "TeX", "label": "Underline (\\underline{})", "default": "Ctrl+Alt+U", "obj": act_tex_underline},
-            {"id": "tex.section", "category": "TeX", "label": "Section (\\section{})", "default": "Ctrl+Alt+S", "obj": act_tex_sec},
-            {"id": "tex.inline_math", "category": "TeX", "label": "Inline Math ($...$)", "default": "Ctrl+Alt+4", "obj": act_tex_inline_math},
-            {"id": "tex.equation", "category": "TeX", "label": "Equation Environment", "default": "Ctrl+Alt+E", "obj": act_tex_eq},
-            {"id": "tex.figure", "category": "TeX", "label": "Insert Figure Environment", "default": "Ctrl+Alt+G", "obj": act_tex_figure},
-            {"id": "tex.symbols", "category": "TeX", "label": "Insert Math/Greek Symbol...", "default": "Ctrl+Alt+Y", "obj": act_tex_symbols},
-            {"id": "tex.cite", "category": "TeX", "label": "Cite (\\cite{})", "default": "Ctrl+Alt+K", "obj": act_tex_cite},
-            {"id": "tex.ref", "category": "TeX", "label": "Ref (\\ref{})", "default": "Ctrl+Alt+R", "obj": act_tex_ref},
-            {"id": "tex.label", "category": "TeX", "label": "Label (\\label{})", "default": "Ctrl+Alt+L", "obj": act_tex_label},
-            {"id": "tex.comment", "category": "TeX", "label": "Toggle LaTeX Comment (%)", "default": "Ctrl+Alt+/", "obj": act_tex_comment},
+            {
+                "id": "file.new",
+                "category": "File",
+                "label": "New File",
+                "default": "Ctrl+N",
+                "obj": self.act_new,
+            },
+            {
+                "id": "file.open",
+                "category": "File",
+                "label": "Open File...",
+                "default": "Ctrl+O",
+                "obj": self.act_open,
+            },
+            {
+                "id": "file.quick_open",
+                "category": "File",
+                "label": "Quick Open...",
+                "default": "Ctrl+P",
+                "obj": self.act_quick_open,
+            },
+            {
+                "id": "file.save",
+                "category": "File",
+                "label": "Save",
+                "default": "Ctrl+S",
+                "obj": self.act_save,
+            },
+            {
+                "id": "edit.find",
+                "category": "Edit",
+                "label": "Find...",
+                "default": "Ctrl+F",
+                "obj": self.act_find,
+            },
+            {
+                "id": "edit.replace",
+                "category": "Edit",
+                "label": "Replace...",
+                "default": "Ctrl+H",
+                "obj": self.act_replace,
+            },
+            {
+                "id": "edit.goto",
+                "category": "Edit",
+                "label": "Go to Line...",
+                "default": "Ctrl+G",
+                "obj": self.act_goto,
+            },
+            {
+                "id": "edit.symbol_outline",
+                "category": "Edit",
+                "label": "Go to Symbol / Outline...",
+                "default": "Ctrl+Shift+O",
+                "obj": self.act_symbol_outline,
+            },
+            {
+                "id": "view.next_tab",
+                "category": "View",
+                "label": "Cycle Tabs in Active Pane",
+                "default": "Ctrl+Tab",
+                "obj": act_next_tab,
+            },
+            {
+                "id": "view.next_pane",
+                "category": "View",
+                "label": "Switch Window / Pane",
+                "default": "Ctrl+Shift+Tab",
+                "obj": act_next_win,
+            },
+            {
+                "id": "view.pdf_focus",
+                "category": "View",
+                "label": "Switch Focus: Editor <-> PDF",
+                "default": "F6",
+                "obj": act_pdf_focus,
+            },
+            {
+                "id": "view.md_preview",
+                "category": "View",
+                "label": "Toggle Live Preview",
+                "default": "Ctrl+Shift+M",
+                "obj": self.act_md_preview,
+            },
+            {
+                "id": "view.zen",
+                "category": "View",
+                "label": "Toggle Zen Mode",
+                "default": "Ctrl+Shift+Z",
+                "obj": self.act_zen,
+            },
+            {
+                "id": "view.annotate",
+                "category": "View",
+                "label": "Toggle Pen / Annotate Overlay",
+                "default": "F8",
+                "obj": self.act_annotate,
+            },
+            {
+                "id": "view.terminal",
+                "category": "View",
+                "label": "Open Terminal Pane",
+                "default": "F12",
+                "obj": self.act_term,
+            },
+            {
+                "id": "view.run_cmd",
+                "category": "View",
+                "label": "Run Shell Command...",
+                "default": "Ctrl+Shift+R",
+                "obj": act_run_cmd,
+            },
+            {
+                "id": "view.switch_buf",
+                "category": "View",
+                "label": "Switch Buffer / Recent",
+                "default": "Ctrl+B",
+                "obj": sc_buf,
+            },
+            {
+                "id": "view.new_tab",
+                "category": "View",
+                "label": "New Tab",
+                "default": "Ctrl+T",
+                "obj": sc_ntab,
+            },
+            {
+                "id": "view.close_tab",
+                "category": "View",
+                "label": "Close Tab",
+                "default": "Ctrl+Shift+W",
+                "obj": sc_ctab,
+            },
+            {
+                "id": "tex.compile",
+                "category": "TeX",
+                "label": "Compile & View PDF",
+                "default": "Ctrl+Shift+B",
+                "obj": self.act_tex_compile,
+            },
+            {
+                "id": "tex.slide",
+                "category": "TeX",
+                "label": "Compile Current Slide (Beamer)",
+                "default": "Ctrl+Alt+Return",
+                "obj": act_tex_slide,
+            },
+            {
+                "id": "tex.toggle_pdf",
+                "category": "TeX",
+                "label": "Toggle PDF Pane",
+                "default": "Ctrl+Shift+P",
+                "obj": self.act_toggle_pdf,
+            },
+            {
+                "id": "tex.eq_preview",
+                "category": "TeX",
+                "label": "Preview Equation / \\ce{...}",
+                "default": "Ctrl+Shift+Q",
+                "obj": self.act_eq_prev,
+            },
+            {
+                "id": "tex.fold",
+                "category": "TeX",
+                "label": "Fold / Unfold Block",
+                "default": "Ctrl+Alt+F",
+                "obj": act_fold,
+            },
+            {
+                "id": "tex.bold",
+                "category": "TeX",
+                "label": "Bold (\\textbf{})",
+                "default": "Ctrl+Alt+B",
+                "obj": act_tex_bold,
+            },
+            {
+                "id": "tex.italic",
+                "category": "TeX",
+                "label": "Italic (\\textit{})",
+                "default": "Ctrl+Alt+I",
+                "obj": act_tex_italic,
+            },
+            {
+                "id": "tex.underline",
+                "category": "TeX",
+                "label": "Underline (\\underline{})",
+                "default": "Ctrl+Alt+U",
+                "obj": act_tex_underline,
+            },
+            {
+                "id": "tex.section",
+                "category": "TeX",
+                "label": "Section (\\section{})",
+                "default": "Ctrl+Alt+S",
+                "obj": act_tex_sec,
+            },
+            {
+                "id": "tex.inline_math",
+                "category": "TeX",
+                "label": "Inline Math ($...$)",
+                "default": "Ctrl+Alt+4",
+                "obj": act_tex_inline_math,
+            },
+            {
+                "id": "tex.equation",
+                "category": "TeX",
+                "label": "Equation Environment",
+                "default": "Ctrl+Alt+E",
+                "obj": act_tex_eq,
+            },
+            {
+                "id": "tex.figure",
+                "category": "TeX",
+                "label": "Insert Figure Environment",
+                "default": "Ctrl+Alt+G",
+                "obj": act_tex_figure,
+            },
+            {
+                "id": "tex.symbols",
+                "category": "TeX",
+                "label": "Insert Math/Greek Symbol...",
+                "default": "Ctrl+Alt+Y",
+                "obj": act_tex_symbols,
+            },
+            {
+                "id": "tex.cite",
+                "category": "TeX",
+                "label": "Cite (\\cite{})",
+                "default": "Ctrl+Alt+K",
+                "obj": act_tex_cite,
+            },
+            {
+                "id": "tex.ref",
+                "category": "TeX",
+                "label": "Ref (\\ref{})",
+                "default": "Ctrl+Alt+R",
+                "obj": act_tex_ref,
+            },
+            {
+                "id": "tex.label",
+                "category": "TeX",
+                "label": "Label (\\label{})",
+                "default": "Ctrl+Alt+L",
+                "obj": act_tex_label,
+            },
+            {
+                "id": "tex.comment",
+                "category": "TeX",
+                "label": "Toggle LaTeX Comment (%)",
+                "default": "Ctrl+Alt+/",
+                "obj": act_tex_comment,
+            },
         ]
 
     def _get_binding_seq(self, act_id: str) -> str:
@@ -1211,6 +1659,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def _apply_all_keybindings(self, mode: str | None = None) -> None:
         from keybindings import check_keybinding_conflict
+
         cur_mode = mode or self.editor.mode
         for entry in self._keybinding_registry:
             act_id = entry["id"]
@@ -1244,12 +1693,17 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def open_keybindings_dialog(self) -> None:
         from keybindings import KeybindingsDialog
+
         KeybindingsDialog(self).exec()
 
     def open_doctor_dialog(self) -> None:
         from doctor import check_environment
+
         checks = check_environment()
-        lines = [f"{'OK' if ok else 'MISSING'}  {name}: {detail}" for name, ok, detail in checks]
+        lines = [
+            f"{'OK' if ok else 'MISSING'}  {name}: {detail}"
+            for name, ok, detail in checks
+        ]
         QMessageBox.information(self, "Environment Doctor", "\n".join(lines))
 
     def _find_readme_path(self) -> Path | None:
@@ -1264,9 +1718,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def open_user_guide_dialog(self) -> None:
         from PyQt6.QtWidgets import QTextBrowser
+
         readme = self._find_readme_path()
         if not readme:
-            QMessageBox.information(self, "User Guide", "README.md was not found in this installation.")
+            QMessageBox.information(
+                self, "User Guide", "README.md was not found in this installation."
+            )
             return
         dlg = QDialog(self)
         dlg.setWindowTitle("agemacs — User Guide & Workflows")
@@ -1298,6 +1755,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def set_spellcheck_language(self, lang: str) -> None:
         from highlighter import SPELL_CHECKER
+
         SPELL_CHECKER.set_language(lang)
         for code, act in getattr(self, "_spell_lang_actions", {}).items():
             act.setChecked(code == lang)
@@ -1315,7 +1773,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 if hl is not None:
                     hl.spellcheck_enabled = checked
                     hl.rehighlight()
-        self.statusBar().showMessage(f"Live spellcheck {'enabled' if checked else 'disabled'}", 2000)
+        self.statusBar().showMessage(
+            f"Live spellcheck {'enabled' if checked else 'disabled'}", 2000
+        )
 
     def toggle_spell_hover(self, checked: bool) -> None:
         self._spell_hover_enabled = checked
@@ -1324,24 +1784,36 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 ed._spell_hover_enabled = checked
                 if not checked and hasattr(ed, "_spell_hover_timer"):
                     ed._spell_hover_timer.stop()
-        self.statusBar().showMessage(f"Spellcheck hover suggestions {'enabled' if checked else 'disabled'}", 2000)
+        self.statusBar().showMessage(
+            f"Spellcheck hover suggestions {'enabled' if checked else 'disabled'}", 2000
+        )
 
     def toggle_auto_sync_nav(self, checked: bool, remember: bool = True) -> None:
         """Turn automatic source <-> PDF/preview navigation on or off (manual SyncTeX still works)."""
         self._auto_sync_nav = bool(checked)
         self._last_synced_line = None
-        for w in (getattr(self, "act_auto_sync_nav", None), getattr(self.pdf_preview, "btn_autosync", None)):
+        for w in (
+            getattr(self, "act_auto_sync_nav", None),
+            getattr(self.pdf_preview, "btn_autosync", None),
+        ):
             if w is not None and w.isChecked() != bool(checked):
                 w.blockSignals(True)
                 w.setChecked(bool(checked))
                 w.blockSignals(False)
         if not checked:
-            for tname in ("_src_to_pdf_timer", "_pdf_to_src_timer", "_src_to_md_timer", "_md_to_src_timer"):
+            for tname in (
+                "_src_to_pdf_timer",
+                "_pdf_to_src_timer",
+                "_src_to_md_timer",
+                "_md_to_src_timer",
+            ):
                 if hasattr(self, tname):
                     getattr(self, tname).stop()
         if remember:
             self._save_pref("auto_sync_nav", bool(checked))
-            self.statusBar().showMessage(f"Automatic navigation {'on' if checked else 'off'}", 2000)
+            self.statusBar().showMessage(
+                f"Automatic navigation {'on' if checked else 'off'}", 2000
+            )
 
     def toggle_tex_log_panel(self, checked: bool, remember: bool = True) -> None:
         self.tex_log_list.setVisible(checked)
@@ -1368,19 +1840,49 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         """Adapt the TeX menu and bottom statusbar buttons to the current file type."""
         comp_act = getattr(self, "act_tex_compile", None)
         ext = self.current_file.suffix.lower() if self.current_file else ""
-        qm_code = detect_qm_input_code(self.editor.toPlainText(), self.current_file) if hasattr(self, "editor") else None
-        is_qm_out = self._is_qm_output_buffer()
-        is_chem_struct = ext in (".xyz", ".molden", ".mol", ".mol2", ".sdf", ".pdb", ".cif", ".cube", ".cub", ".fchk", ".wfn", ".wfx", ".zmat")
-        is_tex = ext in (".tex", ".ltx", ".dtx") or (
-            not ext and hasattr(self, "editor") and "\\documentclass" in self.editor.toPlainText()[:500]
+        qm_code = (
+            detect_qm_input_code(self.editor.toPlainText(), self.current_file)
+            if hasattr(self, "editor")
+            else None
         )
-        is_previewable = ext in (".md", ".markdown", ".html", ".htm", ".csv", ".tsv", ".json")
+        is_qm_out = self._is_qm_output_buffer()
+        is_chem_struct = ext in (
+            ".xyz",
+            ".molden",
+            ".mol",
+            ".mol2",
+            ".sdf",
+            ".pdb",
+            ".cif",
+            ".cube",
+            ".cub",
+            ".fchk",
+            ".wfn",
+            ".wfx",
+            ".zmat",
+        )
+        is_tex = ext in (".tex", ".ltx", ".dtx") or (
+            not ext
+            and hasattr(self, "editor")
+            and "\\documentclass" in self.editor.toPlainText()[:500]
+        )
+        is_previewable = ext in (
+            ".md",
+            ".markdown",
+            ".html",
+            ".htm",
+            ".csv",
+            ".tsv",
+            ".json",
+        )
 
         run_label: str | None = None
         if qm_code:
             run_label = f"▶ Run {QM_CODE_DISPLAY.get(qm_code, qm_code.upper())}"
             if comp_act is not None:
-                comp_act.setText(f"&Run {QM_CODE_DISPLAY.get(qm_code, qm_code.upper())} Job")
+                comp_act.setText(
+                    f"&Run {QM_CODE_DISPLAY.get(qm_code, qm_code.upper())} Job"
+                )
             other_enabled = False
         elif is_qm_out:
             run_label = "QM Analyzer"
@@ -1407,7 +1909,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 comp_act.setText("&Compile && View PDF")
             other_enabled = False
 
-        for act in (getattr(self, "act_toggle_pdf", None), getattr(self, "act_eq_prev", None)):
+        for act in (
+            getattr(self, "act_toggle_pdf", None),
+            getattr(self, "act_eq_prev", None),
+        ):
             if act is not None:
                 act.setEnabled(other_enabled)
 
@@ -1423,14 +1928,20 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if hasattr(self, "auto_compile_button"):
             self.auto_compile_button.setVisible(bool(is_tex))
         if hasattr(self, "agymolden_button"):
-            self.agymolden_button.setVisible(bool(qm_code or is_qm_out or is_chem_struct))
+            self.agymolden_button.setVisible(
+                bool(qm_code or is_qm_out or is_chem_struct)
+            )
         if hasattr(self, "visual_button"):
             self.visual_button.setVisible(bool(is_tex or ext in (".md", ".markdown")))
         if hasattr(self, "comments_button"):
             is_shared = self._shared_info_for_path(self.current_file) is not None
-            self.comments_button.setVisible(bool(is_tex or is_shared or ext in (".md", ".markdown")))
+            self.comments_button.setVisible(
+                bool(is_tex or is_shared or ext in (".md", ".markdown"))
+            )
+
     def _setup_statusbar(self) -> None:
         from PyQt6.QtWidgets import QSizePolicy
+
         sb = self.statusBar()
         sb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.pos_label = QLabel("Ln 1, Col 1")
@@ -1438,12 +1949,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.visual_button.setFlat(True)
         self.visual_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.visual_button.setToolTip("Click to toggle between Code and Visual view")
-        self.visual_button.clicked.connect(lambda: self.toggle_visual_mode(self.visual_button.text() == "View: Code"))
+        self.visual_button.clicked.connect(
+            lambda: self.toggle_visual_mode(self.visual_button.text() == "View: Code")
+        )
 
         self.ui_scale_button = QPushButton("UI: 100%")
         self.ui_scale_button.setFlat(True)
         self.ui_scale_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.ui_scale_button.setToolTip("Click to increase/cycle UI & font scale for small screens")
+        self.ui_scale_button.setToolTip(
+            "Click to increase/cycle UI & font scale for small screens"
+        )
         self.ui_scale_button.clicked.connect(self.cycle_ui_scale)
 
         self.theme_button = QPushButton("Theme: Light")
@@ -1461,7 +1976,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.collab_button = QPushButton("Collab: Off")
         self.collab_button.setFlat(True)
         self.collab_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.collab_button.setToolTip("Click for Collab connection info or Quick Connect")
+        self.collab_button.setToolTip(
+            "Click for Collab connection info or Quick Connect"
+        )
         self.collab_button.clicked.connect(self.show_collab_info_dialog)
 
         self.comments_button = QPushButton("Comments")
@@ -1473,7 +1990,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.agymolden_button = QPushButton("AgyMolden")
         self.agymolden_button.setFlat(True)
         self.agymolden_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.agymolden_button.setToolTip("Open current calculation/structure in AgyMolden (Ctrl+Shift+M)")
+        self.agymolden_button.setToolTip(
+            "Open current calculation/structure in AgyMolden (Ctrl+Shift+M)"
+        )
         self.agymolden_button.clicked.connect(
             lambda: self.open_calculation_in_agymolden() or self.open_in_agymolden()
         )
@@ -1481,7 +2000,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.run_button = QPushButton("▶ Run")
         self.run_button.setFlat(True)
         self.run_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.run_button.setToolTip("Run / Compile / Preview active document (Ctrl+Enter)")
+        self.run_button.setToolTip(
+            "Run / Compile / Preview active document (Ctrl+Enter)"
+        )
         self.run_button.clicked.connect(self._on_run_button_clicked)
 
         self.live_section_button = QPushButton("⚡ Live Section")
@@ -1498,13 +2019,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.auto_compile_button.setFlat(True)
         self.auto_compile_button.setCheckable(True)
         self.auto_compile_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.auto_compile_button.setToolTip("Auto-compile LaTeX PDF on save or 15s after you stop typing")
+        self.auto_compile_button.setToolTip(
+            "Auto-compile LaTeX PDF on save or 15s after you stop typing"
+        )
         self.auto_compile_button.toggled.connect(self._on_auto_compile_toggled)
         if hasattr(self, "act_auto_compile"):
             self.act_auto_compile.toggled.connect(self._on_auto_compile_toggled)
         self.auto_compile_button.hide()
 
         from collab_project import PresenceBar
+
         self.presence_bar = PresenceBar(self)
         self.presence_bar.user_clicked.connect(self._jump_to_collaborator)
         sb.addPermanentWidget(self.presence_bar)
@@ -1558,7 +2082,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         ed.cursorPositionChanged.connect(self._on_cursor_moved_for_sync)
         ed.cursorPositionChanged.connect(self._schedule_collab_cursor)
         ed.modificationChanged.connect(self._update_title)
-        ed.textChanged.connect(lambda: self._live_region_timer.start() if getattr(self, "act_live_region", None) and self.act_live_region.isChecked() else None)
+        ed.textChanged.connect(
+            lambda: (
+                self._live_region_timer.start()
+                if getattr(self, "act_live_region", None)
+                and self.act_live_region.isChecked()
+                else None
+            )
+        )
         ed.textChanged.connect(self._schedule_auto_compile_idle)
         ed.textChanged.connect(self._schedule_tex_word_count)
         ed.mode_changed.connect(self._on_mode_changed)
@@ -1567,7 +2098,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         ed.save_as_requested.connect(self.save_file_as_minibuffer)
         ed.open_requested.connect(self.open_file_minibuffer)
         ed.find_requested.connect(lambda: self.find_bar.open_and_focus(replace=False))
-        ed.find_prev_requested.connect(lambda: self.find_bar.open_and_focus(replace=False, backward=True))
+        ed.find_prev_requested.connect(
+            lambda: self.find_bar.open_and_focus(replace=False, backward=True)
+        )
         ed.replace_requested.connect(lambda: self.find_bar.open_and_focus(replace=True))
         ed.goto_line_requested.connect(self.goto_line_dialog)
         ed.split_h_requested.connect(lambda: self.split_pane(Qt.Orientation.Vertical))
@@ -1586,7 +2119,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._connect_editor_signals(self.editor)
 
     def goto_line_dialog(self) -> None:
-        line, ok = QInputDialog.getInt(self, "Go to Line", "Line number:", 1, 1, max(1, self.editor.blockCount()))
+        line, ok = QInputDialog.getInt(
+            self, "Go to Line", "Line number:", 1, 1, max(1, self.editor.blockCount())
+        )
         if ok:
             self.editor.goto_line(line)
 
@@ -1599,11 +2134,25 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         fn()
 
     def _connect_pane_signals(self, pane: EditorPane) -> None:
-        pane.tab_bar.currentChanged.connect(lambda _idx, p=pane: self._on_pane_tab_changed(p))
-        pane.tab_bar.tabCloseRequested.connect(lambda idx, p=pane: self._on_pane_tab_close_requested(p, idx))
-        pane.split_h_clicked.connect(lambda p=pane: self._focus_pane_and(p, lambda: self.split_pane(Qt.Orientation.Horizontal)))
-        pane.split_v_clicked.connect(lambda p=pane: self._focus_pane_and(p, lambda: self.split_pane(Qt.Orientation.Vertical)))
-        pane.close_pane_clicked.connect(lambda p=pane: self._focus_pane_and(p, self.close_current_pane))
+        pane.tab_bar.currentChanged.connect(
+            lambda _idx, p=pane: self._on_pane_tab_changed(p)
+        )
+        pane.tab_bar.tabCloseRequested.connect(
+            lambda idx, p=pane: self._on_pane_tab_close_requested(p, idx)
+        )
+        pane.split_h_clicked.connect(
+            lambda p=pane: self._focus_pane_and(
+                p, lambda: self.split_pane(Qt.Orientation.Horizontal)
+            )
+        )
+        pane.split_v_clicked.connect(
+            lambda p=pane: self._focus_pane_and(
+                p, lambda: self.split_pane(Qt.Orientation.Vertical)
+            )
+        )
+        pane.close_pane_clicked.connect(
+            lambda p=pane: self._focus_pane_and(p, self.close_current_pane)
+        )
 
     def _pane_for_editor(self, widget: QWidget | None) -> EditorPane | None:
         w = widget
@@ -1614,7 +2163,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         return None
 
     def _active_pane(self) -> EditorPane:
-        return self._pane_for_editor(self.editor) or self._pane_for_editor(self.focusWidget()) or self.findChildren(EditorPane)[0]
+        return (
+            self._pane_for_editor(self.editor)
+            or self._pane_for_editor(self.focusWidget())
+            or self.findChildren(EditorPane)[0]
+        )
 
     def _all_editor_panes(self) -> list[EditorPane]:
         seen: list[EditorPane] = []
@@ -1697,7 +2250,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def toggle_qm_navigator(self, checked: bool) -> None:
         self._qm_nav_user_hidden = not checked
         self._qm_nav_user_pinned = bool(checked)
-        if checked and hasattr(self, "outline_list") and not self.outline_list.isHidden():
+        if (
+            checked
+            and hasattr(self, "outline_list")
+            and not self.outline_list.isHidden()
+        ):
             self.outline_list.hide()
         self.qm_nav.setVisible(checked)
         if hasattr(self, "act_qm_nav"):
@@ -1723,7 +2280,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 if hasattr(self, "act_qm_nav"):
                     self.act_qm_nav.setChecked(True)
                 self._ensure_qm_nav_width()
-            elif not is_qm_output and not self.qm_nav.isHidden() and not self._qm_nav_user_pinned:
+            elif (
+                not is_qm_output
+                and not self.qm_nav.isHidden()
+                and not self._qm_nav_user_pinned
+            ):
                 self.qm_nav.setVisible(False)
                 if hasattr(self, "act_qm_nav"):
                     self.act_qm_nav.setChecked(False)
@@ -1768,7 +2329,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self,
                 "Unsaved Changes",
                 f"Save changes to {name} before closing?",
-                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
             )
             if ans == QMessageBox.StandardButton.Cancel:
                 return
@@ -1805,13 +2368,20 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 continue
             parent_sp = other_pane.parentWidget()
             # Consolidate side-by-side (Horizontal splitter) panes into tabs of the source pane
-            if isinstance(parent_sp, QSplitter) and parent_sp.orientation() == Qt.Orientation.Horizontal:
+            if (
+                isinstance(parent_sp, QSplitter)
+                and parent_sp.orientation() == Qt.Orientation.Horizontal
+            ):
                 for ed in list(other_pane.editors()):
                     idx = other_pane.stack.indexOf(ed)
                     if idx >= 0:
                         other_pane.remove_editor_at(idx)
                     fp = getattr(ed, "_file_path", None)
-                    has_content = fp is not None or ed.document().isModified() or ed.document().characterCount() > 1
+                    has_content = (
+                        fp is not None
+                        or ed.document().isModified()
+                        or ed.document().characterCount() > 1
+                    )
                     if has_content:
                         active_pane.add_editor(ed, fp.name if fp else "Untitled")
                     else:
@@ -1835,8 +2405,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             return
         total = self.splitter.width() or self.width() or 800
         tree_w = self.file_tree.width() or 200 if not self.file_tree.isHidden() else 0
-        out_w = self.outline_list.width() or 200 if not self.outline_list.isHidden() else 0
-        nav_w = self.qm_nav.width() or 230 if hasattr(self, "qm_nav") and not self.qm_nav.isHidden() else 0
+        out_w = (
+            self.outline_list.width() or 200 if not self.outline_list.isHidden() else 0
+        )
+        nav_w = (
+            self.qm_nav.width() or 230
+            if hasattr(self, "qm_nav") and not self.qm_nav.isHidden()
+            else 0
+        )
         out_w += nav_w
         min_half = max(
             self.editor_splitter.minimumWidth(),
@@ -1869,7 +2445,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.splitter.setSizes(sizes)
 
     def split_pane(self, orientation: Qt.Orientation) -> None:
-        cur_ed = self.editor if self.editor in self.panes else (self.focusWidget() if self.focusWidget() in self.panes else self.panes[0])
+        cur_ed = (
+            self.editor
+            if self.editor in self.panes
+            else (
+                self.focusWidget()
+                if self.focusWidget() in self.panes
+                else self.panes[0]
+            )
+        )
         cur_pane = self._pane_for_editor(cur_ed) or self._active_pane()
         parent_splitter = cur_pane.parentWidget()
         saved_main_sizes = self.splitter.sizes() if hasattr(self, "splitter") else None
@@ -1893,7 +2477,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 new_pane.show()
                 parent_splitter.setSizes([1000, 1000])
             elif parent_splitter.orientation() == orientation:
-                parent_splitter.insertWidget(parent_splitter.indexOf(cur_pane) + 1, new_pane)
+                parent_splitter.insertWidget(
+                    parent_splitter.indexOf(cur_pane) + 1, new_pane
+                )
                 new_pane.show()
                 parent_splitter.setSizes([1000] * parent_splitter.count())
             else:
@@ -1946,13 +2532,19 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.editor = nxt
             self.find_bar.editor = nxt
 
-    def resize_active_pane(self, delta: int, orientation: Qt.Orientation = Qt.Orientation.Horizontal) -> None:
+    def resize_active_pane(
+        self, delta: int, orientation: Qt.Orientation = Qt.Orientation.Horizontal
+    ) -> None:
         w = self.focusWidget()
         if w is self.pdf_preview.viewport():
             w = self.pdf_preview
         while w:
             p = w.parentWidget()
-            if isinstance(p, QSplitter) and p.orientation() == orientation and p.count() >= 2:
+            if (
+                isinstance(p, QSplitter)
+                and p.orientation() == orientation
+                and p.count() >= 2
+            ):
                 sp = p
                 break
             w = p
@@ -1960,7 +2552,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             return
         idx = sp.indexOf(w)
         sizes = sp.sizes()
-        visible_others = [i for i in range(sp.count()) if i != idx and sp.widget(i).isVisible() and sizes[i] > 0]
+        visible_others = [
+            i
+            for i in range(sp.count())
+            if i != idx and sp.widget(i).isVisible() and sizes[i] > 0
+        ]
         if not visible_others:
             return
         other = min(visible_others, key=lambda i: abs(i - idx))
@@ -1976,12 +2572,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         for sp in self.findChildren(QSplitter) + [self.splitter]:
             vis = [i for i in range(sp.count()) if sp.widget(i).isVisible()]
             if len(vis) >= 2:
-                sizes = [1000 if sp.widget(i).isVisible() else 0 for i in range(sp.count())]
+                sizes = [
+                    1000 if sp.widget(i).isVisible() else 0 for i in range(sp.count())
+                ]
                 sp.setSizes(sizes)
         self._on_splitter_resized()
 
     def focus_pane_direction(self, d: str) -> None:
-        orient = Qt.Orientation.Horizontal if d in ("h", "l") else Qt.Orientation.Vertical
+        orient = (
+            Qt.Orientation.Horizontal if d in ("h", "l") else Qt.Orientation.Vertical
+        )
         step = -1 if d in ("h", "k") else 1
         w = self.focusWidget() or self.editor
         if w is self.pdf_preview.viewport():
@@ -1996,12 +2596,20 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                     if 0 <= pos < len(vis):
                         nxt = p.widget(vis[pos])
                         while isinstance(nxt, QSplitter):
-                            c_vis = [j for j in range(nxt.count()) if not nxt.widget(j).isHidden()]
+                            c_vis = [
+                                j
+                                for j in range(nxt.count())
+                                if not nxt.widget(j).isHidden()
+                            ]
                             if not c_vis:
                                 return
                             # Pick topmost/leftmost (index 0) when entering a perpendicular split;
                             # pick nearest edge when entering a parallel split.
-                            pick = c_vis[-1] if (nxt.orientation() == orient and step < 0) else c_vis[0]
+                            pick = (
+                                c_vis[-1]
+                                if (nxt.orientation() == orient and step < 0)
+                                else c_vis[0]
+                            )
                             nxt = nxt.widget(pick)
                         if isinstance(nxt, EditorPane):
                             ed = nxt.current_editor()
@@ -2040,7 +2648,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         w = self.focusWidget()
         if not w:
             return
-        orient = Qt.Orientation.Horizontal if d in ("H", "L") else Qt.Orientation.Vertical
+        orient = (
+            Qt.Orientation.Horizontal if d in ("H", "L") else Qt.Orientation.Vertical
+        )
         self.splitter.setOrientation(orient)
         if d in ("H", "K"):
             self.splitter.insertWidget(0, w if w in self.panes else self.editor)
@@ -2057,7 +2667,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.toggle_markdown_preview(False)
         if len(self.panes) <= 1:
             return
-        keep_ed = self.editor if self.editor in self.panes else (self.focusWidget() if self.focusWidget() in self.panes else self.panes[0])
+        keep_ed = (
+            self.editor
+            if self.editor in self.panes
+            else (
+                self.focusWidget()
+                if self.focusWidget() in self.panes
+                else self.panes[0]
+            )
+        )
         keep_pane = self._pane_for_editor(keep_ed)
         for pane in list(self._all_editor_panes()):
             if pane is not keep_pane:
@@ -2094,11 +2712,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.file_tree.hide()
             self.editor.setFocus()
             return
-        if fw is self.outline_list or (fw is not None and self.outline_list.isAncestorOf(fw)):
+        if fw is self.outline_list or (
+            fw is not None and self.outline_list.isAncestorOf(fw)
+        ):
             self.outline_list.hide()
             self.editor.setFocus()
             return
-        if fw is self.tex_log_list or (fw is not None and self.tex_log_list.isAncestorOf(fw)):
+        if fw is self.tex_log_list or (
+            fw is not None and self.tex_log_list.isAncestorOf(fw)
+        ):
             self.toggle_tex_log_panel(False)
             self.editor.setFocus()
             return
@@ -2117,7 +2739,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.editor.setFocus()
                 return
             return
-        cur_ed = self.editor if self.editor in self.panes else (fw if fw in self.panes else self.panes[-1])
+        cur_ed = (
+            self.editor
+            if self.editor in self.panes
+            else (fw if fw in self.panes else self.panes[-1])
+        )
         cur_pane = self._pane_for_editor(cur_ed)
         self.panes.remove(cur_ed)
         if cur_pane is not None:
@@ -2136,7 +2762,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         return self.editor.toggle_mode()
 
     def _on_mode_changed(self, mode: str) -> None:
-        for pane in self._all_editor_panes() if hasattr(self, "editor_splitter") else []:
+        for pane in (
+            self._all_editor_panes() if hasattr(self, "editor_splitter") else []
+        ):
             for ed in pane.editors():
                 if ed is not self.editor and ed.mode != mode:
                     ed._mode = mode
@@ -2154,7 +2782,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if hasattr(self, "emacs_modeline"):
             self.emacs_modeline.setVisible(mode != "standard")
         tip = self._close_pane_tooltip(mode)
-        for pane in self._all_editor_panes() if hasattr(self, "editor_splitter") else []:
+        for pane in (
+            self._all_editor_panes() if hasattr(self, "editor_splitter") else []
+        ):
             pane.btn_close_pane.setToolTip(tip)
         for w in getattr(self, "_closable_side_panes", ()):
             btn = getattr(w, "_pane_close_btn", None)
@@ -2164,9 +2794,17 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self._apply_all_keybindings(mode=mode)
 
     def toggle_visual_mode(self, visual: bool) -> None:
-        if not visual and self.md_preview.isVisible() and self.md_preview.document().isModified():
+        if (
+            not visual
+            and self.md_preview.isVisible()
+            and self.md_preview.document().isModified()
+        ):
             ext = self.current_file.suffix.lower() if self.current_file else ".md"
-            new_text = self.md_preview.toMarkdown() if ext == ".md" else self.md_preview.toPlainText()
+            new_text = (
+                self.md_preview.toMarkdown()
+                if ext == ".md"
+                else self.md_preview.toPlainText()
+            )
             self.editor.setPlainText(new_text)
         self.visual_button.setText("View: Visual" if visual else "View: Code")
         self.act_visual_mode.setChecked(visual)
@@ -2202,21 +2840,37 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             btn.setToolTip("Run / Compile / Preview active document (Ctrl+Enter)")
 
     def _schedule_auto_compile_idle(self) -> None:
-        if not getattr(self, "act_auto_compile", None) or not self.act_auto_compile.isChecked():
+        if (
+            not getattr(self, "act_auto_compile", None)
+            or not self.act_auto_compile.isChecked()
+        ):
             return
-        if self.current_file is None or self.current_file.suffix.lower() not in (".tex", ".ltx", ".dtx"):
+        if self.current_file is None or self.current_file.suffix.lower() not in (
+            ".tex",
+            ".ltx",
+            ".dtx",
+        ):
             return
         if not hasattr(self, "_auto_compile_idle_timer"):
             self._auto_compile_idle_timer = QTimer(self)
             self._auto_compile_idle_timer.setSingleShot(True)
             self._auto_compile_idle_timer.setInterval(15000)
-            self._auto_compile_idle_timer.timeout.connect(self._on_auto_compile_idle_tick)
+            self._auto_compile_idle_timer.timeout.connect(
+                self._on_auto_compile_idle_tick
+            )
         self._auto_compile_idle_timer.start()
 
     def _on_auto_compile_idle_tick(self) -> None:
-        if not getattr(self, "act_auto_compile", None) or not self.act_auto_compile.isChecked():
+        if (
+            not getattr(self, "act_auto_compile", None)
+            or not self.act_auto_compile.isChecked()
+        ):
             return
-        if self.current_file is None or self.current_file.suffix.lower() not in (".tex", ".ltx", ".dtx"):
+        if self.current_file is None or self.current_file.suffix.lower() not in (
+            ".tex",
+            ".ltx",
+            ".dtx",
+        ):
             return
         if not self.editor.document().isModified():
             return
@@ -2226,7 +2880,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         checked = bool(checked)
         if not checked and hasattr(self, "_auto_compile_idle_timer"):
             self._auto_compile_idle_timer.stop()
-        if hasattr(self, "act_auto_compile") and self.act_auto_compile.isChecked() != checked:
+        if (
+            hasattr(self, "act_auto_compile")
+            and self.act_auto_compile.isChecked() != checked
+        ):
             self.act_auto_compile.blockSignals(True)
             self.act_auto_compile.setChecked(checked)
             self.act_auto_compile.blockSignals(False)
@@ -2235,10 +2892,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.auto_compile_button.blockSignals(True)
                 self.auto_compile_button.setChecked(checked)
                 self.auto_compile_button.blockSignals(False)
-            self.auto_compile_button.setText("Auto-Compile: On" if checked else "Auto-Compile: Off")
+            self.auto_compile_button.setText(
+                "Auto-Compile: On" if checked else "Auto-Compile: Off"
+            )
 
     def _on_run_button_clicked(self) -> None:
         from PyQt6.QtCore import QProcess
+
         proc = getattr(self, "_qm_process", None)
         if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
             self.stop_qm_job()
@@ -2254,8 +2914,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._tex_wc_timer.start()
 
     def _refresh_tex_word_count(self) -> None:
-        if self.current_file is not None and self.current_file.suffix.lower() in (".tex", ".ltx"):
+        if self.current_file is not None and self.current_file.suffix.lower() in (
+            ".tex",
+            ".ltx",
+        ):
             from tex_tools import count_latex_words
+
             wc = count_latex_words(self.editor.toPlainText())
             self.pos_label.setToolTip(f"LaTeX prose word count: ~{wc} words")
         else:
@@ -2269,7 +2933,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         mod = "**" if self.editor.document().isModified() else "--"
         fname = self.current_file.name if self.current_file else "*scratch*"
         mode_str = self.editor.mode.capitalize()
-        self.emacs_modeline.setText(f"-UUU:{mod}--F1  {fname}   ({line},{col - 1})  ({mode_str})")
+        self.emacs_modeline.setText(
+            f"-UUU:{mod}--F1  {fname}   ({line},{col - 1})  ({mode_str})"
+        )
 
     def _update_title(self) -> None:
         if hasattr(self, "action_ribbon"):
@@ -2280,7 +2946,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         shared_info = self._shared_info_for_path(self.current_file)
         prefix = ""
         if shared_info is not None:
-            prefix = "● " if (self.collab.is_connected() or self.project_sync.is_active()) else "☁ "
+            prefix = (
+                "● "
+                if (self.collab.is_connected() or self.project_sync.is_active())
+                else "☁ "
+            )
         self.setWindowTitle(f"{prefix}{name}{mod} - agemacs")
         active = self._active_pane() if hasattr(self, "panes") else None
         for pane in self._all_editor_panes() if hasattr(self, "panes") else []:
@@ -2292,7 +2962,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def new_file(self) -> None:
         pane = self._active_pane()
         cur = pane.current_editor()
-        if cur is not None and getattr(cur, "_file_path", None) is None and not cur.document().isModified() and cur.document().characterCount() <= 1:
+        if (
+            cur is not None
+            and getattr(cur, "_file_path", None) is None
+            and not cur.document().isModified()
+            and cur.document().characterCount() <= 1
+        ):
             cur.setFocus()
             self._update_title()
             return
@@ -2316,9 +2991,22 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         ext = self.current_file.suffix.lower() if self.current_file else ""
         text = self.editor.toPlainText()
-        if ext in (".tex", ".ltx", ".dtx") or (ext == "" and ("\\documentclass" in text or "\\begin{document}" in text)):
+        if ext in (".tex", ".ltx", ".dtx") or (
+            ext == "" and ("\\documentclass" in text or "\\begin{document}" in text)
+        ):
             self.tex_compile_and_view()
-        elif ext in (".md", ".markdown", ".html", ".htm", ".xhtml", ".svg", ".csv", ".tsv", ".json", ".xyz"):
+        elif ext in (
+            ".md",
+            ".markdown",
+            ".html",
+            ".htm",
+            ".xhtml",
+            ".svg",
+            ".csv",
+            ".tsv",
+            ".json",
+            ".xyz",
+        ):
             self.toggle_markdown_preview(self.md_preview.isHidden())
         elif detect_qm_input_code(text, self.current_file):
             self.run_qm_input()
@@ -2331,16 +3019,28 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         else:
             self.toggle_markdown_preview(self.md_preview.isHidden())
 
-    def _show_pdf_in_pane(self, pdf_path: Path, consolidate: bool = True, cleanup_source_dir: str | None = None) -> None:
+    def _show_pdf_in_pane(
+        self,
+        pdf_path: Path,
+        consolidate: bool = True,
+        cleanup_source_dir: str | None = None,
+    ) -> None:
         self.md_preview.hide()
         same_pdf_open = (
             self.pdf_preview.isVisible()
             and self.pdf_preview.current_pdf_path is not None
-            and Path(self.pdf_preview.current_pdf_path).resolve() == Path(pdf_path).resolve()
+            and Path(self.pdf_preview.current_pdf_path).resolve()
+            == Path(pdf_path).resolve()
         )
-        saved_pdf_v = self.pdf_preview.verticalScrollBar().value() if same_pdf_open else None
-        saved_pdf_h = self.pdf_preview.horizontalScrollBar().value() if same_pdf_open else None
-        saved_ed_v = self.editor.verticalScrollBar().value() if hasattr(self, "editor") else None
+        saved_pdf_v = (
+            self.pdf_preview.verticalScrollBar().value() if same_pdf_open else None
+        )
+        saved_pdf_h = (
+            self.pdf_preview.horizontalScrollBar().value() if same_pdf_open else None
+        )
+        saved_ed_v = (
+            self.editor.verticalScrollBar().value() if hasattr(self, "editor") else None
+        )
         if consolidate:
             self._consolidate_vertical_panes_to_tabs()
 
@@ -2366,10 +3066,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                     if saved_pdf_h is not None:
                         hsb = self.pdf_preview.horizontalScrollBar()
                         hsb.setValue(min(saved_pdf_h, hsb.maximum()))
-                elif hasattr(self, "editor") and self.current_file and self.current_file.suffix.lower() in (".tex", ".ltx", ".dtx"):
+                elif (
+                    hasattr(self, "editor")
+                    and self.current_file
+                    and self.current_file.suffix.lower() in (".tex", ".ltx", ".dtx")
+                ):
                     c = self.editor.textCursor()
                     if not cleanup_source_dir and hasattr(self, "tex_synctex_jump"):
-                        self.tex_synctex_jump(c.blockNumber() + 1, c.positionInBlock() + 1)
+                        self.tex_synctex_jump(
+                            c.blockNumber() + 1, c.positionInBlock() + 1
+                        )
                     else:
                         sb = self.pdf_preview.verticalScrollBar()
                         total_blocks = max(1, self.editor.blockCount())
@@ -2402,7 +3108,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             side_w = max(175, sidebar.sizeHint().width() + 50)
             rest_w = max(460, dlg.width() - side_w - 24)
             sp.setSizes([side_w, rest_w])
-            QTimer.singleShot(0, lambda s=sp, sw=side_w, d=dlg: s.setSizes([sw, max(460, d.width() - sw - 24)]))
+            QTimer.singleShot(
+                0,
+                lambda s=sp, sw=side_w, d=dlg: s.setSizes(
+                    [sw, max(460, d.width() - sw - 24)]
+                ),
+            )
 
     @staticmethod
     def _close_pane_tooltip(mode: str) -> str:
@@ -2441,7 +3152,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
         alt = bool(mods & Qt.KeyboardModifier.AltModifier)
 
-        if key == Qt.Key.Key_Escape or (ctrl and not shift and not alt and key == Qt.Key.Key_G):
+        if key == Qt.Key.Key_Escape or (
+            ctrl and not shift and not alt and key == Qt.Key.Key_G
+        ):
             if hasattr(self, "minibuffer") and not self.minibuffer.isHidden():
                 self.minibuffer.cancel()
                 return True
@@ -2494,7 +3207,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
             key = event.key()
             if mods == Qt.KeyboardModifier.ControlModifier and key in (
-                Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
+                Qt.Key.Key_Left,
+                Qt.Key.Key_Right,
+                Qt.Key.Key_Up,
+                Qt.Key.Key_Down,
                 Qt.Key.Key_Tab,
             ):
                 event.accept()
@@ -2502,34 +3218,72 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             if isinstance(obj, CodeEditor):
                 if obj.mode == "emacs":
                     if mods == Qt.KeyboardModifier.ControlModifier and key in (
-                        Qt.Key.Key_A, Qt.Key.Key_B, Qt.Key.Key_D, Qt.Key.Key_E,
-                        Qt.Key.Key_F, Qt.Key.Key_G, Qt.Key.Key_H, Qt.Key.Key_K,
-                        Qt.Key.Key_L, Qt.Key.Key_N, Qt.Key.Key_O, Qt.Key.Key_P,
-                        Qt.Key.Key_R, Qt.Key.Key_S, Qt.Key.Key_T, Qt.Key.Key_V,
-                        Qt.Key.Key_W, Qt.Key.Key_X, Qt.Key.Key_Y, Qt.Key.Key_Space,
-                        Qt.Key.Key_Slash, Qt.Key.Key_Underscore,
+                        Qt.Key.Key_A,
+                        Qt.Key.Key_B,
+                        Qt.Key.Key_D,
+                        Qt.Key.Key_E,
+                        Qt.Key.Key_F,
+                        Qt.Key.Key_G,
+                        Qt.Key.Key_H,
+                        Qt.Key.Key_K,
+                        Qt.Key.Key_L,
+                        Qt.Key.Key_N,
+                        Qt.Key.Key_O,
+                        Qt.Key.Key_P,
+                        Qt.Key.Key_R,
+                        Qt.Key.Key_S,
+                        Qt.Key.Key_T,
+                        Qt.Key.Key_V,
+                        Qt.Key.Key_W,
+                        Qt.Key.Key_X,
+                        Qt.Key.Key_Y,
+                        Qt.Key.Key_Space,
+                        Qt.Key.Key_Slash,
+                        Qt.Key.Key_Underscore,
                     ):
                         event.accept()
                         return True
                     if mods == Qt.KeyboardModifier.AltModifier and key in (
-                        Qt.Key.Key_B, Qt.Key.Key_D, Qt.Key.Key_F, Qt.Key.Key_V,
-                        Qt.Key.Key_W, Qt.Key.Key_Y, Qt.Key.Key_G, Qt.Key.Key_Q,
-                        Qt.Key.Key_M, Qt.Key.Key_U, Qt.Key.Key_L, Qt.Key.Key_C,
-                        Qt.Key.Key_Less, Qt.Key.Key_Greater, Qt.Key.Key_Percent,
+                        Qt.Key.Key_B,
+                        Qt.Key.Key_D,
+                        Qt.Key.Key_F,
+                        Qt.Key.Key_V,
+                        Qt.Key.Key_W,
+                        Qt.Key.Key_Y,
+                        Qt.Key.Key_G,
+                        Qt.Key.Key_Q,
+                        Qt.Key.Key_M,
+                        Qt.Key.Key_U,
+                        Qt.Key.Key_L,
+                        Qt.Key.Key_C,
+                        Qt.Key.Key_Less,
+                        Qt.Key.Key_Greater,
+                        Qt.Key.Key_Percent,
                         Qt.Key.Key_Backspace,
                     ):
                         event.accept()
                         return True
                 elif obj.mode == "vim":
                     if mods == Qt.KeyboardModifier.ControlModifier and key in (
-                        Qt.Key.Key_B, Qt.Key.Key_D, Qt.Key.Key_F, Qt.Key.Key_R,
-                        Qt.Key.Key_U, Qt.Key.Key_V, Qt.Key.Key_W, Qt.Key.Key_A,
-                        Qt.Key.Key_X, Qt.Key.Key_O, Qt.Key.Key_I, Qt.Key.Key_N,
+                        Qt.Key.Key_B,
+                        Qt.Key.Key_D,
+                        Qt.Key.Key_F,
+                        Qt.Key.Key_R,
+                        Qt.Key.Key_U,
+                        Qt.Key.Key_V,
+                        Qt.Key.Key_W,
+                        Qt.Key.Key_A,
+                        Qt.Key.Key_X,
+                        Qt.Key.Key_O,
+                        Qt.Key.Key_I,
+                        Qt.Key.Key_N,
                         Qt.Key.Key_P,
                     ):
                         event.accept()
                         return True
-            if mods == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier) and event.key() in (
+            if mods == (
+                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+            ) and event.key() in (
                 Qt.Key.Key_Tab,
                 Qt.Key.Key_Backtab,
             ):
@@ -2542,7 +3296,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 return True
             mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
             key = event.key()
-            if mods == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            if mods == (
+                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+            ):
                 if key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
                     self.focus_next_pane()
                     return True
@@ -2563,19 +3319,29 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                     self.next_tab()
                     return True
         md_p = getattr(self, "md_preview", None)
-        if md_p is not None and obj in (md_p, md_p.viewport()) and event.type() == QEvent.Type.MouseButtonDblClick:
+        if (
+            md_p is not None
+            and obj in (md_p, md_p.viewport())
+            and event.type() == QEvent.Type.MouseButtonDblClick
+        ):
             self._on_md_preview_double_clicked(event)
             return True
         if event.type() == QEvent.Type.KeyPress:
             for sp in getattr(self, "_closable_side_panes", ()):
-                vp = sp.viewport() if hasattr(sp, "viewport") and callable(sp.viewport) else None
+                vp = (
+                    sp.viewport()
+                    if hasattr(sp, "viewport") and callable(sp.viewport)
+                    else None
+                )
                 if obj is sp or (vp is not None and obj is vp):
                     if self._handle_side_pane_close_key(event):
                         return True
                     break
         pdf_p = getattr(self, "pdf_preview", None)
         if pdf_p is not None and obj in (pdf_p, pdf_p.viewport()):
-            if event.type() == QEvent.Type.Wheel and (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            if event.type() == QEvent.Type.Wheel and (
+                event.modifiers() & Qt.KeyboardModifier.ControlModifier
+            ):
                 self._zoom_pdf(1.12 if event.angleDelta().y() > 0 else 0.89)
                 return True
             if event.type() == QEvent.Type.KeyPress and self._handle_pdf_key(event):
@@ -2631,7 +3397,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 seq = obj.shortcut().toString()
                 cb = obj.trigger
             commands.append((entry["label"], seq, entry["category"], cb))
-        for menu in self.menuBar().findChildren(type(self.menuBar()).__mro__[0]) if False else []:
+        for menu in (
+            self.menuBar().findChildren(type(self.menuBar()).__mro__[0])
+            if False
+            else []
+        ):
             pass
         for act in self.findChildren(QAction):
             if id(act) in seen or act.isSeparator() or not act.text().strip():
@@ -2639,7 +3409,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             seen.add(id(act))
             label = act.text().replace("&", "").strip()
             commands.append((label, act.shortcut().toString(), "Menu", act.trigger))
-        dlg = CommandPaletteDialog(commands, self, theme=THEMES[self._theme], ui_scale=getattr(self, "_ui_scale", 1.0))
+        dlg = CommandPaletteDialog(
+            commands,
+            self,
+            theme=THEMES[self._theme],
+            ui_scale=getattr(self, "_ui_scale", 1.0),
+        )
         dlg.exec()
 
     def _build_symbol_commands(self) -> list[tuple[str, str, str, object]]:
@@ -2648,6 +3423,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         symbols = extract_document_symbols(text, suffix)
         if not symbols:
             from chem_tools import find_chem_outline_items
+
             symbols = [(ln, lbl, "Chem") for ln, lbl in find_chem_outline_items(text)]
         return [
             (
@@ -2711,7 +3487,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             finished_results = pyqtSignal(str, list)
 
             def run(self_w) -> None:
-                skip_dirs = {".git", ".venv", "venv", "__pycache__", "node_modules", ".mypy_cache", ".pytest_cache"}
+                skip_dirs = {
+                    ".git",
+                    ".venv",
+                    "venv",
+                    "__pycache__",
+                    "node_modules",
+                    ".mypy_cache",
+                    ".pytest_cache",
+                }
                 exts = (".tex", ".bib", ".py", ".inp", ".md")
                 matches: list[tuple[str, int, str]] = []
                 for root, dirs, files in os.walk(base):
@@ -2724,9 +3508,20 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                         p = Path(root) / fname
                         if p.suffix.lower() in exts:
                             try:
-                                for idx, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+                                for idx, line in enumerate(
+                                    p.read_text(
+                                        encoding="utf-8", errors="ignore"
+                                    ).splitlines(),
+                                    start=1,
+                                ):
                                     if q in line:
-                                        matches.append((str(p), idx, f"{p.name}:{idx}: {line.strip()[:80]}"))
+                                        matches.append(
+                                            (
+                                                str(p),
+                                                idx,
+                                                f"{p.name}:{idx}: {line.strip()[:80]}",
+                                            )
+                                        )
                                         if len(matches) >= 500:
                                             self_w.finished_results.emit(q, matches)
                                             return
@@ -2739,7 +3534,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._project_search_worker = worker
         worker.start()
 
-    def _on_project_search_done(self, q: str, matches: list[tuple[str, int, str]]) -> None:
+    def _on_project_search_done(
+        self, q: str, matches: list[tuple[str, int, str]]
+    ) -> None:
         self.tex_log_list.clear()
         for fpath, idx, display in matches:
             item = QListWidgetItem(display)
@@ -2747,7 +3544,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.tex_log_list.addItem(item)
         if self.tex_log_list.count():
             self.tex_log_list.show()
-            self.statusBar().showMessage(f"Found {len(matches)} match(es) for '{q}'", 3000)
+            self.statusBar().showMessage(
+                f"Found {len(matches)} match(es) for '{q}'", 3000
+            )
         else:
             self.statusBar().showMessage(f"No matches for '{q}'", 2500)
 
@@ -2768,7 +3567,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if cur_pdf and Path(cur_pdf).exists() and not self.pdf_preview.isHidden():
             self._show_pdf_in_pane(Path(cur_pdf))
 
-    def _ensure_source_pane_for_visual_jump(self, src_path: Path | None, line_num: int | None = None) -> None:
+    def _ensure_source_pane_for_visual_jump(
+        self, src_path: Path | None, line_num: int | None = None
+    ) -> None:
         """Ensure source editor pane is visible alongside the visual pane and open/focus src_path."""
         if hasattr(self, "act_visual_mode") and self.act_visual_mode.isChecked():
             self.visual_button.setText("View: Code")
@@ -2794,24 +3595,45 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if snippet or src is not None:
             src_text = (
                 src.read_text(encoding="utf-8", errors="ignore")
-                if (src is not None and src.exists() and (not self.current_file or src.resolve() != self.current_file.resolve()))
+                if (
+                    src is not None
+                    and src.exists()
+                    and (
+                        not self.current_file
+                        or src.resolve() != self.current_file.resolve()
+                    )
+                )
                 else self.editor.toPlainText()
             )
             ext = src.suffix.lower() if src is not None else ".md"
-            ratio = c.block().blockNumber() / float(max(1, self.md_preview.document().blockCount() - 1))
-            target_line = find_source_line_for_preview_text(src_text, snippet, ratio=ratio, ext=ext)
+            ratio = c.block().blockNumber() / float(
+                max(1, self.md_preview.document().blockCount() - 1)
+            )
+            target_line = find_source_line_for_preview_text(
+                src_text, snippet, ratio=ratio, ext=ext
+            )
         self._ensure_source_pane_for_visual_jump(src, line_num=target_line)
-        msg = f"Source -> Line {target_line}" if target_line else "Switched to source pane"
+        msg = (
+            f"Source -> Line {target_line}"
+            if target_line
+            else "Switched to source pane"
+        )
         self.statusBar().showMessage(msg, 2000)
 
     def toggle_annotation_overlay(self, checked: bool) -> None:
         """Toggle the full-window transparent Pen / Annotate overlay (from AgyMolden)."""
         if getattr(self, "annotation_overlay", None) is None:
             from PyQt6.QtWidgets import QApplication
-            from annotation_overlay import AnnotationOverlay, GlobalAnnotationShortcutFilter
+            from annotation_overlay import (
+                AnnotationOverlay,
+                GlobalAnnotationShortcutFilter,
+            )
+
             target = self.centralWidget() or self
             self.annotation_overlay = AnnotationOverlay(target)
-            self.annotation_overlay.drawing_mode_changed.connect(self._sync_annotate_action)
+            self.annotation_overlay.drawing_mode_changed.connect(
+                self._sync_annotate_action
+            )
             app = QApplication.instance()
             if app is not None and not getattr(app, "_agemacs_annot_filter", None):
                 flt = GlobalAnnotationShortcutFilter(app)
@@ -2820,7 +3642,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.annotation_overlay.set_drawing_enabled(bool(checked))
 
     def _sync_annotate_action(self, enabled: bool) -> None:
-        if hasattr(self, "act_annotate") and self.act_annotate.isChecked() != bool(enabled):
+        if hasattr(self, "act_annotate") and self.act_annotate.isChecked() != bool(
+            enabled
+        ):
             self.act_annotate.blockSignals(True)
             self.act_annotate.setChecked(bool(enabled))
             self.act_annotate.blockSignals(False)
@@ -2834,6 +3658,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def customize_action_ribbon(self) -> None:
         from ribbon_bar import CustomizeRibbonDialog
+
         if not hasattr(self, "action_ribbon"):
             return
         dlg = CustomizeRibbonDialog(self.action_ribbon._enabled_ids, self)
@@ -2847,7 +3672,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.zen_exit_btn = QPushButton("Exit Zen Mode (Ctrl+Shift+Z)", self)
             self.zen_exit_btn.setFlat(True)
             self.zen_exit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.zen_exit_btn.clicked.connect(lambda: (self.act_zen.setChecked(False), self.toggle_zen_mode(False)))
+            self.zen_exit_btn.clicked.connect(
+                lambda: (self.act_zen.setChecked(False), self.toggle_zen_mode(False))
+            )
             self._main_layout.addWidget(self.zen_exit_btn)
         self.zen_exit_btn.setVisible(bool(checked))
         if hasattr(self, "action_ribbon"):
@@ -2855,45 +3682,48 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.action_ribbon.hide()
             else:
                 self.action_ribbon.setVisible(
-                    bool(QSettings("AgyEditor", "agemacs").value("ui/show_ribbon", False, type=bool))
+                    bool(
+                        QSettings("AgyEditor", "agemacs").value(
+                            "ui/show_ribbon", False, type=bool
+                        )
+                    )
                 )
         if checked:
             self.file_tree.hide()
             self.outline_list.hide()
             self.emacs_hint_bar.hide()
-            self.editor.setViewportMargins(self.editor.line_number_area_width() + 80, 20, 80, 20)
+            self.editor.setViewportMargins(
+                self.editor.line_number_area_width() + 80, 20, 80, 20
+            )
         else:
             self.editor.update_line_number_area_width(0)
             self.emacs_hint_bar.hide()
 
     def _on_editor_image_dropped(self, img_path: str) -> None:
-        """Insert a figure snippet when an image file is dropped into a .tex or .md editor."""
-        p = Path(img_path)
-        rel = p.name
-        if self.current_file is not None:
-            try:
-                rel = p.resolve().relative_to(self.current_file.parent.resolve()).as_posix()
-            except ValueError:
-                rel = p.as_posix()
-        ext = self.current_file.suffix.lower() if self.current_file is not None else ""
-        if ext in (".md", ".markdown"):
-            self.editor.textCursor().insertText(f"![{p.stem}]({rel})\n")
-        else:
-            snippet = (
-                "\\begin{figure}[htbp]\n"
-                "    \\centering\n"
-                f"    \\includegraphics[width=0.8\\linewidth]{{{rel}}}\n"
-                f"    \\caption{{{p.stem}}}\n"
-                f"    \\label{{fig:{p.stem}}}\n"
-                "\\end{figure}\n"
+        """Copy/convert a dropped figure into the project and insert the format-appropriate snippet."""
+        from tex_pro_tools import import_dropped_figure
+
+        try:
+            _, snippet, notice = import_dropped_figure(
+                img_path,
+                self.current_file,
+                self.editor.toPlainText(),
             )
-            self.editor.textCursor().insertText(snippet)
+        except OSError as exc:
+            self.statusBar().showMessage(
+                f"Could not import dropped figure: {exc}", 4000
+            )
+            return
+        self.editor.textCursor().insertText(snippet)
+        self.statusBar().showMessage(notice, 4500)
 
     def _open_obsidian_wikilink(self, target: str) -> None:
         """Open (or create) an Obsidian [[WikiLink]] target relative to the current file/vault."""
         from preview_pane import resolve_obsidian_target
 
-        base_dir = self.current_file.parent if self.current_file is not None else Path.cwd()
+        base_dir = (
+            self.current_file.parent if self.current_file is not None else Path.cwd()
+        )
         resolved = resolve_obsidian_target(target, base_dir)
         if resolved is not None:
             self.open_file(str(resolved))
@@ -2908,9 +3738,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             if not new_path.exists():
                 new_path.write_text(f"# {Path(clean).stem}\n\n", encoding="utf-8")
             self.open_file(str(new_path))
-            self.statusBar().showMessage(f"Created WikiLink note: {new_path.name}", 3000)
+            self.statusBar().showMessage(
+                f"Created WikiLink note: {new_path.name}", 3000
+            )
         except OSError as exc:
-            self.statusBar().showMessage(f"Could not open WikiLink '{target}': {exc}", 4000)
+            self.statusBar().showMessage(
+                f"Could not open WikiLink '{target}': {exc}", 4000
+            )
 
     def _wrap_selection(self, prefix: str, suffix: str) -> None:
         c = self.editor.textCursor()
@@ -2938,9 +3772,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         start_blk = doc.findBlock(c.selectionStart()).blockNumber()
         end_blk = doc.findBlock(c.selectionEnd()).blockNumber()
         lines = [doc.findBlockByNumber(i).text() for i in range(start_blk, end_blk + 1)]
-        all_commented = all(ln.lstrip().startswith("%") for ln in lines if ln.strip()) and any(
-            ln.strip() for ln in lines
-        )
+        all_commented = all(
+            ln.lstrip().startswith("%") for ln in lines if ln.strip()
+        ) and any(ln.strip() for ln in lines)
         c.beginEditBlock()
         for i in range(start_blk, end_blk + 1):
             blk = doc.findBlockByNumber(i)
@@ -2952,7 +3786,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 if idx >= 0:
                     lc.setPosition(blk.position() + idx)
                     n_del = 2 if txt[idx : idx + 2] == "% " else 1
-                    lc.setPosition(blk.position() + idx + n_del, QTextCursor.MoveMode.KeepAnchor)
+                    lc.setPosition(
+                        blk.position() + idx + n_del, QTextCursor.MoveMode.KeepAnchor
+                    )
                     lc.removeSelectedText()
             else:
                 lc.insertText("% ")
@@ -2963,29 +3799,60 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         menu = QMenu(self)
         groups = [
-            ("Greek", [
-                ("α  \\alpha", "\\alpha"), ("β  \\beta", "\\beta"), ("γ  \\gamma", "\\gamma"),
-                ("δ  \\delta", "\\delta"), ("ε  \\varepsilon", "\\varepsilon"), ("θ  \\theta", "\\theta"),
-                ("λ  \\lambda", "\\lambda"), ("μ  \\mu", "\\mu"), ("π  \\pi", "\\pi"),
-                ("σ  \\sigma", "\\sigma"), ("φ  \\phi", "\\phi"), ("ω  \\omega", "\\omega"),
-                ("Δ  \\Delta", "\\Delta"), ("Ω  \\Omega", "\\Omega"),
-            ]),
-            ("Relations && Operators", [
-                ("±  \\pm", "\\pm"), ("×  \\times", "\\times"), ("·  \\cdot", "\\cdot"),
-                ("≤  \\le", "\\le"), ("≥  \\ge", "\\ge"), ("≠  \\neq", "\\neq"),
-                ("≈  \\approx", "\\approx"), ("≡  \\equiv", "\\equiv"), ("∞  \\infty", "\\infty"),
-            ]),
-            ("Calculus && Arrows", [
-                ("∂  \\partial", "\\partial"), ("∇  \\nabla", "\\nabla"), ("∑  \\sum", "\\sum"),
-                ("∫  \\int", "\\int"), ("√  \\sqrt{}", "\\sqrt{}"), ("→  \\to", "\\to"),
-                ("⇒  \\Rightarrow", "\\Rightarrow"), ("↔  \\leftrightarrow", "\\leftrightarrow"),
-            ]),
+            (
+                "Greek",
+                [
+                    ("α  \\alpha", "\\alpha"),
+                    ("β  \\beta", "\\beta"),
+                    ("γ  \\gamma", "\\gamma"),
+                    ("δ  \\delta", "\\delta"),
+                    ("ε  \\varepsilon", "\\varepsilon"),
+                    ("θ  \\theta", "\\theta"),
+                    ("λ  \\lambda", "\\lambda"),
+                    ("μ  \\mu", "\\mu"),
+                    ("π  \\pi", "\\pi"),
+                    ("σ  \\sigma", "\\sigma"),
+                    ("φ  \\phi", "\\phi"),
+                    ("ω  \\omega", "\\omega"),
+                    ("Δ  \\Delta", "\\Delta"),
+                    ("Ω  \\Omega", "\\Omega"),
+                ],
+            ),
+            (
+                "Relations && Operators",
+                [
+                    ("±  \\pm", "\\pm"),
+                    ("×  \\times", "\\times"),
+                    ("·  \\cdot", "\\cdot"),
+                    ("≤  \\le", "\\le"),
+                    ("≥  \\ge", "\\ge"),
+                    ("≠  \\neq", "\\neq"),
+                    ("≈  \\approx", "\\approx"),
+                    ("≡  \\equiv", "\\equiv"),
+                    ("∞  \\infty", "\\infty"),
+                ],
+            ),
+            (
+                "Calculus && Arrows",
+                [
+                    ("∂  \\partial", "\\partial"),
+                    ("∇  \\nabla", "\\nabla"),
+                    ("∑  \\sum", "\\sum"),
+                    ("∫  \\int", "\\int"),
+                    ("√  \\sqrt{}", "\\sqrt{}"),
+                    ("→  \\to", "\\to"),
+                    ("⇒  \\Rightarrow", "\\Rightarrow"),
+                    ("↔  \\leftrightarrow", "\\leftrightarrow"),
+                ],
+            ),
         ]
         for group_name, items in groups:
             sub = menu.addMenu(group_name)
             for label, cmd in items:
                 act = sub.addAction(label)
-                act.triggered.connect(lambda _chk=False, s=cmd: self.editor.textCursor().insertText(s))
+                act.triggered.connect(
+                    lambda _chk=False, s=cmd: self.editor.textCursor().insertText(s)
+                )
         menu.exec(QCursor.pos())
 
     def _highlight_grammar_lines(self, items: list[tuple[int, str]]) -> None:
@@ -3065,20 +3932,29 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         for c in candidates:
             lst.addItem(c)
         lst.setCurrentRow(0)
-        lst.itemDoubleClicked.connect(lambda it: (self.open_file(it.text()), dlg.accept()))
+        lst.itemDoubleClicked.connect(
+            lambda it: (self.open_file(it.text()), dlg.accept())
+        )
         lay.addWidget(lst)
         if dlg.exec() and lst.currentItem():
             self.open_file(lst.currentItem().text())
 
     def show_history_viewer(self) -> None:
         import difflib
+
         if not self.current_file:
-            QMessageBox.information(self, "Version History", "Open or save a file first.")
+            QMessageBox.information(
+                self, "Version History", "Open or save a file first."
+            )
             return
         hist_dir = self.current_file.parent / ".agemacs_history"
         if not hist_dir.is_dir():
             hist_dir = self.current_file.parent / ".agemacs_snapshots"
-        snaps = sorted(hist_dir.glob(f"{self.current_file.name}.*.bak"), reverse=True) if hist_dir.is_dir() else []
+        snaps = (
+            sorted(hist_dir.glob(f"{self.current_file.name}.*.bak"), reverse=True)
+            if hist_dir.is_dir()
+            else []
+        )
         if not snaps:
             QMessageBox.information(
                 self,
@@ -3098,7 +3974,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         for s in snaps:
             parts = s.stem.split(".")
             stamp = parts[-1] if len(parts) >= 2 else s.name
-            label = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}" if len(stamp) >= 15 and "_" in stamp else stamp
+            label = (
+                f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}"
+                if len(stamp) >= 15 and "_" in stamp
+                else stamp
+            )
             it = QListWidgetItem(label)
             it.setData(Qt.ItemDataRole.UserRole, str(s))
             lst.addItem(it)
@@ -3111,9 +3991,17 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         def _on_select(it: QListWidgetItem) -> None:
             p = Path(str(it.data(Qt.ItemDataRole.UserRole)))
-            snap_lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-            diff = list(difflib.unified_diff(snap_lines, cur_lines, fromfile=it.text(), tofile="Current"))
-            diff_view.setPlainText("".join(diff) if diff else "(No differences from current version)")
+            snap_lines = p.read_text(encoding="utf-8", errors="replace").splitlines(
+                keepends=True
+            )
+            diff = list(
+                difflib.unified_diff(
+                    snap_lines, cur_lines, fromfile=it.text(), tofile="Current"
+                )
+            )
+            diff_view.setPlainText(
+                "".join(diff) if diff else "(No differences from current version)"
+            )
 
         def _restore() -> None:
             it = lst.currentItem()
@@ -3139,7 +4027,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             _on_select(lst.item(0))
         dlg.exec()
 
-    def _show_grammar_results(self, title: str, items: list[tuple[int, str]], fixes: list[dict] | None = None) -> None:
+    def _show_grammar_results(
+        self, title: str, items: list[tuple[int, str]], fixes: list[dict] | None = None
+    ) -> None:
         self._highlight_grammar_lines(items)
         if not items:
             QMessageBox.information(self, title, "No grammar or prose issues found.")
@@ -3213,7 +4103,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         # 1. Optional external lightweight linters (vale or proselint)
         if shutil.which("vale") and self.current_file and self.current_file.exists():
             try:
-                res = subprocess.run(["vale", "--output=JSON", str(self.current_file)], capture_output=True, text=True, errors="replace", timeout=15)
+                res = subprocess.run(
+                    ["vale", "--output=JSON", str(self.current_file)],
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=15,
+                )
             except (OSError, subprocess.TimeoutExpired):
                 res = None
             if res is not None:
@@ -3221,12 +4117,27 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                     data = json.loads(res.stdout or "{}")
                     for alerts in data.values():
                         for a in alerts:
-                            items.append((int(a.get("Line", 1)), f"[vale] {a.get('Message', '')}"))
+                            items.append(
+                                (
+                                    int(a.get("Line", 1)),
+                                    f"[vale] {a.get('Message', '')}",
+                                )
+                            )
                 except json.JSONDecodeError:
                     pass
-        elif shutil.which("proselint") and self.current_file and self.current_file.exists():
+        elif (
+            shutil.which("proselint")
+            and self.current_file
+            and self.current_file.exists()
+        ):
             try:
-                res = subprocess.run(["proselint", str(self.current_file)], capture_output=True, text=True, errors="replace", timeout=15)
+                res = subprocess.run(
+                    ["proselint", str(self.current_file)],
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=15,
+                )
                 for line in res.stdout.splitlines():
                     m = re.match(r".*?:(\d+):\d+:\s*(.+)", line)
                     if m:
@@ -3243,21 +4154,33 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 items.append((idx, f"Repeated word: '{m.group(0)}'"))
             if ext == ".tex":
                 if re.search(r"[^~\\]\s+\\(cite|ref|eqref)\b", line):
-                    items.append((idx, "Use '~' before \\cite/\\ref to prevent awkward line breaks"))
+                    items.append(
+                        (
+                            idx,
+                            "Use '~' before \\cite/\\ref to prevent awkward line breaks",
+                        )
+                    )
                 if '"' in line and not stripped.startswith("\\"):
-                    items.append((idx, "Straight double quote '\"' in TeX (prefer ``...'' )"))
+                    items.append(
+                        (idx, "Straight double quote '\"' in TeX (prefer ``...'' )")
+                    )
 
         self._show_grammar_results("Lightweight Grammar & Prose Check", items)
 
     @staticmethod
     def _strip_latex_for_grammar(text: str) -> str:
         """Replace common LaTeX commands/math with spaces while preserving line numbers."""
+
         def _blank(m: re.Match) -> str:
             return re.sub(r"[^\n]", " ", m.group(0))
 
         cleaned = re.sub(r"%[^\n]*", _blank, text)
         cleaned = re.sub(r"\$\$[\s\S]*?\$\$|\$[^$\n]+\$", _blank, cleaned)
-        cleaned = re.sub(r"\\(?:cite|ref|eqref|label|usepackage|documentclass|begin|end)\b(?:\[[^\]]*\])?(?:\{[^}]*\})?", _blank, cleaned)
+        cleaned = re.sub(
+            r"\\(?:cite|ref|eqref|label|usepackage|documentclass|begin|end)\b(?:\[[^\]]*\])?(?:\{[^}]*\})?",
+            _blank,
+            cleaned,
+        )
         cleaned = re.sub(r"\\[a-zA-Z]+\*?", " ", cleaned)
         return cleaned
 
@@ -3282,18 +4205,27 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         text = self._strip_latex_for_grammar(raw_text)
         if len(text) > 20000:
             text = text[:20000]
-            self.statusBar().showMessage("LanguageTool API: checking first 20,000 characters", 3000)
-        self.statusBar().showMessage("Checking grammar with LanguageTool API (async)...", 5000)
+            self.statusBar().showMessage(
+                "LanguageTool API: checking first 20,000 characters", 3000
+            )
+        self.statusBar().showMessage(
+            "Checking grammar with LanguageTool API (async)...", 5000
+        )
 
         class _LtWorker(QThread):
             done = pyqtSignal(object, str)
 
             def run(self_w) -> None:
-                payload = urllib.parse.urlencode({"text": text, "language": "auto"}).encode("utf-8")
+                payload = urllib.parse.urlencode(
+                    {"text": text, "language": "auto"}
+                ).encode("utf-8")
                 req = urllib.request.Request(
                     "https://api.languagetool.org/v2/check",
                     data=payload,
-                    headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "agemacs/1.0"},
+                    headers={
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "User-Agent": "agemacs/1.0",
+                    },
                 )
                 try:
                     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -3304,7 +4236,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         def _on_done(data, err: str) -> None:
             if err or data is None:
-                QMessageBox.warning(self, "LanguageTool API Error", f"Could not reach LanguageTool API:\n{err}")
+                QMessageBox.warning(
+                    self,
+                    "LanguageTool API Error",
+                    f"Could not reach LanguageTool API:\n{err}",
+                )
                 return
             items: list[tuple[int, str]] = []
             fixes: list[dict] = []
@@ -3313,11 +4249,23 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 length = int(m.get("length", 0))
                 line_no = line_offset + text[:offset].count("\n") + 1
                 msg = m.get("message", "Grammar issue")
-                repls = [r.get("value", "") for r in m.get("replacements", [])[:3] if r.get("value")]
+                repls = [
+                    r.get("value", "")
+                    for r in m.get("replacements", [])[:3]
+                    if r.get("value")
+                ]
                 hint = f" (Suggestions: {', '.join(repls)})" if repls else ""
                 items.append((line_no, f"{msg}{hint}"))
-                fixes.append({"start": char_offset + offset, "length": length, "replacements": repls})
-            self._show_grammar_results("LanguageTool API Grammar Check (LaTeX-stripped)", items, fixes=fixes)
+                fixes.append(
+                    {
+                        "start": char_offset + offset,
+                        "length": length,
+                        "replacements": repls,
+                    }
+                )
+            self._show_grammar_results(
+                "LanguageTool API Grammar Check (LaTeX-stripped)", items, fixes=fixes
+            )
 
         self._lt_worker = _LtWorker(self)
         self._lt_worker.done.connect(_on_done)
@@ -3347,13 +4295,24 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             )
             return
         import tempfile
+
         cleaned = self._strip_latex_for_grammar(raw_text)
-        with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8", delete=False) as tf:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".txt", encoding="utf-8", delete=False
+        ) as tf:
             tf.write(cleaned)
             tmp_path = tf.name
         try:
             res = subprocess.run(
-                [sys.executable, "-m", "proselint", "check", "--output-format", "json", tmp_path],
+                [
+                    sys.executable,
+                    "-m",
+                    "proselint",
+                    "check",
+                    "--output-format",
+                    "json",
+                    tmp_path,
+                ],
                 capture_output=True,
                 text=True,
                 errors="replace",
@@ -3377,16 +4336,26 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 msg = str(d.get("message") or "Prose issue")
                 span = d.get("span") or [0, 0]
                 repl = d.get("replacements")
-                repls = [str(repl)] if isinstance(repl, str) and repl else (
-                    [str(r) for r in repl[:3] if r] if isinstance(repl, list) else []
+                repls = (
+                    [str(repl)]
+                    if isinstance(repl, str) and repl
+                    else (
+                        [str(r) for r in repl[:3] if r]
+                        if isinstance(repl, list)
+                        else []
+                    )
                 )
                 items.append((line_no, msg))
-                fixes.append({
-                    "start": char_offset + int(span[0]),
-                    "length": max(0, int(span[1]) - int(span[0])),
-                    "replacements": repls,
-                })
-        self._show_grammar_results("proselint Academic Prose Check (Offline)", items, fixes=fixes)
+                fixes.append(
+                    {
+                        "start": char_offset + int(span[0]),
+                        "length": max(0, int(span[1]) - int(span[0])),
+                        "replacements": repls,
+                    }
+                )
+        self._show_grammar_results(
+            "proselint Academic Prose Check (Offline)", items, fixes=fixes
+        )
 
     def show_grammar_help_dialog(self) -> None:
         QMessageBox.information(
@@ -3444,9 +4413,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         layout.addWidget(btns)
         dlg.exec()
 
-    def create_desktop_shortcut(self, target_dir: Path | None = None, silent: bool = False) -> Path | None:
+    def create_desktop_shortcut(
+        self, target_dir: Path | None = None, silent: bool = False
+    ) -> Path | None:
         """Create a native Desktop shortcut for AgyEditor (Windows .lnk, Linux .desktop, macOS .command)."""
         import stat
+
         appimage = os.environ.get("APPIMAGE", "").strip()
         editor_py = Path(__file__).resolve().parent / "editor.py"
 
@@ -3457,10 +4429,21 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 desk_dir = Path.home() / "Desktop"
                 try:
                     ps = subprocess.run(
-                        ["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
-                        capture_output=True, text=True, timeout=4,
+                        [
+                            "powershell",
+                            "-NoProfile",
+                            "-Command",
+                            "[Environment]::GetFolderPath('Desktop')",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=4,
                     )
-                    if ps.returncode == 0 and ps.stdout.strip() and Path(ps.stdout.strip()).is_dir():
+                    if (
+                        ps.returncode == 0
+                        and ps.stdout.strip()
+                        and Path(ps.stdout.strip()).is_dir()
+                    ):
                         desk_dir = Path(ps.stdout.strip())
                 except Exception:
                     pass
@@ -3477,49 +4460,90 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 workdir = str(editor_py.parent)
             ps_script = (
                 "$ws = New-Object -ComObject WScript.Shell; "
-                f"$s = $ws.CreateShortcut('{str(lnk_path).replace(chr(39), chr(39)*2)}'); "
-                f"$s.TargetPath = '{target_exe.replace(chr(39), chr(39)*2)}'; "
-                f"$s.Arguments = '{args_str.replace(chr(39), chr(39)*2)}'; "
-                f"$s.WorkingDirectory = '{workdir.replace(chr(39), chr(39)*2)}'; "
+                f"$s = $ws.CreateShortcut('{str(lnk_path).replace(chr(39), chr(39) * 2)}'); "
+                f"$s.TargetPath = '{target_exe.replace(chr(39), chr(39) * 2)}'; "
+                f"$s.Arguments = '{args_str.replace(chr(39), chr(39) * 2)}'; "
+                f"$s.WorkingDirectory = '{workdir.replace(chr(39), chr(39) * 2)}'; "
                 "$s.Description = 'agemacs'; $s.Save()"
             )
             try:
-                res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True, text=True, timeout=8)
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_script],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                )
                 if res.returncode == 0 and lnk_path.is_file():
                     if not silent:
-                        QMessageBox.information(self, "Desktop Shortcut Created", f"Created Desktop shortcut:\n{lnk_path}")
+                        QMessageBox.information(
+                            self,
+                            "Desktop Shortcut Created",
+                            f"Created Desktop shortcut:\n{lnk_path}",
+                        )
                     return lnk_path
             except Exception:
                 pass
             bat_path = desk_dir / "AgyEditor.bat"
             try:
                 cmd_line = f'"{target_exe}" {args_str}'.strip()
-                bat_path.write_text(f'@echo off\nstart "" {cmd_line} %*\n', encoding="utf-8")
+                bat_path.write_text(
+                    f'@echo off\nstart "" {cmd_line} %*\n', encoding="utf-8"
+                )
                 if not silent:
-                    QMessageBox.information(self, "Desktop Shortcut Created", f"Created Desktop launcher:\n{bat_path}")
+                    QMessageBox.information(
+                        self,
+                        "Desktop Shortcut Created",
+                        f"Created Desktop launcher:\n{bat_path}",
+                    )
                 return bat_path
             except OSError as exc:
                 if not silent:
-                    QMessageBox.warning(self, "Shortcut Error", f"Could not create Desktop shortcut: {exc}")
+                    QMessageBox.warning(
+                        self,
+                        "Shortcut Error",
+                        f"Could not create Desktop shortcut: {exc}",
+                    )
                 return None
 
         if sys.platform == "darwin":
-            desk_dir = Path(target_dir) if target_dir is not None else (Path.home() / "Desktop")
+            desk_dir = (
+                Path(target_dir)
+                if target_dir is not None
+                else (Path.home() / "Desktop")
+            )
             cmd_path = desk_dir / "AgyEditor.command"
             bin_cand = Path(sys.prefix) / "bin" / "agemacs"
-            exec_cmd = f'"{bin_cand}"' if bin_cand.is_file() else f'"{sys.executable}" "{editor_py}"'
+            exec_cmd = (
+                f'"{bin_cand}"'
+                if bin_cand.is_file()
+                else f'"{sys.executable}" "{editor_py}"'
+            )
             try:
-                cmd_path.write_text(f'#!/bin/bash\nexec {exec_cmd} "$@"\n', encoding="utf-8")
-                os.chmod(cmd_path, os.stat(cmd_path).st_mode | stat.S_IXUSR | stat.S_IRUSR)
+                cmd_path.write_text(
+                    f'#!/bin/bash\nexec {exec_cmd} "$@"\n', encoding="utf-8"
+                )
+                os.chmod(
+                    cmd_path, os.stat(cmd_path).st_mode | stat.S_IXUSR | stat.S_IRUSR
+                )
                 if not silent:
-                    QMessageBox.information(self, "Desktop Shortcut Created", f"Created Desktop launcher:\n{cmd_path}")
+                    QMessageBox.information(
+                        self,
+                        "Desktop Shortcut Created",
+                        f"Created Desktop launcher:\n{cmd_path}",
+                    )
                 return cmd_path
             except OSError as exc:
                 if not silent:
-                    QMessageBox.warning(self, "Shortcut Error", f"Could not create Desktop shortcut: {exc}")
+                    QMessageBox.warning(
+                        self,
+                        "Shortcut Error",
+                        f"Could not create Desktop shortcut: {exc}",
+                    )
                 return None
 
-        desk_dir = Path(target_dir) if target_dir is not None else (Path.home() / "Desktop")
+        desk_dir = (
+            Path(target_dir) if target_dir is not None else (Path.home() / "Desktop")
+        )
         if not desk_dir.is_dir():
             desk_dir = Path.home()
         bin_cand = Path(sys.prefix) / "bin" / "agemacs"
@@ -3538,19 +4562,30 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         desktop_file = desk_dir / "agemacs.desktop"
         try:
             desktop_file.write_text(content, encoding="utf-8")
-            os.chmod(desktop_file, os.stat(desktop_file).st_mode | stat.S_IXUSR | stat.S_IRUSR)
+            os.chmod(
+                desktop_file,
+                os.stat(desktop_file).st_mode | stat.S_IXUSR | stat.S_IRUSR,
+            )
             if target_dir is None:
                 app_menu_dir = Path.home() / ".local" / "share" / "applications"
                 app_menu_dir.mkdir(parents=True, exist_ok=True)
                 menu_file = app_menu_dir / "agemacs.desktop"
                 menu_file.write_text(content, encoding="utf-8")
-                os.chmod(menu_file, os.stat(menu_file).st_mode | stat.S_IXUSR | stat.S_IRUSR)
+                os.chmod(
+                    menu_file, os.stat(menu_file).st_mode | stat.S_IXUSR | stat.S_IRUSR
+                )
             if not silent:
-                QMessageBox.information(self, "Desktop Shortcut Created", f"Created Desktop shortcut:\n{desktop_file}")
+                QMessageBox.information(
+                    self,
+                    "Desktop Shortcut Created",
+                    f"Created Desktop shortcut:\n{desktop_file}",
+                )
             return desktop_file
         except OSError as exc:
             if not silent:
-                QMessageBox.warning(self, "Shortcut Error", f"Could not create Desktop shortcut: {exc}")
+                QMessageBox.warning(
+                    self, "Shortcut Error", f"Could not create Desktop shortcut: {exc}"
+                )
             return None
 
     def open_terminal_pane(self) -> TerminalPane:
@@ -3561,8 +4596,18 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             + (1 if not self.pdf_preview.isHidden() else 0)
             + (1 if not self.md_preview.isHidden() else 0)
         )
-        orientation = Qt.Orientation.Horizontal if visible_count == 1 else Qt.Orientation.Vertical
-        cur_ed = self.editor if self.editor in self.panes else (self.focusWidget() if self.focusWidget() in self.panes else self.panes[0])
+        orientation = (
+            Qt.Orientation.Horizontal if visible_count == 1 else Qt.Orientation.Vertical
+        )
+        cur_ed = (
+            self.editor
+            if self.editor in self.panes
+            else (
+                self.focusWidget()
+                if self.focusWidget() in self.panes
+                else self.panes[0]
+            )
+        )
         cur_pane = self._pane_for_editor(cur_ed) or self._active_pane()
         parent_splitter = cur_pane.parentWidget()
         if isinstance(parent_splitter, QSplitter):
@@ -3572,7 +4617,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 term.show()
                 parent_splitter.setSizes([1000, 1000])
             elif parent_splitter.orientation() == orientation:
-                parent_splitter.insertWidget(parent_splitter.indexOf(cur_pane) + 1, term)
+                parent_splitter.insertWidget(
+                    parent_splitter.indexOf(cur_pane) + 1, term
+                )
                 term.show()
                 parent_splitter.setSizes([1000] * parent_splitter.count())
             else:
@@ -3628,7 +4675,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                     return ed
             if right_pane.tab_bar.count() == 1:
                 ed0 = right_pane.current_editor()
-                if ed0 is not None and getattr(ed0, "_file_path", None) is None and not ed0.document().isModified() and not ed0.toPlainText():
+                if (
+                    ed0 is not None
+                    and getattr(ed0, "_file_path", None) is None
+                    and not ed0.document().isModified()
+                    and not ed0.toPlainText()
+                ):
                     ed0._scratch_run_key = scratch_key
                     right_pane.tab_bar.setTabText(0, title or "Output")
                     right_pane.update_header()
@@ -3640,7 +4692,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             new_ed.set_mode(src_ed.mode)
             new_ed.set_theme(self._theme)
             new_ed.set_editor_font(src_ed.font())
-            new_ed.highlighter = AgyHighlighter(new_ed.document(), theme_name=self._theme)
+            new_ed.highlighter = AgyHighlighter(
+                new_ed.document(), theme_name=self._theme
+            )
             self._connect_editor_signals(new_ed)
             right_pane.add_editor(new_ed, title or "Output")
             self._sync_panes_list()
@@ -3651,7 +4705,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         resolved_out = output_file.resolve() if output_file.exists() else output_file
         for idx, ed in enumerate(right_pane.editors()):
             efp = getattr(ed, "_file_path", None)
-            if efp is not None and (efp.resolve() if efp.exists() else efp) == resolved_out:
+            if (
+                efp is not None
+                and (efp.resolve() if efp.exists() else efp) == resolved_out
+            ):
                 right_pane.tab_bar.setCurrentIndex(idx)
                 right_pane.update_header()
                 if title:
@@ -3660,7 +4717,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         if right_pane.tab_bar.count() == 1:
             ed0 = right_pane.current_editor()
-            if ed0 is not None and getattr(ed0, "_file_path", None) is None and not ed0.document().isModified() and not ed0.toPlainText():
+            if (
+                ed0 is not None
+                and getattr(ed0, "_file_path", None) is None
+                and not ed0.document().isModified()
+                and not ed0.toPlainText()
+            ):
                 ed0._file_path = output_file
                 if hasattr(ed0, "highlighter"):
                     ed0.highlighter.set_extension(output_file.suffix)
@@ -3687,20 +4749,34 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def _on_minibuffer_run(self, cmd: str) -> None:
         cwd = str(self.current_file.parent) if self.current_file else str(Path.cwd())
         try:
-            res = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=15)
+            res = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=15,
+            )
             output = (res.stdout or "") + (res.stderr or "")
             if not output.strip():
-                self.statusBar().showMessage(f"Command exited ({res.returncode}): {cmd}", 3000)
+                self.statusBar().showMessage(
+                    f"Command exited ({res.returncode}): {cmd}", 3000
+                )
             else:
                 out_pane = self._get_or_create_right_pane()
                 out_pane.setPlainText(f"$ {cmd}\n{output}")
-                self.statusBar().showMessage(f"Command finished ({res.returncode})", 3000)
+                self.statusBar().showMessage(
+                    f"Command finished ({res.returncode})", 3000
+                )
         except Exception as exc:
             self.statusBar().showMessage(f"Command error: {exc}", 3000)
         self.editor.setFocus()
 
     def open_file_minibuffer(self) -> None:
-        start_dir = str(self.current_file.parent if self.current_file else Path.cwd()) + os.sep
+        start_dir = (
+            str(self.current_file.parent if self.current_file else Path.cwd()) + os.sep
+        )
         self.minibuffer.ask("Find file:", start_dir, self._on_minibuffer_open)
 
     def _on_minibuffer_open(self, path: str) -> None:
@@ -3708,7 +4784,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.editor.setFocus()
 
     def save_file_as_minibuffer(self) -> None:
-        initial = str(self.current_file) if self.current_file else str(Path.cwd()) + os.sep
+        initial = (
+            str(self.current_file) if self.current_file else str(Path.cwd()) + os.sep
+        )
         self.minibuffer.ask("Write file:", initial, self._on_minibuffer_save_as)
 
     def _on_minibuffer_save_as(self, path: str) -> None:
@@ -3768,7 +4846,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             new_ed.set_mode(self.editor.mode)
             new_ed.set_theme(self._theme)
             new_ed.set_editor_font(self.editor.font())
-            new_ed.highlighter = AgyHighlighter(new_ed.document(), theme_name=self._theme)
+            new_ed.highlighter = AgyHighlighter(
+                new_ed.document(), theme_name=self._theme
+            )
             self._connect_editor_signals(new_ed)
             pane.add_editor(new_ed, p.name)
             self.editor = new_ed
@@ -3787,7 +4867,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 self.editor.highlighter.rehighlight()
             else:
                 ext = p.suffix
-                if not ext and p.name.upper() in ("POSCAR", "CONTCAR", "INCAR", "KPOINTS"):
+                if not ext and p.name.upper() in (
+                    "POSCAR",
+                    "CONTCAR",
+                    "INCAR",
+                    "KPOINTS",
+                ):
                     ext = f".{p.name.lower()}"
                 self.editor.highlighter.set_extension(ext)
         self.editor._is_tex = p.suffix.lower() == ".tex"
@@ -3812,6 +4897,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     @staticmethod
     def _disk_sig(p: Path) -> str | None:
         import hashlib
+
         try:
             return hashlib.sha256(p.read_bytes()).hexdigest()
         except OSError:
@@ -3827,7 +4913,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             if not hasattr(self, "_disk_text"):
                 self._disk_text = {}
             try:
-                self._disk_text[str(Path(p).resolve())] = Path(p).read_text(encoding="utf-8")
+                self._disk_text[str(Path(p).resolve())] = Path(p).read_text(
+                    encoding="utf-8"
+                )
             except (OSError, UnicodeDecodeError):
                 pass
 
@@ -3835,11 +4923,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         """Turn the buffer into new_text with minimal edits (one undo step). The edits go
         through the normal typing path, so live collaborators receive them as deltas."""
         from textmerge import char_edits
+
         doc = self.editor.document()
         cur = self.editor.textCursor()
         cur.beginEditBlock()
         try:
-            for pos, removed, inserted in char_edits(self.editor.toPlainText(), new_text):
+            for pos, removed, inserted in char_edits(
+                self.editor.toPlainText(), new_text
+            ):
                 cur.setPosition(pos)
                 cur.setPosition(pos + removed, cur.MoveMode.KeepAnchor)
                 cur.insertText(inserted)
@@ -3855,6 +4946,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         """Merge a changed file on disk into the open buffer (Overleaf-like, no dialog).
         Disk wins where both changed the same lines; the buffer is then backed up."""
         from textmerge import merge3
+
         try:
             disk = p.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -3877,7 +4969,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self._update_title()
         if backup is not None:
             self.statusBar().showMessage(
-                f"{p.name} changed on disk; merged (same lines edited: disk kept, yours saved as {backup.name})", 10000)
+                f"{p.name} changed on disk; merged (same lines edited: disk kept, yours saved as {backup.name})",
+                10000,
+            )
         else:
             self.statusBar().showMessage(f"Merged changes to {p.name} from disk", 3000)
         return True
@@ -3916,7 +5010,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         # Our own saves are recognised by content hash (_remember_disk), not a time window,
         # so an agent writing right after a save is not missed.
         p = Path(path)
-        if not p.exists() or self.current_file is None or Path(path).resolve() != self.current_file.resolve():
+        if (
+            not p.exists()
+            or self.current_file is None
+            or Path(path).resolve() != self.current_file.resolve()
+        ):
             return
         if not self._disk_changed_externally(p):
             return
@@ -3938,7 +5036,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             QMessageBox.critical(self, "Error", f"Could not read file:\n{exc}")
             return
         cur_lines = self.editor.toPlainText().splitlines()
-        diff = "\n".join(difflib.unified_diff(other_lines, cur_lines, fromfile=Path(other).name, tofile="Current", lineterm=""))
+        diff = "\n".join(
+            difflib.unified_diff(
+                other_lines,
+                cur_lines,
+                fromfile=Path(other).name,
+                tofile="Current",
+                lineterm="",
+            )
+        )
         if len(self.panes) == 1:
             self.split_pane(Qt.Orientation.Horizontal)
         self.panes[-1].setPlainText(diff or "No differences.")
@@ -3968,7 +5074,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def save_file(self) -> bool:
         if self.current_file is None:
             return self.save_file_as()
-        if self.current_file.exists() and self._disk_changed_externally(self.current_file):
+        if self.current_file.exists() and self._disk_changed_externally(
+            self.current_file
+        ):
             # Someone else (an AI agent, another editor) changed the file: merge, then save.
             if not self._merge_from_disk(self.current_file):
                 return False
@@ -3989,7 +5097,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         rel = self._project_rel(self.current_file)
         if rel:
             self.project_sync.upload_now(rel)
-        if self.act_auto_compile.isChecked() and self.current_file.suffix.lower() == ".tex":
+        if (
+            self.act_auto_compile.isChecked()
+            and self.current_file.suffix.lower() == ".tex"
+        ):
             self.tex_compile_and_view(_from_auto=True)
         return True
 
@@ -4000,7 +5111,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         elif self.collab.is_connected() and self.collab.room:
             r = self.collab.room
             default_dir = r if "." in r else f"{r}.tex"
-        elif "\\documentclass" in self.editor.toPlainText() or "\\begin{document}" in self.editor.toPlainText():
+        elif (
+            "\\documentclass" in self.editor.toPlainText()
+            or "\\begin{document}" in self.editor.toPlainText()
+        ):
             default_dir = "document.tex"
         path, _ = QFileDialog.getSaveFileName(self, "Save File As", default_dir)
         if not path:
@@ -4010,7 +5124,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.editor.highlighter.set_extension(self.current_file.suffix)
         return self.save_file()
 
-    def _run_in_terminal_or_open(self, cmd: str, track_collab_term: bool = False) -> None:
+    def _run_in_terminal_or_open(
+        self, cmd: str, track_collab_term: bool = False
+    ) -> None:
         if sys.platform == "win32":
             subprocess.Popen(["cmd", "/k", cmd])
             return
@@ -4082,12 +5198,24 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 known.append(r_str)
                 self._known_shared_projects = known
         server = info["server"] or getattr(self, "_last_collab_host", "")
-        short_srv = server.replace("wss://", "").replace("ws://", "").split("/")[0] if server else "relay"
+        short_srv = (
+            server.replace("wss://", "").replace("ws://", "").split("/")[0]
+            if server
+            else "relay"
+        )
 
         from collab_project import unpushed_files
 
-        dirty = unpushed_files(info["root"], info["state"]) if info["kind"] == "project" else []
-        if self.editor.document().isModified() and self.current_file and self.current_file.name not in dirty:
+        dirty = (
+            unpushed_files(info["root"], info["state"])
+            if info["kind"] == "project"
+            else []
+        )
+        if (
+            self.editor.document().isModified()
+            and self.current_file
+            and self.current_file.name not in dirty
+        ):
             dirty.append(self.current_file.name)
         has_changes = bool(dirty)
 
@@ -4126,14 +5254,22 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             warn_tag = " · ⚠ Unpushed edits" if dirty else ""
             online_names = getattr(self, "_offline_online_users", {}).get(proj_name, [])
             if online_names:
-                preview_names = ", ".join(online_names[:3]) + ("…" if len(online_names) > 3 else "")
+                preview_names = ", ".join(online_names[:3]) + (
+                    "…" if len(online_names) > 3 else ""
+                )
                 online_tag = f" · 👤 {len(online_names)} online: {preview_names}"
             else:
                 online_tag = ""
-            self.shared_banner_label.setText(f"<b>☁ Shared: {proj_name}</b> (Offline{online_tag}{warn_tag})")
+            self.shared_banner_label.setText(
+                f"<b>☁ Shared: {proj_name}</b> (Offline{online_tag}{warn_tag})"
+            )
             tip = (
                 f"Shared project '{proj_name}' (Offline · {short_srv}).\n"
-                + (f"Currently online: {', '.join(online_names)}\n" if online_names else "")
+                + (
+                    f"Currently online: {', '.join(online_names)}\n"
+                    if online_names
+                    else ""
+                )
                 + (f"Unpushed local changes: {', '.join(dirty[:5])}\n" if dirty else "")
                 + "Click Join to collaborate live, and push local changes when finished to avoid version conflicts."
             )
@@ -4157,8 +5293,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         # Match the active theme; the live/offline colour is only a thin accent (left edge + label).
         from codeeditor import THEMES as _THEMES
+
         t = _THEMES.get(getattr(self, "_theme", "dark"), _THEMES["dark"])
-        tbg, tfg, panel, hover, muted = t["bg"], t["fg"], t["gutter_bg"], t["sel_bg"], t["gutter_fg"]
+        tbg, tfg, panel, hover, muted = (
+            t["bg"],
+            t["fg"],
+            t["gutter_bg"],
+            t["sel_bg"],
+            t["gutter_fg"],
+        )
         banner.setStyleSheet(
             f"#SharedDocBanner {{ background-color: {panel}; border: 1px solid {hover}; "
             f"border-left: 3px solid {bdr}; border-radius: 5px; }}"
@@ -4194,13 +5337,18 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.project_sync.start(server, info["project"], info["root"], user)
             self._connect_collab_with(server, info["room"], user)
         else:
-            self._connect_collab_with(server, info["room"] or self.current_file.name, user)
+            self._connect_collab_with(
+                server, info["room"] or self.current_file.name, user
+            )
         self._update_shared_doc_banner()
 
     def toggle_live_region_compile(self, checked: bool) -> None:
         """Toggle automatic re-compilation of the current LaTeX section/pinned region on typing pause."""
         enabled = bool(checked)
-        if hasattr(self, "act_live_region") and self.act_live_region.isChecked() != enabled:
+        if (
+            hasattr(self, "act_live_region")
+            and self.act_live_region.isChecked() != enabled
+        ):
             self.act_live_region.setChecked(enabled)
         if hasattr(self, "live_section_button"):
             if self.live_section_button.isChecked() != enabled:
@@ -4226,7 +5374,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def _on_live_region_tick(self) -> None:
         if getattr(self, "act_live_region", None) and self.act_live_region.isChecked():
-            if self.current_file and self.current_file.suffix.lower() in (".tex", ".ltx", ".dtx"):
+            if self.current_file and self.current_file.suffix.lower() in (
+                ".tex",
+                ".ltx",
+                ".dtx",
+            ):
                 self.tex_compile_current_region()
 
     def set_periodic_auto_compile(self, minutes: int) -> None:
@@ -4238,10 +5390,17 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.statusBar().showMessage("Periodic auto-compile disabled", 2500)
         else:
             self._periodic_compile_timer.start(minutes * 60 * 1000)
-            self.statusBar().showMessage(f"Periodic auto-compile set to every {minutes} min (local only, no auto-push)", 3500)
+            self.statusBar().showMessage(
+                f"Periodic auto-compile set to every {minutes} min (local only, no auto-push)",
+                3500,
+            )
 
     def _on_periodic_compile_tick(self) -> None:
-        if self.current_file and self.current_file.suffix.lower() in (".tex", ".ltx", ".dtx"):
+        if self.current_file and self.current_file.suffix.lower() in (
+            ".tex",
+            ".ltx",
+            ".dtx",
+        ):
             if self.editor.document().isModified():
                 self.save_file()
             self.tex_compile_and_view(_from_auto=True)
@@ -4269,7 +5428,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if self.project_sync.is_active():
             self.project_sync.push_local_changes()
             self._update_shared_doc_banner()
-            self.statusBar().showMessage("Compiled & auto-pushed changes to shared project", 4000)
+            self.statusBar().showMessage(
+                "Compiled & auto-pushed changes to shared project", 4000
+            )
         else:
             self.collab_push_current_shared()
 
@@ -4285,12 +5446,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         info = self._shared_info_for_path(self.current_file)
         if info is not None:
             self.collab_join_current_shared()
+
             def _finish_push() -> None:
                 if self.project_sync.is_active():
                     self.project_sync.push_local_changes()
                     self._update_shared_doc_banner()
+
             QTimer.singleShot(1200, _finish_push)
-            self.statusBar().showMessage("Joining shared project to push local changes...", 4000)
+            self.statusBar().showMessage(
+                "Joining shared project to push local changes...", 4000
+            )
 
     def _save_collab_prefs(self, host_port: str, room: str, user: str) -> None:
         self._last_collab_host = host_port
@@ -4305,7 +5470,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             links[key] = {
                 "server": host_port,
                 "room": room,
-                "project": (self._collab_project or {}).get("id", "") if getattr(self, "_collab_project", None) else "",
+                "project": (self._collab_project or {}).get("id", "")
+                if getattr(self, "_collab_project", None)
+                else "",
             }
             self._collab_file_links = links
         try:
@@ -4346,7 +5513,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             if hasattr(self, "presence_bar") and not getattr(self, "_following", False):
                 self._doc_users = []
                 self.presence_bar.set_users([])
-            self.collab_button.setToolTip("Click for Collab connection info or Quick Connect")
+            self.collab_button.setToolTip(
+                "Click for Collab connection info or Quick Connect"
+            )
             if hasattr(self, "editor"):
                 self.editor.clear_remote_cursors()
         self._sync_collab_menu_state()
@@ -4356,7 +5525,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if not hasattr(self, "act_collab_disc"):
             return
         connected = self.collab.is_connected() or self.project_sync.is_active()
-        lan_running = bool(getattr(self, "_collab_proc", None) and self._collab_proc.poll() is None)
+        lan_running = bool(
+            getattr(self, "_collab_proc", None) and self._collab_proc.poll() is None
+        )
         invite = getattr(self, "_active_collab_invite", "").strip()
         relay = getattr(self, "_collab_relay_url", "").strip()
         last_room = getattr(self, "_last_collab_room", "").strip()
@@ -4364,14 +5535,19 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.act_collab_disc.setEnabled(connected)
         self.act_collab_stop.setEnabled(lan_running)
         self.act_collab_relay.setText(
-            "Cloud Sharing &Setup (Configured)..." if relay else "Cloud Sharing &Setup (LAN only)..."
+            "Cloud Sharing &Setup (Configured)..."
+            if relay
+            else "Cloud Sharing &Setup (LAN only)..."
         )
         self.act_collab_quick.setText(
-            f"&Reconnect Last Session ({last_room})" if last_room else "&Reconnect Last Session"
+            f"&Reconnect Last Session ({last_room})"
+            if last_room
+            else "&Reconnect Last Session"
         )
 
     def collab_copy_invite(self) -> None:
         from PyQt6.QtWidgets import QApplication
+
         invite = getattr(self, "_active_collab_invite", "").strip()
         if invite:
             QApplication.clipboard().setText(invite)
@@ -4488,7 +5664,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             return local
         return None
 
-    def _on_collab_remote_delta(self, pos: int, removed: int, added: str, sender: str, line: int, col: int) -> None:
+    def _on_collab_remote_delta(
+        self, pos: int, removed: int, added: str, sender: str, line: int, col: int
+    ) -> None:
         self._applying_remote = True
         try:
             doc = self.editor.document()
@@ -4498,7 +5676,10 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             safe_pos = max(0, min(pos, doc.characterCount() - 1))
             edit_c.setPosition(safe_pos)
             if removed > 0:
-                edit_c.setPosition(min(safe_pos + removed, doc.characterCount() - 1), edit_c.MoveMode.KeepAnchor)
+                edit_c.setPosition(
+                    min(safe_pos + removed, doc.characterCount() - 1),
+                    edit_c.MoveMode.KeepAnchor,
+                )
             edit_c.insertText(added)
             if cur_pos > safe_pos:
                 cur_pos = max(safe_pos, cur_pos + len(added) - removed)
@@ -4521,7 +5702,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self.collab.send_cursor(c.blockNumber() + 1, c.positionInBlock() + 1)
             rel = self._project_rel(self.current_file)
             if rel:
-                self.project_sync.send_focus(rel, c.blockNumber() + 1, c.positionInBlock() + 1)
+                self.project_sync.send_focus(
+                    rel, c.blockNumber() + 1, c.positionInBlock() + 1
+                )
 
     def _on_collab_remote_cursor(self, sender: str, line: int, col: int) -> None:
         self.editor.set_remote_cursor(sender, line, col)
@@ -4712,6 +5895,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def _collab_backup(self, text: str, label: str) -> Path | None:
         """Save text that is about to be replaced, next to the document (never shared)."""
         import time as _time
+
         stamp = _time.strftime("%Y%m%d-%H%M%S")
         f = self.current_file
         if f is not None:
@@ -4730,7 +5914,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if not proj or path is None or not self.project_sync.is_active():
             return None
         try:
-            return Path(path).resolve().relative_to(Path(proj["root"]).resolve()).as_posix()
+            return (
+                Path(path)
+                .resolve()
+                .relative_to(Path(proj["root"]).resolve())
+                .as_posix()
+            )
         except ValueError:
             return None
 
@@ -4743,11 +5932,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if not meta.get("ts") or meta.get("ts", 0) <= self.collab.last_sync_ts:
             return False
         import hashlib
+
         try:
             disk = self.current_file.read_bytes()
         except OSError:
             return False
-        return hashlib.sha256(disk).hexdigest() == meta.get("sha") and disk.decode("utf-8", "replace") != server_text
+        return (
+            hashlib.sha256(disk).hexdigest() == meta.get("sha")
+            and disk.decode("utf-8", "replace") != server_text
+        )
 
     def _collab_follow_current_file(self) -> None:
         """In a shared project, keep the live document room on the file being edited."""
@@ -4757,6 +5950,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if not rel or rel == self._collab_followed_rel and self.collab.is_connected():
             return
         from collab_project import TEXT_EXT
+
         if Path(rel).suffix.lower() not in TEXT_EXT:
             return
         self._following = True
@@ -4772,10 +5966,21 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             self._collab_server_text = None
             self.editor.clear_remote_cursors()
             if CollabClient.is_ws_target(server):
-                self.collab.connect_to_target(f"{server}/{room}", room, self._collab_user(), self.editor.toPlainText())
+                self.collab.connect_to_target(
+                    f"{server}/{room}",
+                    room,
+                    self._collab_user(),
+                    self.editor.toPlainText(),
+                )
             else:
                 host, _, port = server.partition(":")
-                self.collab.connect_to_room(host, int(port) if port.isdigit() else 8765, room, self._collab_user(), self.editor.toPlainText())
+                self.collab.connect_to_room(
+                    host,
+                    int(port) if port.isdigit() else 8765,
+                    room,
+                    self._collab_user(),
+                    self.editor.toPlainText(),
+                )
             self.project_sync.send_focus(rel, 1, 1)
         finally:
             self._following = False
@@ -4789,7 +5994,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             for i in range(pane.stack.count()):
                 ed = pane.stack.widget(i)
                 fp = getattr(ed, "_file_path", None)
-                if fp and Path(fp).resolve() == path.resolve() and not ed.document().isModified() and rel not in self.project_sync.live_paths:
+                if (
+                    fp
+                    and Path(fp).resolve() == path.resolve()
+                    and not ed.document().isModified()
+                    and rel not in self.project_sync.live_paths
+                ):
                     try:
                         ed.setPlainText(path.read_text(encoding="utf-8"))
                         ed.document().setModified(False)
@@ -4801,7 +6011,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         own = {self.collab.cid, self.project_sync.client.cid}
         seen, out = set(), []
         for u in users:
-            if u.get("cid") in own or (not u.get("cid") and u.get("name") == self.collab.username):
+            if u.get("cid") in own or (
+                not u.get("cid") and u.get("name") == self.collab.username
+            ):
                 continue
             key = u.get("cid") or u.get("name")
             if key in seen:
@@ -4818,7 +6030,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         dirty: list[str] = []
         if info is not None and info["kind"] == "project":
             dirty = unpushed_files(info["root"], info["state"])
-        if hasattr(self, "editor") and self.editor.document().isModified() and self.current_file is not None:
+        if (
+            hasattr(self, "editor")
+            and self.editor.document().isModified()
+            and self.current_file is not None
+        ):
             name = self.current_file.name
             if name not in dirty:
                 dirty.append(name)
@@ -4827,7 +6043,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def _on_project_presence(self, users: list) -> None:
         self._proj_users = self._visible_collaborators(users)
         self._refresh_presence()
-        cur_names = {str(u.get("name", "")).strip() for u in self._proj_users if u.get("name")}
+        cur_names = {
+            str(u.get("name", "")).strip() for u in self._proj_users if u.get("name")
+        }
         prev = getattr(self, "_known_project_users", set())
         new_names = sorted(n for n in (cur_names - prev) if n)
         self._known_project_users = cur_names
@@ -4839,7 +6057,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 who = ", ".join(new_names)
                 files_str = ", ".join(dirty[:5])
                 self.statusBar().showMessage(
-                    f"⚠ {who} joined while you have unpushed changes ({files_str}) — push now to sync!", 8000
+                    f"⚠ {who} joined while you have unpushed changes ({files_str}) — push now to sync!",
+                    8000,
                 )
                 if not getattr(self, "_suppress_sync_dialogs", False):
                     box = QMessageBox(self)
@@ -4853,7 +6072,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                         "An alert has been sent to all collaborators asking them to wait until synchronization finishes.\n\n"
                         "Click 'Push Now' to upload your changes immediately and avoid version conflicts."
                     )
-                    btn_push = box.addButton("↑ Push Now", QMessageBox.ButtonRole.AcceptRole)
+                    btn_push = box.addButton(
+                        "↑ Push Now", QMessageBox.ButtonRole.AcceptRole
+                    )
                     box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
                     box.exec()
                     if box.clickedButton() is btn_push:
@@ -4862,7 +6083,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def _on_project_sync_alert(self, msg: dict) -> None:
         """Handle broadcast sync_alert messages from collaborators (hold / synced)."""
         sender = str(msg.get("user") or "A collaborator")
-        my_name = getattr(self.project_sync.client, "username", "") or self._collab_user()
+        my_name = (
+            getattr(self.project_sync.client, "username", "") or self._collab_user()
+        )
         if sender == my_name:
             return
         action = str(msg.get("action") or "")
@@ -4870,7 +6093,8 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         files_str = ", ".join(files[:5]) if files else "the shared project"
         if action == "hold":
             self.statusBar().showMessage(
-                f"⚠ WAIT: {sender} has unpushed changes in {files_str} — wait for sync before editing!", 10000
+                f"⚠ WAIT: {sender} has unpushed changes in {files_str} — wait for sync before editing!",
+                10000,
             )
             if not getattr(self, "_suppress_sync_dialogs", False):
                 QMessageBox.warning(
@@ -4881,15 +6105,22 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 )
         elif action == "synced":
             self.statusBar().showMessage(
-                f"✓ {sender} finished pushing changes ({files_str}) — safe to edit!", 6000
+                f"✓ {sender} finished pushing changes ({files_str}) — safe to edit!",
+                6000,
             )
 
     def _refresh_presence(self) -> None:
         """Project-room users plus doc-room-only users (e.g. older agemacs clients)."""
-        proj = list(getattr(self, "_proj_users", []) if self.project_sync.is_active() else [])
-        keys = {u.get("cid") or u.get("name") for u in proj} | {u.get("name") for u in proj}
+        proj = list(
+            getattr(self, "_proj_users", []) if self.project_sync.is_active() else []
+        )
+        keys = {u.get("cid") or u.get("name") for u in proj} | {
+            u.get("name") for u in proj
+        }
         for u in getattr(self, "_doc_users", []):
-            if (u.get("cid") or u.get("name")) not in keys and u.get("name") not in keys:
+            if (u.get("cid") or u.get("name")) not in keys and u.get(
+                "name"
+            ) not in keys:
                 proj.append(u)
         self._collab_users = proj
         self.presence_bar.set_users(proj)
@@ -4908,7 +6139,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                     u["path"] = rel
                 break
         else:
-            users.append({"cid": "", "name": sender, "path": rel, "line": line, "col": col})
+            users.append(
+                {"cid": "", "name": sender, "path": rel, "line": line, "col": col}
+            )
             self.statusBar().showMessage(f"Collab: {sender} connected", 3000)
         self._doc_users = users
         self._refresh_presence()
@@ -4916,8 +6149,12 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
     def _on_collab_message(self, msg: dict) -> None:
         if msg.get("type") != "presence":
             return
-        prev_names = {str(u.get("name")) for u in getattr(self, "_doc_users", []) if u.get("name")}
-        users = self._visible_collaborators([u for u in msg.get("users", []) if isinstance(u, dict)])
+        prev_names = {
+            str(u.get("name")) for u in getattr(self, "_doc_users", []) if u.get("name")
+        }
+        users = self._visible_collaborators(
+            [u for u in msg.get("users", []) if isinstance(u, dict)]
+        )
         names = {u.get("name") for u in users}
         for gone in [n for n in list(self.editor._remote_cursors) if n not in names]:
             self.editor._remote_cursors.pop(gone, None)
@@ -4927,21 +6164,33 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             u["path"] = rel  # doc-room users are always in this document
         self._doc_users = users
         self._refresh_presence()
-        joined = [str(u.get("name")) for u in users if u.get("name") and str(u.get("name")) not in prev_names]
+        follow_name = getattr(self, "_follow_collaborator_name", "")
+        if follow_name:
+            for u in getattr(self, "_doc_users", []) + getattr(self, "_proj_users", []):
+                if str(u.get("name", "")) == follow_name:
+                    self._follow_collaborator_step(u)
+                    break
+        joined = [
+            str(u.get("name"))
+            for u in users
+            if u.get("name") and str(u.get("name")) not in prev_names
+        ]
         if joined:
             self.statusBar().showMessage(f"Collab: {', '.join(joined)} connected", 3000)
 
-    def _jump_to_collaborator(self, user: dict) -> None:
+    def _follow_collaborator_step(self, user: dict) -> tuple[int, int]:
         name = str(user.get("name", ""))
         line, col = int(user.get("line") or 1), int(user.get("col") or 1)
         proj = getattr(self, "_collab_project", None)
         rel = str(user.get("path") or "")
-        cur_rel = self._project_rel(self.current_file) if proj else (self.collab.path or "")
+        cur_rel = (
+            self._project_rel(self.current_file) if proj else (self.collab.path or "")
+        )
         if proj and rel and rel != cur_rel:
             target = Path(proj["root"]) / rel
             if target.exists():
                 self.open_file(str(target), line=line)
-                return
+                return line, col
         live = self.editor._remote_cursors.get(name)
         if live:
             line, col = live
@@ -4951,13 +6200,26 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         c.setPosition(block.position() + max(0, min(col - 1, block.length() - 1)))
         self.editor.setTextCursor(c)
         self.editor.centerCursor()
+        return line, col
+
+    def _jump_to_collaborator(self, user: dict) -> None:
+        name = str(user.get("name", ""))
+        if getattr(self, "_follow_collaborator_name", "") == name and name:
+            self._follow_collaborator_name = ""
+            self.statusBar().showMessage(f"Stopped following {name}", 3000)
+            return
+        self._follow_collaborator_name = name
+        line, col = self._follow_collaborator_step(user)
         self.editor.setFocus()
-        self.statusBar().showMessage(f"Jumped to {name} (Ln {line}, Col {col})", 3000)
+        self.statusBar().showMessage(
+            f"Following {name} (Ln {line}, Col {col}) — click again to stop", 3000
+        )
 
     def collab_disconnect_all(self) -> None:
         self.project_sync.stop()
         self._collab_project = None
         self._collab_followed_rel = ""
+        self._follow_collaborator_name = ""
         self._active_collab_invite = ""
         self._save_collab_base()
         self.collab.disconnect_room()
@@ -4965,6 +6227,73 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         self.presence_bar.set_users([])
         self._sync_collab_menu_state()
         self._update_shared_doc_banner()
+
+    def open_project_settings_dialog(self) -> QDialog:
+        """Open a non-modal dialog to edit per-project `.agemacs.json` settings."""
+        from PyQt6.QtWidgets import QCheckBox, QComboBox, QDialogButtonBox
+        from project_config import load_project_config, save_project_config
+
+        cur = getattr(self, "current_file", None)
+        found_root, cfg = load_project_config(cur)
+        root_dir = found_root or (cur.parent if cur else Path.cwd())
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Project Settings — {root_dir.name}/.agemacs.json")
+        dlg.setModal(False)
+        dlg.resize(420, 200)
+        layout = QVBoxLayout(dlg)
+
+        row_eng = QHBoxLayout()
+        row_eng.addWidget(QLabel("TeX Engine:"))
+        cmb_eng = QComboBox(dlg)
+        cmb_eng.addItem("(Global default)", "")
+        for eng in ("pdflatex", "xelatex", "lualatex"):
+            cmb_eng.addItem(eng, eng)
+        idx = cmb_eng.findData(cfg.get("tex_engine", ""))
+        if idx >= 0:
+            cmb_eng.setCurrentIndex(idx)
+        row_eng.addWidget(cmb_eng, 1)
+        layout.addLayout(row_eng)
+
+        row_main = QHBoxLayout()
+        row_main.addWidget(QLabel("Main .tex file:"))
+        ed_main = QLineEdit(str(cfg.get("tex_main_file", "")), dlg)
+        ed_main.setPlaceholderText("e.g. main.tex (optional)")
+        row_main.addWidget(ed_main, 1)
+        layout.addLayout(row_main)
+
+        chk_build = QCheckBox("Use isolated .build/ output directory", dlg)
+        chk_build.setChecked(bool(cfg.get("tex_use_build_dir", False)))
+        layout.addWidget(chk_build)
+
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Close,
+            dlg,
+        )
+
+        def _save() -> None:
+            new_cfg = dict(cfg)
+            eng_val = cmb_eng.currentData()
+            if eng_val:
+                new_cfg["tex_engine"] = eng_val
+            else:
+                new_cfg.pop("tex_engine", None)
+            main_val = ed_main.text().strip()
+            if main_val:
+                new_cfg["tex_main_file"] = main_val
+            else:
+                new_cfg.pop("tex_main_file", None)
+            new_cfg["tex_use_build_dir"] = bool(chk_build.isChecked())
+            saved_p = save_project_config(root_dir, new_cfg)
+            self.statusBar().showMessage(f"Saved {saved_p}", 3000)
+
+        btns.accepted.connect(_save)
+        btns.rejected.connect(dlg.close)
+        layout.addWidget(btns)
+        self._project_settings_dlg = dlg
+        dlg.show()
+        return dlg
 
     def _prefs_path(self) -> Path:
         if os.name == "nt":
@@ -4982,21 +6311,27 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
         except (OSError, json.JSONDecodeError):
             data = {}
-        data.update({
-            "mode": self.editor.mode,
-            "theme": self._theme,
-            "font_family": self.editor.font().family(),
-            "font_size": self.editor.font().pointSize(),
-            "ui_scale": round(float(getattr(self, "_ui_scale", 1.0)), 2),
-            "pdf_zoom": self._pdf_zoom,
-            "pdf_dpi": int(self._pdf_dpi),
-            "pdf_invert_colors": bool(getattr(self.pdf_preview, "invert_colors", False)),
-            "tex_engine": getattr(self, "_tex_engine", "pdflatex"),
-            "keybindings": getattr(self, "_custom_keybindings", {}),
-            "show_compile_log": bool(getattr(self, "_show_compile_log", False)),
-            "known_shared_projects": list(getattr(self, "_known_shared_projects", [])),
-            "auto_sync_nav": bool(getattr(self, "_auto_sync_nav", True)),
-        })
+        data.update(
+            {
+                "mode": self.editor.mode,
+                "theme": self._theme,
+                "font_family": self.editor.font().family(),
+                "font_size": self.editor.font().pointSize(),
+                "ui_scale": round(float(getattr(self, "_ui_scale", 1.0)), 2),
+                "pdf_zoom": self._pdf_zoom,
+                "pdf_dpi": int(self._pdf_dpi),
+                "pdf_invert_colors": bool(
+                    getattr(self.pdf_preview, "invert_colors", False)
+                ),
+                "tex_engine": getattr(self, "_tex_engine", "pdflatex"),
+                "keybindings": getattr(self, "_custom_keybindings", {}),
+                "show_compile_log": bool(getattr(self, "_show_compile_log", False)),
+                "known_shared_projects": list(
+                    getattr(self, "_known_shared_projects", [])
+                ),
+                "auto_sync_nav": bool(getattr(self, "_auto_sync_nav", True)),
+            }
+        )
         if getattr(self, "_last_collab_host", ""):
             data["collab_host"] = str(self._last_collab_host)
         if getattr(self, "_last_collab_room", ""):
@@ -5023,7 +6358,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         except (OSError, json.JSONDecodeError):
             return
         if isinstance(data.get("keybindings"), dict):
-            self._custom_keybindings = {str(k): str(v) for k, v in data["keybindings"].items()}
+            self._custom_keybindings = {
+                str(k): str(v) for k, v in data["keybindings"].items()
+            }
         if data.get("collab_host"):
             self._last_collab_host = str(data["collab_host"])
         if data.get("collab_room"):
@@ -5031,11 +6368,15 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if data.get("collab_user"):
             self._last_collab_user = str(data["collab_user"])
         if data.get("collab_relay_url"):
-            self._collab_relay_url = CollabClient.normalize_target(str(data["collab_relay_url"]))
+            self._collab_relay_url = CollabClient.normalize_target(
+                str(data["collab_relay_url"])
+            )
         if data.get("mode") in ("standard", "emacs", "vim"):
             self.editor.set_mode(data["mode"])
         if data.get("ui_scale"):
-            self.set_ui_scale(float(data["ui_scale"]), scale_editor=False, remember=False)
+            self.set_ui_scale(
+                float(data["ui_scale"]), scale_editor=False, remember=False
+            )
         if data.get("theme"):
             self.set_theme(data["theme"])
         if data.get("font_family") and data.get("font_size"):
@@ -5050,13 +6391,19 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if data.get("pdf_zoom"):
             self._pdf_zoom = max(0.3, min(3.0, float(data["pdf_zoom"])))
             if hasattr(self.pdf_preview, "zoom_label"):
-                self.pdf_preview.zoom_label.setText(f"{int(round(self._pdf_zoom * 100))}%")
+                self.pdf_preview.zoom_label.setText(
+                    f"{int(round(self._pdf_zoom * 100))}%"
+                )
         if data.get("pdf_dpi") in (150, 200, 300):
             self._pdf_dpi = int(data["pdf_dpi"])
-        if isinstance(data.get("pdf_invert_colors"), bool) and hasattr(self.pdf_preview, "set_invert_colors"):
+        if isinstance(data.get("pdf_invert_colors"), bool) and hasattr(
+            self.pdf_preview, "set_invert_colors"
+        ):
             self.pdf_preview.set_invert_colors(data["pdf_invert_colors"])
         if hasattr(self.pdf_preview, "btn_invert"):
-            self.pdf_preview.btn_invert.toggled.connect(lambda _c: self.save_preferences())
+            self.pdf_preview.btn_invert.toggled.connect(
+                lambda _c: self.save_preferences()
+            )
         if data.get("tex_engine") in ("pdflatex", "xelatex", "lualatex"):
             self.set_tex_engine(data["tex_engine"])
         if isinstance(data.get("auto_sync_nav"), bool):
@@ -5064,14 +6411,24 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if isinstance(data.get("show_compile_log"), bool):
             self.toggle_tex_log_panel(data["show_compile_log"], remember=False)
         if isinstance(data.get("auto_push_on_compile"), bool):
-            self.toggle_auto_push_on_compile(data["auto_push_on_compile"], remember=False)
+            self.toggle_auto_push_on_compile(
+                data["auto_push_on_compile"], remember=False
+            )
         if hasattr(self, "_keybinding_registry"):
             self._apply_all_keybindings()
         self._session_file = data.get("last_file")
         self._session_line = data.get("last_line")
-        self._session_tabs = data.get("session_tabs", []) if isinstance(data.get("session_tabs"), list) else []
+        self._session_tabs = (
+            data.get("session_tabs", [])
+            if isinstance(data.get("session_tabs"), list)
+            else []
+        )
         wg = data.get("window_geometry")
-        if isinstance(wg, list) and len(wg) == 4 and all(isinstance(v, int) for v in wg):
+        if (
+            isinstance(wg, list)
+            and len(wg) == 4
+            and all(isinstance(v, int) for v in wg)
+        ):
             if wg[2] >= 400 and wg[3] >= 300:
                 self.resize(wg[2], wg[3])
         if isinstance(data.get("collab_user"), str) and data["collab_user"].strip():
@@ -5079,7 +6436,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if isinstance(data.get("collab_file_links"), dict):
             self._collab_file_links = dict(data["collab_file_links"])
         if isinstance(data.get("known_shared_projects"), list):
-            self._known_shared_projects = [str(x) for x in data["known_shared_projects"]]
+            self._known_shared_projects = [
+                str(x) for x in data["known_shared_projects"]
+            ]
         else:
             self._known_shared_projects = []
         self._recent_files = data.get("recent_files", [])
@@ -5112,10 +6471,13 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             pass
         if self.collab.is_connected() or self.project_sync.is_active():
             self.statusBar().showMessage(
-                f"Display name set to '{name}' (re-join session to broadcast new name)", 5000
+                f"Display name set to '{name}' (re-join session to broadcast new name)",
+                5000,
             )
         else:
-            self.statusBar().showMessage(f"Collaboration display name set to '{name}'", 4000)
+            self.statusBar().showMessage(
+                f"Collaboration display name set to '{name}'", 4000
+            )
 
     def _discover_shared_projects(self) -> list[dict]:
         """Discover all local shared project folders from saved list, recent files, and collab links."""
@@ -5125,7 +6487,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         default_shared_dir = Path.home() / "agemacs-shared"
         if default_shared_dir.is_dir():
             try:
-                candidates.extend(p for p in sorted(default_shared_dir.iterdir()) if p.is_dir())
+                candidates.extend(
+                    p for p in sorted(default_shared_dir.iterdir()) if p.is_dir()
+                )
             except OSError:
                 pass
         for r in getattr(self, "_known_shared_projects", []):
@@ -5157,22 +6521,36 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             # Pick a sensible entry file to open (.tex -> .md -> any file)
             main_file: Path | None = None
             for pat in ("main.tex", "*.tex", "*.md", "*"):
-                matches = sorted(p for p in root.glob(pat) if p.is_file() and not p.name.startswith("."))
+                matches = sorted(
+                    p
+                    for p in root.glob(pat)
+                    if p.is_file() and not p.name.startswith(".")
+                )
                 if matches:
                     main_file = matches[0]
                     break
-            projects.append({
-                "project": proj_id,
-                "root": root,
-                "server": server,
-                "dirty": dirty,
-                "main_file": main_file,
-            })
+            projects.append(
+                {
+                    "project": proj_id,
+                    "root": root,
+                    "server": server,
+                    "dirty": dirty,
+                    "main_file": main_file,
+                }
+            )
         return projects
 
     def show_shared_projects_dialog(self) -> None:
         """Show a non-modal list of all discovered local shared projects."""
-        from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout
+        from PyQt6.QtWidgets import (
+            QDialog,
+            QHBoxLayout,
+            QLabel,
+            QListWidget,
+            QListWidgetItem,
+            QPushButton,
+            QVBoxLayout,
+        )
         from collab_project import format_project_invite
 
         projects = self._discover_shared_projects()
@@ -5180,18 +6558,28 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         dlg.setWindowTitle("My Shared Projects")
         dlg.resize(600, 360)
         lay = QVBoxLayout(dlg)
-        lay.addWidget(QLabel("Shared projects found on this computer (double-click to open & join live):"))
+        lay.addWidget(
+            QLabel(
+                "Shared projects found on this computer (double-click to open & join live):"
+            )
+        )
 
         lw = QListWidget(dlg)
         for item in projects:
             status = f"⚠ {len(item['dirty'])} unpushed" if item["dirty"] else "Synced"
-            url_str = format_project_invite(item["server"], item["project"]) if item.get("server") else "(no server URL)"
+            url_str = (
+                format_project_invite(item["server"], item["project"])
+                if item.get("server")
+                else "(no server URL)"
+            )
             lbl = f"☁  {item['project']}   [{status}]\n     URL:    {url_str}\n     Folder: {item['root']}"
             li = QListWidgetItem(lbl)
             li.setData(Qt.ItemDataRole.UserRole, item)
             lw.addItem(li)
         if not projects:
-            li = QListWidgetItem("No shared projects found yet. Use Tools → Share Document / Project... or Join Shared Session...")
+            li = QListWidgetItem(
+                "No shared projects found yet. Use Tools → Share Document / Project... or Join Shared Session..."
+            )
             li.setFlags(Qt.ItemFlag.NoItemFlags)
             lw.addItem(li)
         lay.addWidget(lw, 1)
@@ -5217,7 +6605,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 return
             inv = format_project_invite(info["server"], info["project"])
             QApplication.clipboard().setText(inv)
-            self.statusBar().showMessage(f"Copied invite link for {info['project']}", 3500)
+            self.statusBar().showMessage(
+                f"Copied invite link for {info['project']}", 3500
+            )
 
         lw.itemDoubleClicked.connect(lambda _it: _open_selected(join_live=True))
 
@@ -5268,7 +6658,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
     def _send_project_chat(self, text: str) -> None:
         if not self.project_sync.send_chat(text):
-            self.statusBar().showMessage("Join a live shared session to send chat messages", 3500)
+            self.statusBar().showMessage(
+                "Join a live shared session to send chat messages", 3500
+            )
 
     def _on_project_chat_history(self, messages: list) -> None:
         if getattr(self, "_chat_panel", None) is None and messages:
@@ -5295,6 +6687,7 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if not server or not proj:
             return
         import time as _time
+
         now = _time.monotonic()
         last = getattr(self, "_offline_presence_last_poll", {}).get(proj, 0.0)
         if throttled and (now - last) < 25.0:
@@ -5306,7 +6699,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         def _worker() -> None:
             users = fetch_offline_presence(server, proj, timeout=3.0)
-            names = sorted({str(u.get("name", "")).strip() for u in users if u.get("name")})
+            names = sorted(
+                {str(u.get("name", "")).strip() for u in users if u.get("name")}
+            )
             self._offline_presence_ready.emit(proj, names)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -5332,7 +6727,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
 
         dock = QDockWidget("Comments", self)
         panel = CommentsPanel(dock)
-        panel.set_author_provider(lambda: getattr(self, "_collab_username", "") or os.getenv("USER", "User"))
+        panel.set_author_provider(
+            lambda: getattr(self, "_collab_username", "") or os.getenv("USER", "User")
+        )
         panel.jump_requested.connect(self._jump_to_comment)
         panel.threads_changed.connect(self._refresh_comment_highlights)
         dock.setWidget(panel)
@@ -5342,7 +6739,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         panel.set_root(self._comments_root())
         return dock
 
-    def _jump_to_comment(self, rel_file: str, line: int, start: int = -1, end: int = -1) -> None:
+    def _jump_to_comment(
+        self, rel_file: str, line: int, start: int = -1, end: int = -1
+    ) -> None:
         root = self._comments_root()
         if root and rel_file:
             target = (root / rel_file).resolve()
@@ -5373,7 +6772,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             dock.raise_()
 
     def _refresh_comment_highlights(self) -> None:
-        if not hasattr(self, "editor") or not hasattr(self.editor, "set_comment_highlights"):
+        if not hasattr(self, "editor") or not hasattr(
+            self.editor, "set_comment_highlights"
+        ):
             return
         panel = getattr(self, "_comments_panel", None)
         cur_file = getattr(self, "current_file", None)
@@ -5382,7 +6783,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             return
         root = self._comments_root()
         try:
-            rel_file = str(Path(cur_file).relative_to(root)) if root else Path(cur_file).name
+            rel_file = (
+                str(Path(cur_file).relative_to(root)) if root else Path(cur_file).name
+            )
         except ValueError:
             rel_file = Path(cur_file).name
         ranges: list[tuple[int, int, int]] = []
@@ -5391,12 +6794,16 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                 continue
             if t.get("file") != rel_file:
                 continue
-            ranges.append((int(t.get("line", 1)), int(t.get("start", -1)), int(t.get("end", -1))))
+            ranges.append(
+                (int(t.get("line", 1)), int(t.get("start", -1)), int(t.get("end", -1)))
+            )
         self.editor.set_comment_highlights(ranges)
 
     def add_comment_at_cursor(self) -> None:
         if not getattr(self, "current_file", None):
-            self.statusBar().showMessage("Open or save a file first to add a comment", 2500)
+            self.statusBar().showMessage(
+                "Open or save a file first to add a comment", 2500
+            )
             return
         from PyQt6.QtWidgets import QInputDialog
 
@@ -5427,7 +6834,11 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
         if not ok or not text.strip():
             return
         try:
-            rel_file = str(Path(self.current_file).relative_to(root)) if root else Path(self.current_file).name
+            rel_file = (
+                str(Path(self.current_file).relative_to(root))
+                if root
+                else Path(self.current_file).name
+            )
         except ValueError:
             rel_file = Path(self.current_file).name
         author = getattr(self, "_collab_username", "") or os.getenv("USER", "User")
@@ -5478,10 +6889,14 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
             data["font_size"] = self.editor.font().pointSize()
             data["pdf_zoom"] = self._pdf_zoom
             data["pdf_dpi"] = int(self._pdf_dpi)
-            data["pdf_invert_colors"] = bool(getattr(self.pdf_preview, "invert_colors", False))
+            data["pdf_invert_colors"] = bool(
+                getattr(self.pdf_preview, "invert_colors", False)
+            )
             data["tex_engine"] = getattr(self, "_tex_engine", "pdflatex")
             data["recent_files"] = self._recent_files
-            data["known_shared_projects"] = list(getattr(self, "_known_shared_projects", []))
+            data["known_shared_projects"] = list(
+                getattr(self, "_known_shared_projects", [])
+            )
             if getattr(self, "_last_collab_host", ""):
                 data["collab_host"] = str(self._last_collab_host)
             if getattr(self, "_last_collab_room", ""):
@@ -5499,7 +6914,9 @@ class MainWindow(QMainWindow, ChemToolsMixin, LivePreviewMixin, TexToolsMixin, T
                     s = str(fp)
                     if s not in seen_paths:
                         seen_paths.add(s)
-                        session_tabs.append({"file": s, "line": ed.textCursor().blockNumber() + 1})
+                        session_tabs.append(
+                            {"file": s, "line": ed.textCursor().blockNumber() + 1}
+                        )
             data["session_tabs"] = session_tabs
             g = self.geometry()
             data["window_geometry"] = [g.x(), g.y(), g.width(), g.height()]

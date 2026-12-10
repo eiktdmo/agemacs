@@ -30,17 +30,92 @@ from PyQt6.QtWidgets import (
 )
 
 _ELEMENTS = {
-    1: "H", 2: "He", 3: "Li", 4: "Be", 5: "B", 6: "C", 7: "N", 8: "O", 9: "F", 10: "Ne",
-    11: "Na", 12: "Mg", 13: "Al", 14: "Si", 15: "P", 16: "S", 17: "Cl", 18: "Ar",
-    19: "K", 20: "Ca", 21: "Sc", 22: "Ti", 23: "V", 24: "Cr", 25: "Mn", 26: "Fe",
-    27: "Co", 28: "Ni", 29: "Cu", 30: "Zn", 31: "Ga", 32: "Ge", 33: "As", 34: "Se",
-    35: "Br", 36: "Kr", 37: "Rb", 38: "Sr", 39: "Y", 40: "Zr", 41: "Nb", 42: "Mo",
-    43: "Tc", 44: "Ru", 45: "Rh", 46: "Pd", 47: "Ag", 48: "Cd", 49: "In", 50: "Sn",
-    51: "Sb", 52: "Te", 53: "I", 54: "Xe", 55: "Cs", 56: "Ba", 57: "La", 58: "Ce",
-    59: "Pr", 60: "Nd", 61: "Pm", 62: "Sm", 63: "Eu", 64: "Gd", 65: "Tb", 66: "Dy",
-    67: "Ho", 68: "Er", 69: "Tm", 70: "Yb", 71: "Lu", 72: "Hf", 73: "Ta", 74: "W",
-    75: "Re", 76: "Os", 77: "Ir", 78: "Pt", 79: "Au", 80: "Hg", 81: "Tl", 82: "Pb",
-    83: "Bi", 84: "Po", 85: "At", 86: "Rn",
+    1: "H",
+    2: "He",
+    3: "Li",
+    4: "Be",
+    5: "B",
+    6: "C",
+    7: "N",
+    8: "O",
+    9: "F",
+    10: "Ne",
+    11: "Na",
+    12: "Mg",
+    13: "Al",
+    14: "Si",
+    15: "P",
+    16: "S",
+    17: "Cl",
+    18: "Ar",
+    19: "K",
+    20: "Ca",
+    21: "Sc",
+    22: "Ti",
+    23: "V",
+    24: "Cr",
+    25: "Mn",
+    26: "Fe",
+    27: "Co",
+    28: "Ni",
+    29: "Cu",
+    30: "Zn",
+    31: "Ga",
+    32: "Ge",
+    33: "As",
+    34: "Se",
+    35: "Br",
+    36: "Kr",
+    37: "Rb",
+    38: "Sr",
+    39: "Y",
+    40: "Zr",
+    41: "Nb",
+    42: "Mo",
+    43: "Tc",
+    44: "Ru",
+    45: "Rh",
+    46: "Pd",
+    47: "Ag",
+    48: "Cd",
+    49: "In",
+    50: "Sn",
+    51: "Sb",
+    52: "Te",
+    53: "I",
+    54: "Xe",
+    55: "Cs",
+    56: "Ba",
+    57: "La",
+    58: "Ce",
+    59: "Pr",
+    60: "Nd",
+    61: "Pm",
+    62: "Sm",
+    63: "Eu",
+    64: "Gd",
+    65: "Tb",
+    66: "Dy",
+    67: "Ho",
+    68: "Er",
+    69: "Tm",
+    70: "Yb",
+    71: "Lu",
+    72: "Hf",
+    73: "Ta",
+    74: "W",
+    75: "Re",
+    76: "Os",
+    77: "Ir",
+    78: "Pt",
+    79: "Au",
+    80: "Hg",
+    81: "Tl",
+    82: "Pb",
+    83: "Bi",
+    84: "Po",
+    85: "At",
+    86: "Rn",
 }
 _ELEMENT_SYMBOLS = {sym.lower() for sym in _ELEMENTS.values()}
 
@@ -62,14 +137,23 @@ def convert_energy_units(value: float, unit: str) -> dict[str, float]:
     return {u: eh * factor for u, factor in _EH_FACTORS.items()}
 
 
-def lint_chem_input(text: str, ext: str = "", base_dir: Path | None = None) -> list[tuple[int, str]]:
+def lint_chem_input(
+    text: str, ext: str = "", base_dir: Path | None = None
+) -> list[tuple[int, str]]:
     """Return list of (1-based line, message) diagnostics for ORCA or Gaussian input files."""
     issues: list[tuple[int, str]] = []
     lines = text.splitlines()
     ext = ext.lower()
     is_hpc = ext in (".sh", ".slurm", ".pbs") or "#SBATCH" in text or "#PBS" in text
-    is_orca = (not is_hpc) and (ext == ".inp" or any(ln.lstrip().startswith("!") for ln in lines[:20]) or "* xyz" in text.lower())
-    is_gaus = (not is_hpc) and (ext in (".gjf", ".com") or (not is_orca and any(ln.lstrip().startswith("#") for ln in lines[:20])))
+    is_orca = (not is_hpc) and (
+        ext == ".inp"
+        or any(ln.lstrip().startswith("!") for ln in lines[:20])
+        or "* xyz" in text.lower()
+    )
+    is_gaus = (not is_hpc) and (
+        ext in (".gjf", ".com")
+        or (not is_orca and any(ln.lstrip().startswith("#") for ln in lines[:20]))
+    )
 
     if is_orca:
         if not any(ln.lstrip().startswith("!") for ln in lines):
@@ -84,17 +168,29 @@ def lint_chem_input(text: str, ext: str = "", base_dir: Path | None = None) -> l
             if not in_xyz and re.match(r"^\*\s*xyzfile\b", low):
                 parts = st.split()
                 if len(parts) < 5:
-                    issues.append((idx, "ORCA '* xyzfile' expects: * xyzfile <charge> <mult> <file.xyz>"))
+                    issues.append(
+                        (
+                            idx,
+                            "ORCA '* xyzfile' expects: * xyzfile <charge> <mult> <file.xyz>",
+                        )
+                    )
                 else:
                     try:
                         int(parts[2])
                         mult = int(parts[3])
                         if mult < 1:
-                            issues.append((idx, f"Multiplicity must be >= 1 (got {mult})"))
+                            issues.append(
+                                (idx, f"Multiplicity must be >= 1 (got {mult})")
+                            )
                     except ValueError:
                         issues.append((idx, "Charge and multiplicity must be integers"))
                     if base_dir is not None and not (base_dir / parts[4]).exists():
-                        issues.append((idx, f"Referenced xyzfile '{parts[4]}' not found in {base_dir.name}/"))
+                        issues.append(
+                            (
+                                idx,
+                                f"Referenced xyzfile '{parts[4]}' not found in {base_dir.name}/",
+                            )
+                        )
             elif not in_xyz and re.match(r"^\*\s*xyz\b", low):
                 in_xyz = True
                 xyz_start_line = idx
@@ -106,7 +202,9 @@ def lint_chem_input(text: str, ext: str = "", base_dir: Path | None = None) -> l
                         int(parts[2])
                         mult = int(parts[3])
                         if mult < 1:
-                            issues.append((idx, f"Multiplicity must be >= 1 (got {mult})"))
+                            issues.append(
+                                (idx, f"Multiplicity must be >= 1 (got {mult})")
+                            )
                     except ValueError:
                         issues.append((idx, "Charge and multiplicity must be integers"))
             elif in_xyz:
@@ -115,7 +213,9 @@ def lint_chem_input(text: str, ext: str = "", base_dir: Path | None = None) -> l
                 else:
                     parts = st.split()
                     if len(parts) < 4:
-                        issues.append((idx, "Coordinate line must have: <Element> <X> <Y> <Z>"))
+                        issues.append(
+                            (idx, "Coordinate line must have: <Element> <X> <Y> <Z>")
+                        )
                     else:
                         sym = re.sub(r"[^A-Za-z]", "", parts[0]).lower()
                         if sym not in _ELEMENT_SYMBOLS:
@@ -127,47 +227,78 @@ def lint_chem_input(text: str, ext: str = "", base_dir: Path | None = None) -> l
                                 issues.append((idx, f"Invalid coordinate '{coord}'"))
                                 break
         if in_xyz:
-            issues.append((xyz_start_line, "Unclosed '* xyz' block (missing closing '*')"))
+            issues.append(
+                (xyz_start_line, "Unclosed '* xyz' block (missing closing '*')")
+            )
 
     elif is_gaus:
         if not text.endswith("\n\n") and not (lines and lines[-1].strip() == ""):
-            issues.append((max(1, len(lines)), "Gaussian input must end with a trailing blank line"))
-        route_idx = next((i for i, l in enumerate(lines, start=1) if l.lstrip().startswith("#")), None)
+            issues.append(
+                (
+                    max(1, len(lines)),
+                    "Gaussian input must end with a trailing blank line",
+                )
+            )
+        route_idx = next(
+            (i for i, l in enumerate(lines, start=1) if l.lstrip().startswith("#")),
+            None,
+        )
         if route_idx is None:
-            issues.append((1, "Gaussian input is missing a route section starting with '#'"))
+            issues.append(
+                (1, "Gaussian input is missing a route section starting with '#'")
+            )
         else:
             # Find charge/mult line after two blank-separated sections (route -> title -> charge/mult)
-            blanks = [i for i, l in enumerate(lines, start=1) if i > route_idx and l.strip() == ""]
+            blanks = [
+                i
+                for i, l in enumerate(lines, start=1)
+                if i > route_idx and l.strip() == ""
+            ]
             if len(blanks) >= 2:
                 cm_line = blanks[1] + 1
                 if cm_line <= len(lines):
                     cm_parts = lines[cm_line - 1].split()
                     if len(cm_parts) != 2:
-                        issues.append((cm_line, "Expected '<charge> <multiplicity>' line"))
+                        issues.append(
+                            (cm_line, "Expected '<charge> <multiplicity>' line")
+                        )
                     else:
                         try:
                             int(cm_parts[0])
                             mult = int(cm_parts[1])
                             if mult < 1:
-                                issues.append((cm_line, f"Multiplicity must be >= 1 (got {mult})"))
+                                issues.append(
+                                    (cm_line, f"Multiplicity must be >= 1 (got {mult})")
+                                )
                         except ValueError:
-                            issues.append((cm_line, "Charge and multiplicity must be integers"))
+                            issues.append(
+                                (cm_line, "Charge and multiplicity must be integers")
+                            )
                     for idx in range(cm_line + 1, len(lines) + 1):
                         st = lines[idx - 1].strip()
                         if not st:
                             break
                         parts = st.split()
                         if len(parts) < 4:
-                            issues.append((idx, "Coordinate line must have: <Element> <X> <Y> <Z>"))
+                            issues.append(
+                                (
+                                    idx,
+                                    "Coordinate line must have: <Element> <X> <Y> <Z>",
+                                )
+                            )
                         else:
                             sym = re.sub(r"[^A-Za-z]", "", parts[0]).lower()
                             if sym not in _ELEMENT_SYMBOLS:
-                                issues.append((idx, f"Unknown element symbol '{parts[0]}'"))
+                                issues.append(
+                                    (idx, f"Unknown element symbol '{parts[0]}'")
+                                )
                             for coord in parts[1:4]:
                                 try:
                                     float(coord)
                                 except ValueError:
-                                    issues.append((idx, f"Invalid coordinate '{coord}'"))
+                                    issues.append(
+                                        (idx, f"Invalid coordinate '{coord}'")
+                                    )
                                     break
     elif ext in (".sh", ".slurm", ".pbs") or "#SBATCH" in text or "#PBS" in text:
         cpus = None
@@ -182,12 +313,21 @@ def lint_chem_input(text: str, ext: str = "", base_dir: Path | None = None) -> l
             if m_inp and base_dir is not None:
                 inp_p = base_dir / m_inp.group(1)
                 if not inp_p.exists():
-                    issues.append((idx, f"Referenced job input '{m_inp.group(1)}' not found"))
+                    issues.append(
+                        (idx, f"Referenced job input '{m_inp.group(1)}' not found")
+                    )
                 elif cpus is not None:
                     inp_txt = inp_p.read_text(encoding="utf-8", errors="ignore")
-                    m_np = re.search(r"(?:nprocs\s+|%nprocshared=)(\d+)", inp_txt, re.IGNORECASE)
+                    m_np = re.search(
+                        r"(?:nprocs\s+|%nprocshared=)(\d+)", inp_txt, re.IGNORECASE
+                    )
                     if m_np and int(m_np.group(1)) != cpus:
-                        issues.append((idx, f"CPU mismatch: script requests {cpus} CPUs, '{inp_p.name}' requests {m_np.group(1)}"))
+                        issues.append(
+                            (
+                                idx,
+                                f"CPU mismatch: script requests {cpus} CPUs, '{inp_p.name}' requests {m_np.group(1)}",
+                            )
+                        )
     return issues
 
 
@@ -196,7 +336,9 @@ def extract_final_geometry_xyz(text: str) -> str | None:
     lines = text.splitlines()
 
     # 1. Try ORCA: CARTESIAN COORDINATES (ANGSTROEM)
-    orca_idx = [i for i, ln in enumerate(lines) if "CARTESIAN COORDINATES (ANGSTROEM)" in ln]
+    orca_idx = [
+        i for i, ln in enumerate(lines) if "CARTESIAN COORDINATES (ANGSTROEM)" in ln
+    ]
     if orca_idx:
         start = orca_idx[-1] + 2
         atoms: list[tuple[str, float, float, float]] = []
@@ -207,16 +349,21 @@ def extract_final_geometry_xyz(text: str) -> str | None:
             parts = st.split()
             if len(parts) >= 4:
                 try:
-                    atoms.append((parts[0], float(parts[1]), float(parts[2]), float(parts[3])))
+                    atoms.append(
+                        (parts[0], float(parts[1]), float(parts[2]), float(parts[3]))
+                    )
                 except ValueError:
                     break
         if atoms:
-            body = "\n".join(f"{el:<3s} {x:12.6f} {y:12.6f} {z:12.6f}" for el, x, y, z in atoms)
+            body = "\n".join(
+                f"{el:<3s} {x:12.6f} {y:12.6f} {z:12.6f}" for el, x, y, z in atoms
+            )
             return f"{len(atoms)}\nExtracted final ORCA geometry\n{body}\n"
 
     # 2. Try Gaussian: Standard orientation / Input orientation
     gaus_idx = [
-        i for i, ln in enumerate(lines)
+        i
+        for i, ln in enumerate(lines)
         if "Standard orientation:" in ln or "Input orientation:" in ln
     ]
     if gaus_idx:
@@ -231,11 +378,15 @@ def extract_final_geometry_xyz(text: str) -> str | None:
                 try:
                     znum = int(parts[1])
                     el = _ELEMENTS.get(znum, f"X{znum}")
-                    atoms.append((el, float(parts[3]), float(parts[4]), float(parts[5])))
+                    atoms.append(
+                        (el, float(parts[3]), float(parts[4]), float(parts[5]))
+                    )
                 except ValueError:
                     break
         if atoms:
-            body = "\n".join(f"{el:<3s} {x:12.6f} {y:12.6f} {z:12.6f}" for el, x, y, z in atoms)
+            body = "\n".join(
+                f"{el:<3s} {x:12.6f} {y:12.6f} {z:12.6f}" for el, x, y, z in atoms
+            )
             return f"{len(atoms)}\nExtracted final Gaussian geometry\n{body}\n"
 
     return None
@@ -243,10 +394,20 @@ def extract_final_geometry_xyz(text: str) -> str | None:
 
 def parse_chem_output(text: str) -> dict:
     """Parse SCF energies, thermochemistry, frequencies, and status from ORCA/Gaussian output."""
-    energies = re.findall(r"(?:FINAL SINGLE POINT ENERGY|SCF Done:[^\n]*?=)\s*([-\d.]+)", text)
-    zpe_m = re.findall(r"(?:Zero point energy|Zero-point correction)\s*(?:\.\.\.|=)\s*([-\d.]+)", text)
-    h_m = re.findall(r"(?:Total Enthalpy|Sum of electronic and thermal Enthalpies=)\s*(?:\.\.\.|=)?\s*([-\d.]+)", text)
-    g_m = re.findall(r"(?:Final Gibbs free energy|Sum of electronic and thermal Free Energies=)\s*(?:\.\.\.|=)?\s*([-\d.]+)", text)
+    energies = re.findall(
+        r"(?:FINAL SINGLE POINT ENERGY|SCF Done:[^\n]*?=)\s*([-\d.]+)", text
+    )
+    zpe_m = re.findall(
+        r"(?:Zero point energy|Zero-point correction)\s*(?:\.\.\.|=)\s*([-\d.]+)", text
+    )
+    h_m = re.findall(
+        r"(?:Total Enthalpy|Sum of electronic and thermal Enthalpies=)\s*(?:\.\.\.|=)?\s*([-\d.]+)",
+        text,
+    )
+    g_m = re.findall(
+        r"(?:Final Gibbs free energy|Sum of electronic and thermal Free Energies=)\s*(?:\.\.\.|=)?\s*([-\d.]+)",
+        text,
+    )
 
     gaus_freqs = [
         float(f)
@@ -261,7 +422,9 @@ def parse_chem_output(text: str) -> dict:
     freqs = gaus_freqs or [f for f in orca_freqs if abs(f) > 1e-3]
     imag = [f for f in freqs if f < 0]
 
-    orca_ok = "THE OPTIMIZATION HAS CONVERGED" in text or "ORCA TERMINATED NORMALLY" in text
+    orca_ok = (
+        "THE OPTIMIZATION HAS CONVERGED" in text or "ORCA TERMINATED NORMALLY" in text
+    )
     gaus_ok = "Normal termination" in text
     last_e = energies[-1] if energies else None
     zpe = zpe_m[-1] if zpe_m else None
@@ -308,13 +471,17 @@ def compute_molecular_formula(text: str, ext: str = "") -> tuple[int, str] | Non
     counts: dict[str, int] = {}
     ext = ext.lower()
     lines = text.splitlines()
-    if ext in (".pdb", ".ent") or any(ln.startswith(("ATOM  ", "HETATM")) for ln in lines[:40]):
+    if ext in (".pdb", ".ent") or any(
+        ln.startswith(("ATOM  ", "HETATM")) for ln in lines[:40]
+    ):
         for ln in lines:
             if ln.startswith(("ATOM  ", "HETATM")):
                 elem = ln[76:78].strip() if len(ln) >= 78 else ""
                 if not elem:
                     parts = ln.split()
-                    elem = re.sub(r"[^A-Za-z]", "", parts[2])[:2] if len(parts) > 2 else ""
+                    elem = (
+                        re.sub(r"[^A-Za-z]", "", parts[2])[:2] if len(parts) > 2 else ""
+                    )
                 sym = elem.capitalize()
                 if sym.lower() in _ELEMENT_SYMBOLS:
                     counts[sym] = counts.get(sym, 0) + 1
@@ -325,7 +492,9 @@ def compute_molecular_formula(text: str, ext: str = "") -> tuple[int, str] | Non
                 sym = re.sub(r"[^A-Za-z]", "", parts[0]).capitalize()
                 if sym.lower() in _ELEMENT_SYMBOLS:
                     try:
-                        float(parts[1]); float(parts[2]); float(parts[3])
+                        float(parts[1])
+                        float(parts[2])
+                        float(parts[3])
                         counts[sym] = counts.get(sym, 0) + 1
                     except ValueError:
                         pass
@@ -343,7 +512,9 @@ def compute_molecular_formula(text: str, ext: str = "") -> tuple[int, str] | Non
     return total, formula
 
 
-def build_relative_energy_table(entries: list[tuple[str, str]], temp_k: float = 298.15) -> dict:
+def build_relative_energy_table(
+    entries: list[tuple[str, str]], temp_k: float = 298.15
+) -> dict:
     """Compute relative energies (kcal/mol, kJ/mol) and Boltzmann weights for (name, output_text) pairs."""
     parsed = []
     for name, txt in entries:
@@ -356,23 +527,40 @@ def build_relative_energy_table(entries: list[tuple[str, str]], temp_k: float = 
         return {"rows": [], "latex_table": "", "markdown_table": ""}
     e_min = min(e for _, e, _ in parsed)
     rt_kcal = 0.00198720425864083 * temp_k
-    weights = [math.exp(-((e - e_min) * _EH_FACTORS["kcal/mol"]) / rt_kcal) for _, e, _ in parsed]
+    weights = [
+        math.exp(-((e - e_min) * _EH_FACTORS["kcal/mol"]) / rt_kcal)
+        for _, e, _ in parsed
+    ]
     w_sum = sum(weights) or 1.0
     rows = []
     for (name, e, is_g), w in zip(parsed, weights):
         de_kcal = (e - e_min) * _EH_FACTORS["kcal/mol"]
         de_kj = (e - e_min) * _EH_FACTORS["kJ/mol"]
         pop = 100.0 * w / w_sum
-        rows.append((name, f"{e:.6f}", f"{de_kcal:.2f}", f"{de_kj:.2f}", f"{pop:.1f}%", "G" if is_g else "E_elec"))
+        rows.append(
+            (
+                name,
+                f"{e:.6f}",
+                f"{de_kcal:.2f}",
+                f"{de_kj:.2f}",
+                f"{pop:.1f}%",
+                "G" if is_g else "E_elec",
+            )
+        )
     latex_tbl = (
         "\\begin{table}[h]\n\\centering\n\\begin{tabular}{lrrrrl}\n\\hline\n"
         "Species & E (Eh) & $\\Delta E$ (kcal/mol) & $\\Delta E$ (kJ/mol) & Pop. & Type \\\\\n\\hline\n"
-        + "\n".join(f"{n} & {e} & {dk} & {dj} & {p} & {t} \\\\".replace("_", "\\_") for n, e, dk, dj, p, t in rows)
+        + "\n".join(
+            f"{n} & {e} & {dk} & {dj} & {p} & {t} \\\\".replace("_", "\\_")
+            for n, e, dk, dj, p, t in rows
+        )
         + "\n\\hline\n\\end{tabular}\n\\end{table}\n"
     )
     md_tbl = (
         "| Species | E (Eh) | dE (kcal/mol) | dE (kJ/mol) | Pop. | Type |\n| :--- | ---: | ---: | ---: | ---: | :---: |\n"
-        + "\n".join(f"| {n} | {e} | {dk} | {dj} | {p} | {t} |" for n, e, dk, dj, p, t in rows)
+        + "\n".join(
+            f"| {n} | {e} | {dk} | {dj} | {p} | {t} |" for n, e, dk, dj, p, t in rows
+        )
         + "\n"
     )
     return {"rows": rows, "latex_table": latex_tbl, "markdown_table": md_tbl}
@@ -425,15 +613,30 @@ def find_chem_outline_items(text: str) -> list[tuple[int, str]]:
         st = line.strip()
         if not st:
             continue
-        if "FINAL SINGLE POINT ENERGY" in st or "SCF Done:" in st or "converged SCF energy" in st or "TOTAL ENERGY" in st:
+        if (
+            "FINAL SINGLE POINT ENERGY" in st
+            or "SCF Done:" in st
+            or "converged SCF energy" in st
+            or "TOTAL ENERGY" in st
+        ):
             items.append((idx, f"E: {st[:48]} (L{idx})"))
-        elif "THE OPTIMIZATION HAS CONVERGED" in st or "Normal termination" in st or "ORCA TERMINATED NORMALLY" in st or "END OF LOWDIN" in st.upper():
+        elif (
+            "THE OPTIMIZATION HAS CONVERGED" in st
+            or "Normal termination" in st
+            or "ORCA TERMINATED NORMALLY" in st
+            or "END OF LOWDIN" in st.upper()
+        ):
             items.append((idx, f"OK: {st[:44]} (L{idx})"))
         elif "Error termination" in st or "ABORTING THE RUN" in st:
             items.append((idx, f"ERR: {st[:44]} (L{idx})"))
         elif "VIBRATIONAL FREQUENCIES" in st or "Harmonic frequencies" in st:
             items.append((idx, f"FREQ: {st[:42]} (L{idx})"))
-        elif "***imaginary mode***" in st or (st.startswith("Frequencies --") and any(float(x) < 0 for x in st.split()[2:] if re.match(r"^-?\d+(\.\d+)?$", x))):
+        elif "***imaginary mode***" in st or (
+            st.startswith("Frequencies --")
+            and any(
+                float(x) < 0 for x in st.split()[2:] if re.match(r"^-?\d+(\.\d+)?$", x)
+            )
+        ):
             items.append((idx, f"IMAG: {st[:42]} (L{idx})"))
         elif re.match(r"^(![^\n]+|%\w+|\*\s*xyz(?:file)?\b)", st):
             items.append((idx, f"INP: {st[:44]} (L{idx})"))
@@ -493,11 +696,17 @@ def _resolve_agymolden_in_dir(d: Path) -> list[str] | None:
                 return [str(appimg)]
     run_py = d / "run.py"
     if run_py.is_file():
-        for venv_sub in (Path("agymolden_env/Scripts/python.exe"), Path("agymolden_env/bin/python"), Path(".venv/Scripts/python.exe"), Path(".venv/bin/python")):
+        for venv_sub in (
+            Path("agymolden_env/Scripts/python.exe"),
+            Path("agymolden_env/bin/python"),
+            Path(".venv/Scripts/python.exe"),
+            Path(".venv/bin/python"),
+        ):
             vpy = d / venv_sub
             if vpy.is_file():
                 return [str(vpy), str(run_py)]
         from qm_runner import detect_python_executable
+
         py_info = detect_python_executable(script_dir=d)
         if py_info.found:
             return [py_info.resolved_path, str(run_py)]
@@ -506,12 +715,15 @@ def _resolve_agymolden_in_dir(d: Path) -> list[str] | None:
 
 def find_agymolden_command(extra_dirs: list[Path] | None = None) -> list[str] | None:
     """Locate an executable command to launch AgyMolden across Windows, macOS, Linux, and One-Click Bundles."""
-    saved_route = str(QSettings("AgyMolden", "QMExecutableRoutes").value("route_agymolden", "") or "").strip()
+    saved_route = str(
+        QSettings("AgyMolden", "QMExecutableRoutes").value("route_agymolden", "") or ""
+    ).strip()
     if saved_route:
         sp = Path(os.path.expanduser(saved_route))
         if sp.is_file():
             if sp.suffix.lower() == ".py":
                 from qm_runner import detect_python_executable
+
                 py_info = detect_python_executable(script_dir=sp.parent)
                 if py_info.found:
                     return [py_info.resolved_path, str(sp)]
@@ -524,7 +736,12 @@ def find_agymolden_command(extra_dirs: list[Path] | None = None) -> list[str] | 
             return [val]
 
     from qm_runner import _which_in_user_path
-    for bin_name in (("agymolden.exe", "AgyMolden.exe", "agymolden") if os.name == "nt" else ("agymolden",)):
+
+    for bin_name in (
+        ("agymolden.exe", "AgyMolden.exe", "agymolden")
+        if os.name == "nt"
+        else ("agymolden",)
+    ):
         exe = _which_in_user_path(bin_name)
         if exe:
             return [exe]
@@ -537,18 +754,20 @@ def find_agymolden_command(extra_dirs: list[Path] | None = None) -> list[str] | 
         roots.append(Path(os.environ["AGYMOLDEN_DIR"]))
     if extra_dirs:
         roots.extend(extra_dirs)
-    roots.extend([
-        prefix_p.parent,
-        prefix_p.parent.parent,
-        here.parent,
-        here.parent.parent,
-        home / "Programs",
-        home / "Downloads",
-        home / "Desktop",
-        home / "Documents",
-        home,
-        Path("/opt"),
-    ])
+    roots.extend(
+        [
+            prefix_p.parent,
+            prefix_p.parent.parent,
+            here.parent,
+            here.parent.parent,
+            home / "Programs",
+            home / "Downloads",
+            home / "Desktop",
+            home / "Documents",
+            home,
+            Path("/opt"),
+        ]
+    )
     if os.name == "nt":
         roots.extend([home / "OneDrive" / "Desktop", Path("C:/"), Path("D:/")])
 
@@ -568,7 +787,9 @@ def find_agymolden_command(extra_dirs: list[Path] | None = None) -> list[str] | 
             return direct
         try:
             for child in root.iterdir():
-                if child.is_dir() and child.name.lower().startswith(("agymolden", "newagy")):
+                if child.is_dir() and child.name.lower().startswith(
+                    ("agymolden", "newagy")
+                ):
                     found = _resolve_agymolden_in_dir(child)
                     if found:
                         return found
@@ -576,7 +797,8 @@ def find_agymolden_command(extra_dirs: list[Path] | None = None) -> list[str] | 
             continue
 
     appimg = _find_agymolden_appimage(
-        [r for r in roots if isinstance(r, Path)] + [home / "Applications", Path("/opt")]
+        [r for r in roots if isinstance(r, Path)]
+        + [home / "Applications", Path("/opt")]
     )
     if appimg:
         return [appimg]
@@ -696,7 +918,9 @@ class ChemToolsMixin:
         chem_menu.addSeparator()
 
         act_calc_molden = QAction("&Load Calculation in AgyMolden", self)
-        act_calc_molden.triggered.connect(lambda _c=False: self.open_calculation_in_agymolden())
+        act_calc_molden.triggered.connect(
+            lambda _c=False: self.open_calculation_in_agymolden()
+        )
         chem_menu.addAction(act_calc_molden)
 
         act_molden = QAction("Open in &AgyMolden", self)
@@ -762,7 +986,9 @@ class ChemToolsMixin:
             ("LaTeX Reaction (mhchem)", LATEX_MHCHEM),
         ):
             act_t = QAction(label, self)
-            act_t.triggered.connect(lambda _c=False, t=tmpl: self.editor.textCursor().insertText(t))
+            act_t.triggered.connect(
+                lambda _c=False, t=tmpl: self.editor.textCursor().insertText(t)
+            )
             tmpl_menu.addAction(act_t)
 
     def _launch_or_send_agymolden(
@@ -792,15 +1018,28 @@ class ChemToolsMixin:
                 "AgyMolden was not found automatically.\n\nWould you like to browse to AgyMolden (agymolden.exe, agymolden, or run.py)?",
             )
             if ans == QMessageBox.StandardButton.Yes:
-                filt = "Executables (*.exe *.bat *.py);;All Files (*)" if os.name == "nt" else "All Files (*)"
-                chosen, _ = QFileDialog.getOpenFileName(self, "Select AgyMolden Executable", str(Path.home()), filt)
+                filt = (
+                    "Executables (*.exe *.bat *.py);;All Files (*)"
+                    if os.name == "nt"
+                    else "All Files (*)"
+                )
+                chosen, _ = QFileDialog.getOpenFileName(
+                    self, "Select AgyMolden Executable", str(Path.home()), filt
+                )
                 if chosen:
-                    QSettings("AgyMolden", "QMExecutableRoutes").setValue("route_agymolden", chosen)
+                    QSettings("AgyMolden", "QMExecutableRoutes").setValue(
+                        "route_agymolden", chosen
+                    )
                     cmd = find_agymolden_command()
 
         if cmd:
             from qm_runner import build_clean_subprocess_env
-            cwd = str(Path(cmd[-1]).parent) if cmd[-1].endswith("run.py") else str(Path(cmd[0]).parent)
+
+            cwd = (
+                str(Path(cmd[-1]).parent)
+                if cmd[-1].endswith("run.py")
+                else str(Path(cmd[0]).parent)
+            )
             env = build_clean_subprocess_env(cmd[0])
             for var in (
                 "QT_QPA_PLATFORM",
@@ -810,7 +1049,11 @@ class ChemToolsMixin:
                 "QT_AUTO_SCREEN_SCALE_FACTOR",
             ):
                 env.pop(var, None)
-            launch_cmd = (["cmd", "/c", cmd[0]] + cmd[1:]) if (os.name == "nt" and cmd[0].lower().endswith(".bat")) else cmd
+            launch_cmd = (
+                (["cmd", "/c", cmd[0]] + cmd[1:])
+                if (os.name == "nt" and cmd[0].lower().endswith(".bat"))
+                else cmd
+            )
             popen_kwargs: dict[str, object] = {
                 "cwd": cwd,
                 "env": env,
@@ -823,7 +1066,9 @@ class ChemToolsMixin:
             subprocess.Popen(launch_cmd + [abs_file], **popen_kwargs)
             return True
 
-        self.statusBar().showMessage("AgyMolden not found (set AGYMOLDEN_DIR or add agymolden to PATH)", 3500)
+        self.statusBar().showMessage(
+            "AgyMolden not found (set AGYMOLDEN_DIR or add agymolden to PATH)", 3500
+        )
         return False
 
     def _resolve_agymolden_calc_file(self) -> Path | None:
@@ -832,7 +1077,12 @@ class ChemToolsMixin:
         if qm_nav is not None and not qm_nav.isHidden():
             nav_fp = getattr(qm_nav, "_file_path", None)
             if isinstance(nav_fp, Path) and nav_fp.is_file():
-                if nav_fp.suffix.lower() in (".out", ".log", ".molden", ".fchk") or nav_fp.name.lower().endswith(".molden.input"):
+                if nav_fp.suffix.lower() in (
+                    ".out",
+                    ".log",
+                    ".molden",
+                    ".fchk",
+                ) or nav_fp.name.lower().endswith(".molden.input"):
                     return nav_fp
         fp = self.current_file
         if fp is not None and fp.is_file():
@@ -860,7 +1110,9 @@ class ChemToolsMixin:
             )
             return False
         if self._launch_or_send_agymolden(target):
-            self.statusBar().showMessage(f"Loaded calculation {target.name} in AgyMolden", 3000)
+            self.statusBar().showMessage(
+                f"Loaded calculation {target.name} in AgyMolden", 3000
+            )
             return True
         return False
 
@@ -868,7 +1120,9 @@ class ChemToolsMixin:
         if not self.current_file:
             raw = self.editor.toPlainText().strip()
             if not raw:
-                self.statusBar().showMessage("Save or open a structure/output file first", 2500)
+                self.statusBar().showMessage(
+                    "Save or open a structure/output file first", 2500
+                )
                 return
             tmp = Path(tempfile.gettempdir()) / "agemacs_unsaved.xyz"
             tmp.write_text(raw + "\n", encoding="utf-8")
@@ -878,7 +1132,9 @@ class ChemToolsMixin:
         if self.editor.document().isModified():
             self.save_file()
         if self._launch_or_send_agymolden(self.current_file):
-            self.statusBar().showMessage(f"Opened {self.current_file.name} in AgyMolden", 2500)
+            self.statusBar().showMessage(
+                f"Opened {self.current_file.name} in AgyMolden", 2500
+            )
 
     def send_selection_to_agymolden(self) -> None:
         raw = self.editor.textCursor().selectedText().replace("\u2029", "\n").strip()
@@ -896,7 +1152,8 @@ class ChemToolsMixin:
     def chem_output_summary(self) -> None:
         info = parse_chem_output(self.editor.toPlainText())
         short = [
-            f"SCF: {len(info['energies'])}" + (f" ({info['last_energy']} Eh)" if info["last_energy"] else ""),
+            f"SCF: {len(info['energies'])}"
+            + (f" ({info['last_energy']} Eh)" if info["last_energy"] else ""),
             f"Normal term: {'Yes' if info['normal_termination'] else 'No'}",
         ]
         if info["freqs"]:
@@ -916,8 +1173,18 @@ class ChemToolsMixin:
         btn_tex = QPushButton("Copy as LaTeX Table")
         btn_md = QPushButton("Copy as Markdown Table")
         btn_close = QPushButton("Close")
-        btn_tex.clicked.connect(lambda: (QApplication.clipboard().setText(info["latex_table"]), self.statusBar().showMessage("Copied LaTeX table", 2000)))
-        btn_md.clicked.connect(lambda: (QApplication.clipboard().setText(info["markdown_table"]), self.statusBar().showMessage("Copied Markdown table", 2000)))
+        btn_tex.clicked.connect(
+            lambda: (
+                QApplication.clipboard().setText(info["latex_table"]),
+                self.statusBar().showMessage("Copied LaTeX table", 2000),
+            )
+        )
+        btn_md.clicked.connect(
+            lambda: (
+                QApplication.clipboard().setText(info["markdown_table"]),
+                self.statusBar().showMessage("Copied Markdown table", 2000),
+            )
+        )
         btn_close.clicked.connect(dlg.accept)
         row.addWidget(btn_tex)
         row.addWidget(btn_md)
@@ -925,13 +1192,16 @@ class ChemToolsMixin:
         row.addWidget(btn_close)
         lay.addLayout(row)
         from theme_manager import fit_dialog_to_screen
+
         fit_dialog_to_screen(dlg, 520, 340)
         dlg.exec()
 
     def chem_extract_geometry(self) -> None:
         xyz = extract_final_geometry_xyz(self.editor.toPlainText())
         if not xyz:
-            self.statusBar().showMessage("No ORCA or Gaussian Cartesian geometry found in buffer", 3000)
+            self.statusBar().showMessage(
+                "No ORCA or Gaussian Cartesian geometry found in buffer", 3000
+            )
             return
         self.new_tab()
         self.editor.setPlainText(xyz)
@@ -944,7 +1214,9 @@ class ChemToolsMixin:
         base_dir = self.current_file.parent if self.current_file else None
         issues = lint_chem_input(self.editor.toPlainText(), ext=ext, base_dir=base_dir)
         if not issues:
-            QMessageBox.information(self, "Input Check", "No ORCA / Gaussian input issues found!")
+            QMessageBox.information(
+                self, "Input Check", "No ORCA / Gaussian input issues found!"
+            )
             return
         dlg = QDialog(self)
         dlg.setWindowTitle(f"Input Check ({len(issues)} issue(s))")
@@ -955,12 +1227,22 @@ class ChemToolsMixin:
             it = QListWidgetItem(f"Line {ln}: {msg}")
             it.setData(256, ln)
             lst.addItem(it)
-        lst.itemDoubleClicked.connect(lambda it: (self.editor.goto_line(it.data(256)), dlg.accept()))
+        lst.itemDoubleClicked.connect(
+            lambda it: (self.editor.goto_line(it.data(256)), dlg.accept())
+        )
         lay.addWidget(lst)
         btn = QPushButton("Jump to Selected Line")
-        btn.clicked.connect(lambda: (self.editor.goto_line(lst.currentItem().data(256)) if lst.currentItem() else None, dlg.accept()))
+        btn.clicked.connect(
+            lambda: (
+                self.editor.goto_line(lst.currentItem().data(256))
+                if lst.currentItem()
+                else None,
+                dlg.accept(),
+            )
+        )
         lay.addWidget(btn)
         from theme_manager import fit_dialog_to_screen
+
         fit_dialog_to_screen(dlg, 540, 260)
         dlg.exec()
 
@@ -987,7 +1269,9 @@ class ChemToolsMixin:
             try:
                 val = float(inp.text().strip())
                 res = convert_energy_units(val, combo.currentText())
-                out.setPlainText("\n".join(f"{u:<10s}: {v:.8f}" for u, v in res.items()))
+                out.setPlainText(
+                    "\n".join(f"{u:<10s}: {v:.8f}" for u, v in res.items())
+                )
             except ValueError:
                 out.setPlainText("Enter a valid numeric value.")
 
@@ -1017,13 +1301,16 @@ class ChemToolsMixin:
         ext = self.current_file.suffix if self.current_file else ""
         res = compute_molecular_formula(self.editor.toPlainText(), ext=ext)
         if not res:
-            self.statusBar().showMessage("No atomic coordinates found in current buffer", 2500)
+            self.statusBar().showMessage(
+                "No atomic coordinates found in current buffer", 2500
+            )
             return
         total, formula = res
         self.statusBar().showMessage(f"Formula: {formula}  ({total} atoms)", 6000)
 
     def chem_relative_energies(self) -> None:
         from PyQt6.QtWidgets import QFileDialog
+
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Select ORCA / Gaussian Output Files",
@@ -1035,12 +1322,16 @@ class ChemToolsMixin:
         entries = []
         for p in paths:
             try:
-                entries.append((Path(p).stem, Path(p).read_text(encoding="utf-8", errors="ignore")))
+                entries.append(
+                    (Path(p).stem, Path(p).read_text(encoding="utf-8", errors="ignore"))
+                )
             except OSError:
                 pass
         res = build_relative_energy_table(entries)
         if not res["rows"]:
-            self.statusBar().showMessage("No energies found in selected output files", 3000)
+            self.statusBar().showMessage(
+                "No energies found in selected output files", 3000
+            )
             return
         dlg = QDialog(self)
         dlg.setWindowTitle("Relative Energies & Boltzmann Weights (298.15 K)")
@@ -1053,8 +1344,18 @@ class ChemToolsMixin:
         btn_tex = QPushButton("Copy as LaTeX Table")
         btn_md = QPushButton("Copy as Markdown Table")
         btn_close = QPushButton("Close")
-        btn_tex.clicked.connect(lambda: (QApplication.clipboard().setText(res["latex_table"]), self.statusBar().showMessage("Copied LaTeX table", 2000)))
-        btn_md.clicked.connect(lambda: (QApplication.clipboard().setText(res["markdown_table"]), self.statusBar().showMessage("Copied Markdown table", 2000)))
+        btn_tex.clicked.connect(
+            lambda: (
+                QApplication.clipboard().setText(res["latex_table"]),
+                self.statusBar().showMessage("Copied LaTeX table", 2000),
+            )
+        )
+        btn_md.clicked.connect(
+            lambda: (
+                QApplication.clipboard().setText(res["markdown_table"]),
+                self.statusBar().showMessage("Copied Markdown table", 2000),
+            )
+        )
         btn_close.clicked.connect(dlg.accept)
         row.addWidget(btn_tex)
         row.addWidget(btn_md)
@@ -1062,19 +1363,24 @@ class ChemToolsMixin:
         row.addWidget(btn_close)
         lay.addLayout(row)
         from theme_manager import fit_dialog_to_screen
+
         fit_dialog_to_screen(dlg, 620, 340)
         dlg.exec()
 
     def chem_extract_last_xyz_frame(self) -> None:
         frames = split_xyz_frames(self.editor.toPlainText())
         if len(frames) < 2:
-            self.statusBar().showMessage("Buffer does not contain a multi-frame XYZ trajectory", 2500)
+            self.statusBar().showMessage(
+                "Buffer does not contain a multi-frame XYZ trajectory", 2500
+            )
             return
         self.new_tab()
         self.editor.setPlainText(frames[-1])
         if hasattr(self.editor, "highlighter"):
             self.editor.highlighter.set_extension(".xyz")
-        self.statusBar().showMessage(f"Extracted frame {len(frames)} of {len(frames)} into new tab", 3000)
+        self.statusBar().showMessage(
+            f"Extracted frame {len(frames)} of {len(frames)} into new tab", 3000
+        )
 
     def chem_toggle_ghost_atoms(self) -> None:
         c = self.editor.textCursor()
@@ -1087,6 +1393,7 @@ class ChemToolsMixin:
 
     def configure_qm_engines(self) -> None:
         from qm_runner import QMEnginesDialog
+
         dlg = QMEnginesDialog(self)
         dlg.exec()
 
@@ -1148,7 +1455,9 @@ class ChemToolsMixin:
 
         def _on_error(err) -> None:
             _append_chunk(f"\n# Process error ({err}): {qproc.errorString()}\n")
-            self.statusBar().showMessage(f"{label} process error: {qproc.errorString()}", 5000)
+            self.statusBar().showMessage(
+                f"{label} process error: {qproc.errorString()}", 5000
+            )
 
         def _handle_finished(exit_code: int, exit_status) -> None:
             _on_ready_read()
@@ -1164,16 +1473,22 @@ class ChemToolsMixin:
         qproc.finished.connect(_handle_finished)
         qproc.start(exe, args)
         if not qproc.waitForStarted(3000):
-            _append_chunk(f"\n# Failed to start {label}: {exe}\n# {qproc.errorString()}\n")
+            _append_chunk(
+                f"\n# Failed to start {label}: {exe}\n# {qproc.errorString()}\n"
+            )
             if self._qm_process is qproc:
                 self._qm_process = None
             if hasattr(self, "_set_run_button_running"):
                 self._set_run_button_running(False)
-            self.statusBar().showMessage(f"Failed to start {label}: {exe} ({qproc.errorString()})", 5000)
+            self.statusBar().showMessage(
+                f"Failed to start {label}: {exe} ({qproc.errorString()})", 5000
+            )
             return None
         return qproc
 
-    def run_qm_input(self, forced_code: str | None = None, _force_single_core: bool = False) -> bool:
+    def run_qm_input(
+        self, forced_code: str | None = None, _force_single_core: bool = False
+    ) -> bool:
         """Detect QM program from current input, run it asynchronously, and stream output to right pane."""
         from qm_runner import (
             QM_CODE_DISPLAY,
@@ -1191,12 +1506,18 @@ class ChemToolsMixin:
 
         proc = getattr(self, "_qm_process", None)
         if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
-            self.statusBar().showMessage("A QM job is already running (use Chem -> Stop Running QM Job)", 3500)
+            self.statusBar().showMessage(
+                "A QM job is already running (use Chem -> Stop Running QM Job)", 3500
+            )
             return False
 
-        code_key = forced_code or detect_qm_input_code(self.editor.toPlainText(), self.current_file)
+        code_key = forced_code or detect_qm_input_code(
+            self.editor.toPlainText(), self.current_file
+        )
         if not code_key:
-            self.statusBar().showMessage("Could not detect a QM input format in current buffer", 3000)
+            self.statusBar().showMessage(
+                "Could not detect a QM input format in current buffer", 3000
+            )
             return False
 
         if not self.save_file() or self.current_file is None:
@@ -1228,15 +1549,23 @@ class ChemToolsMixin:
             except OSError:
                 inp_text = self.editor.toPlainText()
             req_nprocs = orca_requested_nprocs(inp_text)
-            run_single_core = _force_single_core or (req_nprocs > 1 and not has_working_mpi())
+            run_single_core = _force_single_core or (
+                req_nprocs > 1 and not has_working_mpi()
+            )
             if run_single_core:
-                serial_inp = orig_input_file.parent / f"{orig_input_file.stem}__serial.inp"
-                serial_inp.write_text(rewrite_orca_input_single_core(inp_text), encoding="utf-8")
+                serial_inp = (
+                    orig_input_file.parent / f"{orig_input_file.stem}__serial.inp"
+                )
+                serial_inp.write_text(
+                    rewrite_orca_input_single_core(inp_text), encoding="utf-8"
+                )
                 run_input_file = serial_inp
 
-        exe, args, output_file, use_stdin, extra_env, file_output_mode = build_qm_command(
-            code_key,
-            run_input_file,
+        exe, args, output_file, use_stdin, extra_env, file_output_mode = (
+            build_qm_command(
+                code_key,
+                run_input_file,
+            )
         )
         if run_single_core and serial_inp is not None:
             output_file = orig_input_file.with_suffix(".out")
@@ -1251,7 +1580,9 @@ class ChemToolsMixin:
             if run_single_core
             else ""
         )
-        out_ed.setPlainText(f"# Running {disp}: {exe} {' '.join(args)}\n{header_note}# Output -> {output_file.name}\n\n")
+        out_ed.setPlainText(
+            f"# Running {disp}: {exe} {' '.join(args)}\n{header_note}# Output -> {output_file.name}\n\n"
+        )
         out_ed.document().setModified(False)
 
         out_fh = None
@@ -1261,7 +1592,9 @@ class ChemToolsMixin:
             except OSError as exc:
                 if serial_inp is not None and serial_inp.is_file():
                     serial_inp.unlink(missing_ok=True)
-                self.statusBar().showMessage(f"Cannot write {output_file.name}: {exc}", 4000)
+                self.statusBar().showMessage(
+                    f"Cannot write {output_file.name}: {exc}", 4000
+                )
                 return False
 
         clean_env = build_clean_subprocess_env(exe, extra_env)
@@ -1321,25 +1654,50 @@ class ChemToolsMixin:
             if serial_inp is not None:
                 serial_stem = serial_inp.with_suffix("")
                 orig_stem = orig_input_file.with_suffix("")
-                for art_ext in (".gbw", ".xyz", ".opt", ".molden", ".molden.input", ".hess", ".property.txt"):
+                for art_ext in (
+                    ".gbw",
+                    ".xyz",
+                    ".opt",
+                    ".molden",
+                    ".molden.input",
+                    ".hess",
+                    ".property.txt",
+                ):
                     src_art = Path(f"{serial_stem}{art_ext}")
                     if src_art.is_file():
                         try:
-                            shutil.move(str(src_art), str(Path(f"{orig_stem}{art_ext}")))
+                            shutil.move(
+                                str(src_art), str(Path(f"{orig_stem}{art_ext}"))
+                            )
                         except OSError:
                             pass
                 serial_inp.unlink(missing_ok=True)
-            if exit_code != 0 and code_key == "orca" and req_nprocs > 1 and not run_single_core and is_mpi_failure_output(out_ed.toPlainText()):
-                append_chunk("\n# Parallel MPI failed — automatically retrying ORCA on 1 core (serial mode)...\n")
-                self.statusBar().showMessage("ORCA MPI failed; retrying on 1 core...", 4000)
-                QTimer.singleShot(50, lambda: self.run_qm_input(forced_code="orca", _force_single_core=True))
+            if (
+                exit_code != 0
+                and code_key == "orca"
+                and req_nprocs > 1
+                and not run_single_core
+                and is_mpi_failure_output(out_ed.toPlainText())
+            ):
+                append_chunk(
+                    "\n# Parallel MPI failed — automatically retrying ORCA on 1 core (serial mode)...\n"
+                )
+                self.statusBar().showMessage(
+                    "ORCA MPI failed; retrying on 1 core...", 4000
+                )
+                QTimer.singleShot(
+                    50,
+                    lambda: self.run_qm_input(
+                        forced_code="orca", _force_single_core=True
+                    ),
+                )
                 return
             if exit_code == 0 and code_key == "orca":
                 stem_path = orig_input_file.with_suffix("")
                 gbw_file = Path(f"{stem_path}.gbw")
                 orca_dir = os.path.dirname(exe) if os.path.isfile(exe) else ""
                 mkl_name = "orca_2mkl.exe" if os.name == "nt" else "orca_2mkl"
-                orca_2mkl = (os.path.join(orca_dir, mkl_name) if orca_dir else None)
+                orca_2mkl = os.path.join(orca_dir, mkl_name) if orca_dir else None
                 if not (orca_2mkl and os.path.isfile(orca_2mkl)):
                     orca_2mkl = _which_in_user_path(mkl_name)
                 if gbw_file.is_file() and orca_2mkl and os.path.isfile(orca_2mkl):
@@ -1359,17 +1717,24 @@ class ChemToolsMixin:
                         pass
             elif exit_code == 0 and code_key == "gaussian":
                 stem_path = orig_input_file.with_suffix("")
-                for chk_cand in (Path(f"{stem_path}.chk"), orig_input_file.parent / "checkpoint.chk"):
+                for chk_cand in (
+                    Path(f"{stem_path}.chk"),
+                    orig_input_file.parent / "checkpoint.chk",
+                ):
                     if chk_cand.is_file():
                         g_dir = os.path.dirname(exe) if os.path.isfile(exe) else ""
                         fchk_name = "formchk.exe" if os.name == "nt" else "formchk"
-                        formchk_bin = (os.path.join(g_dir, fchk_name) if g_dir else None)
+                        formchk_bin = os.path.join(g_dir, fchk_name) if g_dir else None
                         if not (formchk_bin and os.path.isfile(formchk_bin)):
                             formchk_bin = _which_in_user_path(fchk_name)
                         if formchk_bin and os.path.isfile(formchk_bin):
                             try:
                                 subprocess.run(
-                                    [formchk_bin, chk_cand.name, f"{stem_path.name}.fchk"],
+                                    [
+                                        formchk_bin,
+                                        chk_cand.name,
+                                        f"{stem_path.name}.fchk",
+                                    ],
                                     cwd=str(orig_input_file.parent),
                                     env=clean_env,
                                     capture_output=True,
@@ -1383,21 +1748,30 @@ class ChemToolsMixin:
             right_pane = self._pane_for_editor(out_ed)
             if right_pane is not None:
                 right_pane.update_header()
-            if hasattr(self, "qm_nav") and not self.qm_nav.isHidden() and output_file.is_file():
+            if (
+                hasattr(self, "qm_nav")
+                and not self.qm_nav.isHidden()
+                and output_file.is_file()
+            ):
                 self.qm_nav.load_text(out_ed.toPlainText(), output_file)
-            self.statusBar().showMessage(f"{disp} finished (exit {exit_code}) -> {output_file.name}", 5000)
+            self.statusBar().showMessage(
+                f"{disp} finished (exit {exit_code}) -> {output_file.name}", 5000
+            )
 
-        if self._start_streaming_process(
-            exe,
-            args,
-            str(orig_input_file.parent),
-            out_ed,
-            disp,
-            clean_env,
-            on_chunk=_on_chunk,
-            on_finished=_on_qm_finished,
-            stdin_file=str(orig_input_file) if use_stdin else None,
-        ) is None:
+        if (
+            self._start_streaming_process(
+                exe,
+                args,
+                str(orig_input_file.parent),
+                out_ed,
+                disp,
+                clean_env,
+                on_chunk=_on_chunk,
+                on_finished=_on_qm_finished,
+                stdin_file=str(orig_input_file) if use_stdin else None,
+            )
+            is None
+        ):
             if self._qm_out_fh is not None:
                 self._qm_out_fh.close()
                 self._qm_out_fh = None
@@ -1414,11 +1788,17 @@ class ChemToolsMixin:
 
     def run_python_script(self) -> bool:
         """Run current .py file asynchronously in an AppImage/OS-safe Python env, streaming to right pane."""
-        from qm_runner import build_clean_subprocess_env, detect_python_executable, extract_python_cell
+        from qm_runner import (
+            build_clean_subprocess_env,
+            detect_python_executable,
+            extract_python_cell,
+        )
 
         proc = getattr(self, "_qm_process", None)
         if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
-            self.statusBar().showMessage("A job is already running (use Chem -> Stop Running QM Job)", 3500)
+            self.statusBar().showMessage(
+                "A job is already running (use Chem -> Stop Running QM Job)", 3500
+            )
             return False
 
         if not self.save_file() or self.current_file is None:
@@ -1443,10 +1823,16 @@ class ChemToolsMixin:
             exe = resolved_str
             extra_args: list[str] = []
         else:
-            tokens = shlex.split(resolved_str, posix=(os.name != "nt")) if resolved_str else []
+            tokens = (
+                shlex.split(resolved_str, posix=(os.name != "nt"))
+                if resolved_str
+                else []
+            )
             exe = tokens[0] if tokens else resolved_str
             extra_args = tokens[1:]
-        cell = extract_python_cell(self.editor.toPlainText(), self.editor.textCursor().blockNumber() + 1)
+        cell = extract_python_cell(
+            self.editor.toPlainText(), self.editor.textCursor().blockNumber() + 1
+        )
         if cell is not None and cell[0].strip():
             cell_code, c_start, c_end = cell
             args = extra_args + ["-u", "-c", cell_code]
@@ -1467,22 +1853,45 @@ class ChemToolsMixin:
             right_pane = self._pane_for_editor(out_ed)
             if right_pane is not None:
                 right_pane.title_label.setText(f"{script_path.name} [Exit {exit_code}]")
-            self.statusBar().showMessage(f"Python finished (exit {exit_code}): {script_path.name}", 5000)
+            self.statusBar().showMessage(
+                f"Python finished (exit {exit_code}): {script_path.name}", 5000
+            )
 
-        if self._start_streaming_process(
-            exe,
-            args,
-            str(script_path.parent),
-            out_ed,
-            "Python",
-            clean_env,
-            on_finished=_on_py_finished,
-        ) is None:
+        if (
+            self._start_streaming_process(
+                exe,
+                args,
+                str(script_path.parent),
+                out_ed,
+                "Python",
+                clean_env,
+                on_finished=_on_py_finished,
+            )
+            is None
+        ):
             return False
 
         self.statusBar().showMessage(f"Running {script_path.name}...", 4000)
         self.editor.setFocus()
         return True
+
+    def run_python_cell_and_advance(self) -> bool:
+        """Run the current `# %%` Python cell and move the cursor to the next cell."""
+        from qm_runner import next_python_cell_line
+
+        ok = self.run_python_script()
+        nxt = next_python_cell_line(
+            self.editor.toPlainText(), self.editor.textCursor().blockNumber() + 1
+        )
+        if nxt is not None:
+            self.editor.goto_line(nxt + 1)
+        return ok
+
+    def insert_python_cell_marker(self) -> None:
+        """Insert a `# %%` Python cell marker at the cursor."""
+        c = self.editor.textCursor()
+        c.insertText("# %%\n")
+        self.editor.setTextCursor(c)
 
     def run_script_document(self) -> bool:
         """Run a shell/batch/PowerShell/Node/Ruby/Perl/compiled script asynchronously in right pane."""
@@ -1490,16 +1899,22 @@ class ChemToolsMixin:
 
         proc = getattr(self, "_qm_process", None)
         if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
-            self.statusBar().showMessage("A job is already running (use Chem -> Stop Running QM Job)", 3500)
+            self.statusBar().showMessage(
+                "A job is already running (use Chem -> Stop Running QM Job)", 3500
+            )
             return False
 
         if not self.save_file() or self.current_file is None:
             return False
 
         script_path = self.current_file
-        exe, args, label, error_msg = build_script_command(script_path, self.editor.toPlainText())
+        exe, args, label, error_msg = build_script_command(
+            script_path, self.editor.toPlainText()
+        )
         if exe is None:
-            self.statusBar().showMessage(error_msg or f"Cannot run {script_path.name}", 5000)
+            self.statusBar().showMessage(
+                error_msg or f"Cannot run {script_path.name}", 5000
+            )
             return False
 
         out_ed = self._get_or_create_right_pane(
@@ -1516,17 +1931,22 @@ class ChemToolsMixin:
             right_pane = self._pane_for_editor(out_ed)
             if right_pane is not None:
                 right_pane.title_label.setText(f"{script_path.name} [Exit {exit_code}]")
-            self.statusBar().showMessage(f"{label} finished (exit {exit_code}): {script_path.name}", 5000)
+            self.statusBar().showMessage(
+                f"{label} finished (exit {exit_code}): {script_path.name}", 5000
+            )
 
-        if self._start_streaming_process(
-            exe,
-            args,
-            str(script_path.parent),
-            out_ed,
-            label,
-            clean_env,
-            on_finished=_on_script_finished,
-        ) is None:
+        if (
+            self._start_streaming_process(
+                exe,
+                args,
+                str(script_path.parent),
+                out_ed,
+                label,
+                clean_env,
+                on_finished=_on_script_finished,
+            )
+            is None
+        ):
             return False
 
         self.statusBar().showMessage(f"Running {script_path.name} ({label})...", 4000)

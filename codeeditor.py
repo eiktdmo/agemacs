@@ -2,10 +2,34 @@ import re
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QRect, QSize, QTimer, pyqtSignal, QStringListModel
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QTextCursor, QTextFormat, QKeyEvent, QMouseEvent
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QPainter,
+    QTextCursor,
+    QTextDocument,
+    QTextFormat,
+    QKeyEvent,
+    QMouseEvent,
+)
 from PyQt6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget, QApplication, QCompleter
 
 from keymodes import KeyModesMixin
+
+DROPPABLE_IMAGE_EXTS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".pdf",
+    ".eps",
+    ".svg",
+    ".webp",
+    ".bmp",
+    ".tif",
+    ".tiff",
+    ".gif",
+}
 
 
 THEMES = {
@@ -126,7 +150,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         self._macro_events: list[tuple[int, int, str]] = []
         self._vim_macros: dict[str, list[tuple[int, int, str]]] = {}
         self._vim_macro_reg: str = ""
-        self._vim_state: str = "NORMAL"  # "NORMAL", "INSERT", "VISUAL", "VISUAL_LINE", "COMMAND"
+        self._vim_state: str = (
+            "NORMAL"  # "NORMAL", "INSERT", "VISUAL", "VISUAL_LINE", "COMMAND"
+        )
         self._vim_pending: str = ""  # "", "d", "y", "g"
         self._vim_last_action: str = ""
         self._vim_cmd: str = ""
@@ -134,16 +160,35 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         self._vim_reg_is_line: bool = False
         self._theme_name: str = "light"
         self._remote_cursors: dict[str, tuple[int, int]] = {}
+        self._multi_cursors: list[QTextCursor] = []
+        self._image_paste_handler = None
         self._rect_drag_origin: tuple[int, int] | None = None
         self._rect_selection_bounds: tuple[int, int, int, int] | None = None
         self._is_tex: bool = False
         self._tex_dir: str = ""
         self._base_tex_commands = [
-            "\\section{}", "\\subsection{}", "\\subsubsection{}", "\\textbf{}", "\\textit{}",
-            "\\emph{}", "\\cite{}", "\\ref{}", "\\label{}", "\\frac{}{}", "\\sqrt{}",
-            "\\begin{equation}", "\\begin{align}", "\\begin{figure}", "\\begin{table}",
-            "\\begin{itemize}", "\\begin{enumerate}", "\\includegraphics{}", "\\caption{}",
-            "\\usepackage{}", "\\maketitle", "\\tableofcontents",
+            "\\section{}",
+            "\\subsection{}",
+            "\\subsubsection{}",
+            "\\textbf{}",
+            "\\textit{}",
+            "\\emph{}",
+            "\\cite{}",
+            "\\ref{}",
+            "\\label{}",
+            "\\frac{}{}",
+            "\\sqrt{}",
+            "\\begin{equation}",
+            "\\begin{align}",
+            "\\begin{figure}",
+            "\\begin{table}",
+            "\\begin{itemize}",
+            "\\begin{enumerate}",
+            "\\includegraphics{}",
+            "\\caption{}",
+            "\\usepackage{}",
+            "\\maketitle",
+            "\\tableofcontents",
         ]
         self._completer = QCompleter(self._base_tex_commands, self)
         self._completer.setWidget(self)
@@ -203,7 +248,12 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             self.status_message.emit(f"Switched to {mode.capitalize()} mode", 2500)
 
     def _update_cursor_style(self) -> None:
-        if self._mode == "vim" and self._vim_state in ("NORMAL", "VISUAL", "VISUAL_LINE", "VISUAL_BLOCK"):
+        if self._mode == "vim" and self._vim_state in (
+            "NORMAL",
+            "VISUAL",
+            "VISUAL_LINE",
+            "VISUAL_BLOCK",
+        ):
             w = max(8, self.fontMetrics().horizontalAdvance(" "))
             self.setCursorWidth(w)
         else:
@@ -229,14 +279,18 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         if dy:
             self.line_number_area.scroll(0, dy)
         else:
-            self.line_number_area.update(0, rect.y(), self.line_number_area.width(), rect.height())
+            self.line_number_area.update(
+                0, rect.y(), self.line_number_area.width(), rect.height()
+            )
         if rect.contains(self.viewport().rect()):
             self.update_line_number_area_width(0)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         cr = self.contentsRect()
-        self.line_number_area.setGeometry(QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height()))
+        self.line_number_area.setGeometry(
+            QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height())
+        )
 
     def set_theme(self, theme_name: str) -> None:
         if theme_name not in THEMES:
@@ -257,14 +311,20 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
 
         block = self.firstVisibleBlock()
         block_number = block.blockNumber()
-        top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        top = round(
+            self.blockBoundingGeometry(block).translated(self.contentOffset()).top()
+        )
         bottom = top + round(self.blockBoundingRect(block).height())
 
         current_block = self.textCursor().blockNumber()
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 number = str(block_number + 1)
-                painter.setPen(QColor(t["gutter_active"]) if block_number == current_block else QColor(t["gutter_fg"]))
+                painter.setPen(
+                    QColor(t["gutter_active"])
+                    if block_number == current_block
+                    else QColor(t["gutter_fg"])
+                )
                 painter.drawText(
                     0,
                     top,
@@ -409,7 +469,11 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         target = pairs[ch]
         step = 1 if forward else -1
         depth = 0
-        limit = min(doc.characterCount() - 1, check_pos + 4000) if forward else max(-1, check_pos - 4000)
+        limit = (
+            min(doc.characterCount() - 1, check_pos + 4000)
+            if forward
+            else max(-1, check_pos - 4000)
+        )
         p = check_pos
         while p != limit:
             cur = doc.characterAt(p)
@@ -421,7 +485,11 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                     res = []
                     for mp in (check_pos, p):
                         sel = QTextEdit.ExtraSelection()
-                        sel.format.setBackground(QColor("#3e4451" if self._theme_name != "light" else "#dbeafe"))
+                        sel.format.setBackground(
+                            QColor(
+                                "#3e4451" if self._theme_name != "light" else "#dbeafe"
+                            )
+                        )
                         sel.format.setFontWeight(QFont.Weight.Bold)
                         c = self.textCursor()
                         c.setPosition(mp)
@@ -458,9 +526,10 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasUrls():
             for url in event.mimeData().urls():
-                if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in {
-                    ".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg", ".webp"
-                }:
+                if (
+                    url.isLocalFile()
+                    and Path(url.toLocalFile()).suffix.lower() in DROPPABLE_IMAGE_EXTS
+                ):
                     event.acceptProposedAction()
                     return
         super().dragEnterEvent(event)
@@ -471,7 +540,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                 url.toLocalFile()
                 for url in event.mimeData().urls()
                 if url.isLocalFile()
-                and Path(url.toLocalFile()).suffix.lower() in {".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg", ".webp"}
+                and Path(url.toLocalFile()).suffix.lower() in DROPPABLE_IMAGE_EXTS
             ]
             if imgs:
                 for img_path in imgs:
@@ -482,7 +551,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self._press_pos = event.pos()
-        if (event.modifiers() & Qt.KeyboardModifier.AltModifier) and event.button() == Qt.MouseButton.LeftButton:
+        if (
+            event.modifiers() & Qt.KeyboardModifier.AltModifier
+        ) and event.button() == Qt.MouseButton.LeftButton:
             c = self.cursorForPosition(event.pos())
             self._rect_drag_origin = (c.blockNumber(), c.positionInBlock())
             self._rect_selection_bounds = None
@@ -511,6 +582,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         if hl is not None and not getattr(hl, "spellcheck_enabled", True):
             return None
         from highlighter import find_misspelled_spans
+
         blk = c.block()
         if not blk.isValid():
             return None
@@ -537,28 +609,42 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             if hl is not None:
                 hl.rehighlight()
 
-    def _populate_spell_menu(self, menu, abs_start: int, abs_end: int, word: str) -> None:
+    def _populate_spell_menu(
+        self, menu, abs_start: int, abs_end: int, word: str
+    ) -> None:
         from highlighter import SPELL_CHECKER
+
         suggestions = SPELL_CHECKER.suggest(word, limit=6)
         if suggestions:
             for sug in suggestions:
                 act = menu.addAction(f"✓  {sug}")
-                act.triggered.connect(lambda _c=False, r=sug: self._replace_span(abs_start, abs_end, r))
+                act.triggered.connect(
+                    lambda _c=False, r=sug: self._replace_span(abs_start, abs_end, r)
+                )
         else:
             act_none = menu.addAction(f"No suggestions for '{word}'")
             act_none.setEnabled(False)
         menu.addSeparator()
         act_add = menu.addAction(f"Add '{word}' to Dictionary")
-        act_add.triggered.connect(lambda _c=False: (SPELL_CHECKER.add_word(word), self._rehighlight_all()))
+        act_add.triggered.connect(
+            lambda _c=False: (SPELL_CHECKER.add_word(word), self._rehighlight_all())
+        )
         act_ign = menu.addAction(f"Ignore '{word}'")
-        act_ign.triggered.connect(lambda _c=False: (SPELL_CHECKER.ignore_word(word), self._rehighlight_all()))
+        act_ign.triggered.connect(
+            lambda _c=False: (SPELL_CHECKER.ignore_word(word), self._rehighlight_all())
+        )
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._rect_drag_origin is not None:
             c = self.cursorForPosition(event.pos())
             r1, c1 = self._rect_drag_origin
             r2, c2 = c.blockNumber(), c.positionInBlock()
-            self._rect_selection_bounds = (min(r1, r2), max(r1, r2), min(c1, c2), max(c1, c2))
+            self._rect_selection_bounds = (
+                min(r1, r2),
+                max(r1, r2),
+                min(c1, c2),
+                max(c1, c2),
+            )
             self._highlight_rectangle(self._rect_selection_bounds)
             event.accept()
             return
@@ -598,15 +684,19 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             return
         from PyQt6.QtWidgets import QToolTip
         from highlighter import SPELL_CHECKER
+
         word = hit[2]
         suggs = SPELL_CHECKER.suggest(word, limit=4)
         hint = f"Suggestions: {', '.join(suggs)}" if suggs else "No suggestions"
         self._last_hover_span = hit
-        QToolTip.showText(gpos, f"Misspelled '{word}' — {hint} (Right-click to fix)", self)
+        QToolTip.showText(
+            gpos, f"Misspelled '{word}' — {hint} (Right-click to fix)", self
+        )
 
     def build_context_menu(self, pos):
         """Build an intuitively ordered context menu: Spellcheck -> Standard Edit -> Contextual Tools."""
         from PyQt6.QtWidgets import QMenu
+
         menu = QMenu(self)
 
         # 1. Immediate fix: Spellcheck suggestions (if cursor is on a misspelled word)
@@ -652,12 +742,29 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                 )
             )
             blk_txt = cur_pos.block().text()
-            if "\\begin{" in blk_txt or "\\section" in blk_txt or "\\subsection" in blk_txt:
+            if (
+                "\\begin{" in blk_txt
+                or "\\section" in blk_txt
+                or "\\subsection" in blk_txt
+            ):
                 act_fold = menu.addAction("Fold / Unfold Block")
                 act_fold.triggered.connect(self.toggle_fold_current_block)
         elif hasattr(win, "open_in_agymolden"):
             cur_f = getattr(win, "current_file", None)
-            if cur_f and cur_f.suffix.lower() in (".xyz", ".inp", ".gjf", ".com", ".out", ".log", ".pdb", ".cif", ".mol", ".mol2", ".sdf", ".molden"):
+            if cur_f and cur_f.suffix.lower() in (
+                ".xyz",
+                ".inp",
+                ".gjf",
+                ".com",
+                ".out",
+                ".log",
+                ".pdb",
+                ".cif",
+                ".mol",
+                ".mol2",
+                ".sdf",
+                ".molden",
+            ):
                 _ensure_sep()
                 act_open_m = menu.addAction("Open in AgyMolden")
                 act_open_m.triggered.connect(win.open_in_agymolden)
@@ -666,27 +773,37 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         if hasattr(win, "add_comment_at_cursor"):
             menu.addSeparator()
             act_comment = menu.addAction("Add Comment at Line...")
+
             def _add_comment_here() -> None:
                 if not self.textCursor().hasSelection():
                     self.setTextCursor(self.cursorForPosition(pos))
                 win.add_comment_at_cursor()
+
             act_comment.triggered.connect(_add_comment_here)
             if hasattr(win, "toggle_comments_panel"):
                 act_toggle_comments = menu.addAction("Toggle Comments Panel")
                 act_toggle_comments.triggered.connect(win.toggle_comments_panel)
         if self._is_tex and hasattr(win, "tex_compile_current_region"):
-            if self.textCursor().hasSelection() and hasattr(win, "tex_compile_selection"):
+            if self.textCursor().hasSelection() and hasattr(
+                win, "tex_compile_selection"
+            ):
                 act_comp_sel = menu.addAction("📄 Compile Selected Region")
                 act_comp_sel.triggered.connect(win.tex_compile_selection)
             act_comp_sec = menu.addAction("📄 Compile Current Section")
             act_comp_sec.triggered.connect(win.tex_compile_current_region)
         if self.textCursor().hasSelection():
             if hasattr(win, "grammar_check_languagetool"):
-                act_gram_sel = menu.addAction("Check Grammar on Selection (LanguageTool)")
-                act_gram_sel.triggered.connect(lambda: win.grammar_check_languagetool(selection_only=True))
+                act_gram_sel = menu.addAction(
+                    "Check Grammar on Selection (LanguageTool)"
+                )
+                act_gram_sel.triggered.connect(
+                    lambda: win.grammar_check_languagetool(selection_only=True)
+                )
             if hasattr(win, "grammar_check_proselint"):
                 act_prose_sel = menu.addAction("Check Prose on Selection (proselint)")
-                act_prose_sel.triggered.connect(lambda: win.grammar_check_proselint(selection_only=True))
+                act_prose_sel.triggered.connect(
+                    lambda: win.grammar_check_proselint(selection_only=True)
+                )
         return menu
 
     def contextMenuEvent(self, event) -> None:
@@ -697,10 +814,15 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         super().mouseDoubleClickEvent(event)
         if self._is_tex:
             c = self.cursorForPosition(event.pos())
-            self.synctex_forward_requested.emit(c.blockNumber() + 1, c.positionInBlock() + 1)
+            self.synctex_forward_requested.emit(
+                c.blockNumber() + 1, c.positionInBlock() + 1
+            )
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if self._rect_drag_origin is not None and event.button() == Qt.MouseButton.LeftButton:
+        if (
+            self._rect_drag_origin is not None
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
             self._rect_drag_origin = None
             if self._rect_selection_bounds is not None:
                 r1, r2, c1, c2 = self._rect_selection_bounds
@@ -711,7 +833,10 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                     cur = self.textCursor()
                     cur.setPosition(b2.position() + min(c2, len(b2.text())))
                     self.setTextCursor(cur)
-                self.status_message.emit("Column selected (Ctrl+C / C-x r M-w to copy, Ctrl+Shift+V / C-x r y to paste)", 3000)
+                self.status_message.emit(
+                    "Column selected (Ctrl+C / C-x r M-w to copy, Ctrl+Shift+V / C-x r y to paste)",
+                    3000,
+                )
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -725,6 +850,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                 hit = self._misspelled_at_cursor(self.cursorForPosition(event.pos()))
                 if hit is not None:
                     from PyQt6.QtWidgets import QMenu
+
                     menu = QMenu(self)
                     self._populate_spell_menu(menu, *hit)
                     menu.popup(event.globalPosition().toPoint())
@@ -747,7 +873,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                 sel.format.setBackground(QColor(t["sel_bg"]))
                 cur = QTextCursor(block)
                 cur.setPosition(block.position() + s_col)
-                cur.setPosition(block.position() + e_col, QTextCursor.MoveMode.KeepAnchor)
+                cur.setPosition(
+                    block.position() + e_col, QTextCursor.MoveMode.KeepAnchor
+                )
                 sel.cursor = cur
                 extra.append(sel)
         return extra
@@ -761,6 +889,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         from PyQt6.QtCore import QTimer
         from PyQt6.QtGui import QColor, QTextFormat
         from PyQt6.QtWidgets import QTextEdit
+
         block = self.document().findBlockByNumber(line_number - 1)
         if not block.isValid():
             return
@@ -770,7 +899,11 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
         sel.cursor = QTextCursor(block)
         sel.cursor.clearSelection()
-        existing = [s for s in self.extraSelections() if s.format.background().color() != flash_color]
+        existing = [
+            s
+            for s in self.extraSelections()
+            if s.format.background().color() != flash_color
+        ]
         self.setExtraSelections(existing + [sel])
         timer = getattr(self, "_flash_timer", None)
         if timer is None:
@@ -782,8 +915,15 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
 
     def _clear_flash_line(self) -> None:
         from PyQt6.QtGui import QColor
+
         flash_color = QColor(255, 200, 60, 85)
-        self.setExtraSelections([s for s in self.extraSelections() if s.format.background().color() != flash_color])
+        self.setExtraSelections(
+            [
+                s
+                for s in self.extraSelections()
+                if s.format.background().color() != flash_color
+            ]
+        )
 
     def goto_line(self, line_number: int, flash: bool = True) -> None:
         """Move cursor to 1-based line_number and briefly highlight it."""
@@ -800,6 +940,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
     def toggle_fold_current_block(self) -> bool:
         """Fold or unfold the LaTeX \\begin{env}...\\end{env} or \\section{...} block at cursor."""
         import re as _re
+
         blk = self.textCursor().block()
         if not blk.isValid():
             return False
@@ -840,7 +981,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         fold = targets[0].isVisible()
         for b in targets:
             b.setVisible(not fold)
-        self.document().markContentsDirty(blk.position(), max(1, targets[-1].position() - blk.position()))
+        self.document().markContentsDirty(
+            blk.position(), max(1, targets[-1].position() - blk.position())
+        )
         self.viewport().update()
         self.line_number_area.update()
         self.status_message.emit("Folded block" if fold else "Unfolded block", 1500)
@@ -853,23 +996,32 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         c = self.textCursor()
         prefix = self._completer.completionPrefix()
         if prefix:
-            c.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, len(prefix))
+            c.movePosition(
+                QTextCursor.MoveOperation.Left,
+                QTextCursor.MoveMode.KeepAnchor,
+                len(prefix),
+            )
         c.insertText(completion)
         self.setTextCursor(c)
 
     def _handle_tex_env_autoclose(self, event: QKeyEvent) -> bool:
         """Auto-close LaTeX \\begin{env} when pressing Enter at end of line."""
-        if event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+        if event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or (
+            event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
             return False
         c = self.textCursor()
         line_text = c.block().text()
-        m_env = re.match(r"^[ \t]*\\begin\{([A-Za-z0-9_*]+)\}(?:\[[^\]]*\])?(?:\{[^}]*\})?[ \t]*$", line_text)
+        m_env = re.match(
+            r"^[ \t]*\\begin\{([A-Za-z0-9_*]+)\}(?:\[[^\]]*\])?(?:\{[^}]*\})?[ \t]*$",
+            line_text,
+        )
         if not m_env or c.positionInBlock() < len(line_text.rstrip()):
             return False
         env = m_env.group(1)
         if env == "document":
             return False
-        full_after = self.toPlainText()[c.position():]
+        full_after = self.toPlainText()[c.position() :]
         if full_after.count(f"\\begin{{{env}}}") < full_after.count(f"\\end{{{env}}}"):
             return False
         indent = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
@@ -883,12 +1035,50 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if self._completer.popup().isVisible():
-            if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return, Qt.Key.Key_Escape, Qt.Key.Key_Tab):
+            if event.key() in (
+                Qt.Key.Key_Enter,
+                Qt.Key.Key_Return,
+                Qt.Key.Key_Escape,
+                Qt.Key.Key_Tab,
+            ):
                 event.ignore()
                 return
 
+        if self._multi_cursors:
+            if event.key() == Qt.Key.Key_Escape:
+                self.clear_multi_cursors()
+                return
+            if not (
+                event.modifiers()
+                & (
+                    Qt.KeyboardModifier.ControlModifier
+                    | Qt.KeyboardModifier.AltModifier
+                    | Qt.KeyboardModifier.MetaModifier
+                )
+            ):
+                if event.key() == Qt.Key.Key_Backspace:
+                    self._apply_multi_cursor_edit("backspace")
+                    return
+                if event.key() == Qt.Key.Key_Delete:
+                    self._apply_multi_cursor_edit("delete")
+                    return
+                if event.text() and (
+                    event.text().isprintable()
+                    or event.key()
+                    in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab)
+                ):
+                    txt = (
+                        "\n"
+                        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                        else event.text()
+                    )
+                    self._apply_multi_cursor_edit("insert", txt)
+                    return
+
         if self._macro_recording and not self._is_macro_control_key(event):
-            self._macro_events.append((event.key(), int(event.modifiers().value), event.text()))
+            self._macro_events.append(
+                (event.key(), int(event.modifiers().value), event.text())
+            )
 
         if self._mode == "standard":
             mods = event.modifiers()
@@ -900,10 +1090,18 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             if ctrl and event.key() == Qt.Key.Key_Slash:
                 self.toggle_comment()
                 return
-            if ctrl and event.key() == Qt.Key.Key_C and self._rect_selection_bounds is not None:
+            if (
+                ctrl
+                and event.key() == Qt.Key.Key_C
+                and self._rect_selection_bounds is not None
+            ):
                 self._copy_rectangle()
                 return
-            if ctrl and event.key() == Qt.Key.Key_X and self._rect_selection_bounds is not None:
+            if (
+                ctrl
+                and event.key() == Qt.Key.Key_X
+                and self._rect_selection_bounds is not None
+            ):
                 self._kill_rectangle()
                 return
             if ctrl and shift and event.key() == Qt.Key.Key_V:
@@ -932,7 +1130,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             return
         if self._handle_tex_env_autoclose(event):
             return
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
+            event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
             c = self.textCursor()
             line_text = c.block().text()
             indent = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
@@ -947,7 +1147,10 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
     def _handle_auto_pair(self, event: QKeyEvent) -> bool:
         pairs = {"{": "}", "[": "]", "(": ")", "$": "$"}
         ch = event.text()
-        if ch in pairs and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+        if ch in pairs and not (
+            event.modifiers()
+            & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+        ):
             c = self.textCursor()
             if not c.hasSelection():
                 c.insertText(ch + pairs[ch])
@@ -965,6 +1168,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             prev_block = c.block().previous()
             if prev_block.isValid():
                 import re as _re
+
                 m = _re.search(r"\\begin\{([^}]+)\}\s*$", prev_block.text())
                 if m:
                     env = m.group(1)
@@ -980,6 +1184,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         import os as _os
         import re as _re
         from pathlib import Path as _Path
+
         _skip_dirs = {".git", ".venv", "venv", "__pycache__", "node_modules"}
         cite_m = _re.search(
             r"\\(?:cite[pt]?|parencite|textcite|autocite|footcite|fullcite)\*?(?:\[[^\]]*\])*\{([^}]*)$",
@@ -987,7 +1192,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         )
         if cite_m and self._tex_dir:
             if not hasattr(self, "_tex_index_cache"):
-                self._tex_index_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
+                self._tex_index_cache: dict[
+                    tuple[str, str], tuple[float, list[str]]
+                ] = {}
             keys: list[str] = []
             for root, dirs, files in _os.walk(self._tex_dir):
                 dirs[:] = [d for d in dirs if d not in _skip_dirs]
@@ -1001,7 +1208,10 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                             if cached and cached[0] == mtime:
                                 keys.extend(cached[1])
                             else:
-                                found = _re.findall(r"@\w+\{([^,\s]+)", p.read_text(encoding="utf-8", errors="ignore"))
+                                found = _re.findall(
+                                    r"@\w+\{([^,\s]+)",
+                                    p.read_text(encoding="utf-8", errors="ignore"),
+                                )
                                 self._tex_index_cache[cache_k] = (mtime, found)
                                 keys.extend(found)
                         except OSError:
@@ -1015,11 +1225,15 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                 self._completer.complete(cr)
                 return
 
-        ref_m = _re.search(r"\\(?:[Cc]?ref|eqref|pageref|autoref|vref)\*?\{([^}]*)$", line)
+        ref_m = _re.search(
+            r"\\(?:[Cc]?ref|eqref|pageref|autoref|vref)\*?\{([^}]*)$", line
+        )
         if ref_m:
             if not hasattr(self, "_tex_index_cache"):
                 self._tex_index_cache = {}
-            all_labels: set[str] = set(_re.findall(r"\\label\{([^}]+)\}", self.toPlainText()))
+            all_labels: set[str] = set(
+                _re.findall(r"\\label\{([^}]+)\}", self.toPlainText())
+            )
             if self._tex_dir:
                 for root, dirs, files in _os.walk(self._tex_dir):
                     dirs[:] = [d for d in dirs if d not in _skip_dirs]
@@ -1033,7 +1247,10 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                                 if cached and cached[0] == mtime:
                                     all_labels.update(cached[1])
                                 else:
-                                    found = _re.findall(r"\\label\{([^}]+)\}", p.read_text(encoding="utf-8", errors="ignore"))
+                                    found = _re.findall(
+                                        r"\\label\{([^}]+)\}",
+                                        p.read_text(encoding="utf-8", errors="ignore"),
+                                    )
                                     self._tex_index_cache[cache_k] = (mtime, found)
                                     all_labels.update(found)
                             except OSError:
@@ -1064,7 +1281,11 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
     def _is_macro_control_key(self, event: QKeyEvent) -> bool:
         ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         if self._mode == "emacs":
-            return (self._prefix_state == "C-x" and event.key() in (Qt.Key.Key_ParenLeft, Qt.Key.Key_ParenRight, Qt.Key.Key_E)) or (ctrl and event.key() == Qt.Key.Key_X)
+            return (
+                self._prefix_state == "C-x"
+                and event.key()
+                in (Qt.Key.Key_ParenLeft, Qt.Key.Key_ParenRight, Qt.Key.Key_E)
+            ) or (ctrl and event.key() == Qt.Key.Key_X)
         if self._mode == "vim":
             return event.text() == "q" and self._vim_state == "NORMAL"
         return False
@@ -1077,8 +1298,93 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         self._macro_recording = False
         try:
             for k, mods_val, txt in events:
-                ev = QKeyEvent(QKeyEvent.Type.KeyPress, k, Qt.KeyboardModifier(mods_val), txt)
+                ev = QKeyEvent(
+                    QKeyEvent.Type.KeyPress, k, Qt.KeyboardModifier(mods_val), txt
+                )
                 self.keyPressEvent(ev)
         finally:
             self._macro_recording = was_recording
 
+    def clear_multi_cursors(self) -> None:
+        """Clear all secondary multi-cursors and their highlights."""
+        if not self._multi_cursors:
+            return
+        self._multi_cursors.clear()
+        self._refresh_multi_cursor_highlights()
+
+    def _refresh_multi_cursor_highlights(self) -> None:
+        mc_color = (
+            QColor("#264f78") if self._theme_name == "dark" else QColor("#add6ff")
+        )
+        existing = [
+            s
+            for s in self.extraSelections()
+            if s.format.background().color() != mc_color
+        ]
+        for mc in self._multi_cursors:
+            sel = QTextEdit.ExtraSelection()
+            sel.cursor = mc
+            sel.format.setBackground(mc_color)
+            existing.append(sel)
+        self.setExtraSelections(existing)
+
+    def select_next_occurrence(self) -> bool:
+        """Select word under cursor, or add the next occurrence as a multi-cursor."""
+        cur = self.textCursor()
+        if not cur.hasSelection():
+            cur.select(QTextCursor.SelectionType.WordUnderCursor)
+            self.setTextCursor(cur)
+            return cur.hasSelection()
+        needle = cur.selectedText()
+        if not needle:
+            return False
+        doc = self.document()
+        last = self._multi_cursors[-1] if self._multi_cursors else cur
+        nxt = doc.find(
+            needle, last.selectionEnd(), QTextDocument.FindFlag.FindCaseSensitively
+        )
+        if nxt.isNull():
+            nxt = doc.find(needle, 0, QTextDocument.FindFlag.FindCaseSensitively)
+        if nxt.isNull():
+            return False
+        seen = {(cur.selectionStart(), cur.selectionEnd())} | {
+            (c.selectionStart(), c.selectionEnd()) for c in self._multi_cursors
+        }
+        if (nxt.selectionStart(), nxt.selectionEnd()) in seen:
+            return False
+        self._multi_cursors.append(nxt)
+        self._refresh_multi_cursor_highlights()
+        return True
+
+    def insertFromMimeData(self, source) -> None:
+        if (
+            source.hasImage()
+            and not source.hasText()
+            and callable(self._image_paste_handler)
+        ):
+            self._image_paste_handler()
+            return
+        super().insertFromMimeData(source)
+
+    def _apply_multi_cursor_edit(self, op: str, text: str = "") -> None:
+        all_cursors = [self.textCursor(), *self._multi_cursors]
+        all_cursors.sort(key=lambda c: c.selectionStart(), reverse=True)
+        primary = self.textCursor()
+        primary.beginEditBlock()
+        try:
+            for c in all_cursors:
+                if op == "insert":
+                    c.insertText(text)
+                elif op == "backspace":
+                    if c.hasSelection():
+                        c.removeSelectedText()
+                    else:
+                        c.deletePreviousChar()
+                elif op == "delete":
+                    if c.hasSelection():
+                        c.removeSelectedText()
+                    else:
+                        c.deleteChar()
+        finally:
+            primary.endEditBlock()
+        self._refresh_multi_cursor_highlights()
