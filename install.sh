@@ -30,17 +30,31 @@ if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
     done
 fi
 
-if [ -d "$HOME/.local/share/applications" ]; then
-    cat > "$HOME/.local/share/applications/agemacs.desktop" <<EOF
+if [ -f "$DIR/assets/icon-256.png" ]; then
+    mkdir -p "$HOME/.local/share/icons/hicolor/256x256/apps"
+    cp -f "$DIR/assets/icon-256.png" "$HOME/.local/share/icons/hicolor/256x256/apps/agemacs.png"
+fi
+
+mkdir -p "$HOME/.local/share/applications"
+cat > "$HOME/.local/share/applications/agemacs.desktop" <<EOF
 [Desktop Entry]
 Name=agemacs
 Comment=LaTeX, Markdown & Quantum Chemistry Companion Editor
 Exec=$DIR/agemacs %F
+Icon=agemacs
 Terminal=false
 Type=Application
 Categories=Utility;TextEditor;Development;Science;Chemistry;
+StartupWMClass=agemacs
 EOF
+
+if [ -d "$HOME/Desktop" ]; then
+    cp -f "$HOME/.local/share/applications/agemacs.desktop" "$HOME/Desktop/agemacs.desktop"
+    chmod +x "$HOME/Desktop/agemacs.desktop"
 fi
+
+gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 
 if [ -x "$DIR/.venv/bin/python" ]; then
     "$DIR/.venv/bin/python" "$DIR/doctor.py" || true

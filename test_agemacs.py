@@ -3401,6 +3401,69 @@ def run_tests() -> None:
         _d7, _s7, _ = import_dropped_figure(_ext_png, _proj / "doc.rst")
         assert _s7.startswith(".. figure:: figures/")
 
+    # 75. 1-Click LaTeX share detection, inline diff highlights, and Push Request (PR) safeguards
+    from collab_dialogs import is_latex_project_dir
+    from collab_pr import (
+        approve_push_request,
+        compute_line_diff_marks,
+        create_push_request,
+        list_push_requests,
+        reject_push_request,
+    )
+
+    with tempfile.TemporaryDirectory() as _ptd:
+        _proot = Path(_ptd) / "tex_proj"
+        _plain = Path(_ptd) / "plain_proj"
+        _proot.mkdir()
+        _plain.mkdir()
+        _ptex = _proot / "main.tex"
+        _ptex.write_text("line1\nline2\nline3\n", encoding="utf-8")
+        _pnote = _plain / "notes.txt"
+        _pnote.write_text("hello", encoding="utf-8")
+        assert is_latex_project_dir(_ptex) is True
+        assert is_latex_project_dir(_pnote) is False
+
+        # Inline diff highlights (light & dark)
+        _added, _removed = compute_line_diff_marks("a\nb\nc\n", "a\nb2\nc\nd\n")
+        assert 1 in _added and 3 in _added and 1 in _removed
+        _mw2 = MainWindow()
+        _mw2.editor.setPlainText("a\nb2\nc\nd\n")
+        _a_cnt, _r_cnt = _mw2.editor.show_inline_diff("a\nb\nc\n", "a\nb2\nc\nd\n")
+        assert _a_cnt == 2 and _r_cnt == 1 and len(_mw2.editor.extraSelections()) >= 2
+        _mw2.editor.set_theme("dark")
+        _mw2.editor._refresh_diff_highlights()
+        _mw2.editor.clear_inline_diff()
+        assert _mw2.editor._diff_added_lines == set()
+
+        # Push Request: create, 3-way merge approve, path-traversal block, reject
+        _pr1 = create_push_request(_proot, "main.tex", "alice", "line1\nline2\nline3\n", "line1\nline2\nline3_alice\n", "Update line 3")
+        assert len(list_push_requests(_proot, "pending")) == 1
+        # Owner edits line 1 simultaneously -> 3-way merge should succeed cleanly
+        _ptex.write_text("line1_owner\nline2\nline3\n", encoding="utf-8")
+        _ok, _, _target = approve_push_request(_proot, _pr1["id"], "owner")
+        assert _ok is True and _target == _ptex.resolve()
+        _merged_disk = _ptex.read_text(encoding="utf-8")
+        assert "line1_owner" in _merged_disk and "line3_alice" in _merged_disk
+
+        # Path traversal safeguard
+        _pr_bad = create_push_request(_proot, "../escape.txt", "mallory", "", "pwned")
+        _ok_bad, _msg_bad, _ = approve_push_request(_proot, _pr_bad["id"], "owner")
+        assert _ok_bad is False and "unsafe path" in _msg_bad.lower()
+
+        # Reject leaves target untouched
+        _pr2 = create_push_request(_proot, "main.tex", "bob", _merged_disk, "wiped")
+        _ok_rej, _ = reject_push_request(_proot, _pr2["id"], "owner", "No thanks")
+        assert _ok_rej is True
+        assert _ptex.read_text(encoding="utf-8") == _merged_disk
+
+        # Non-modal dialogs
+        _mw2.current_file = _ptex
+        _d_pr = _mw2.open_review_pr_dialog()
+        _d_cfg = _mw2.open_collab_settings_dialog()
+        assert _d_pr.isModal() is False and _d_cfg.isModal() is False
+        _d_pr.close()
+        _d_cfg.close()
+
     print("ALL SAFEGUARD TESTS PASSED", flush=True)
     if __name__ == "__main__":
         # All checks passed. Exit now, before this function's Qt objects are freed:

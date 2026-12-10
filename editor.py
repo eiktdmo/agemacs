@@ -70,6 +70,13 @@ def main() -> int:
     _install_crash_logger()
     args = parse_args(sys.argv[1:])
     app = QApplication(sys.argv)
+    app.setApplicationName("agemacs")
+    app.setDesktopFileName("agemacs")
+    _icon_path = _ROOT_DIR / "assets" / "icon-256.png"
+    if _icon_path.is_file():
+        from PyQt6.QtGui import QIcon
+
+        app.setWindowIcon(QIcon(str(_icon_path)))
     app.setStyle("Fusion")
     first_file = args.files[0] if args.files else None
     window = MainWindow(file_path=first_file, line=args.line)

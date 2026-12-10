@@ -29,6 +29,21 @@ from collab_client import CollabClient
 from theme_manager import fit_dialog_to_screen
 
 
+def is_latex_project_dir(path: Path | None) -> bool:
+    """Return True if *path* is a LaTeX file or inside a folder with .tex/.bib/figures/.agemacs.json."""
+    if path is None:
+        return False
+    p = Path(path)
+    if p.suffix.lower() in (".tex", ".ltx"):
+        return True
+    d = p.parent if p.is_file() or not p.exists() else p
+    if not d.is_dir():
+        return False
+    if (d / ".agemacs.json").is_file() or (d / "figures").is_dir():
+        return True
+    return any(d.glob("*.tex")) or any(d.glob("*.bib"))
+
+
 class CollabDialogsMixin:
     """Provides collaboration info, cloud relay setup, share/join, and LAN server dialogs."""
 
@@ -325,6 +340,8 @@ class CollabDialogsMixin:
 
     def collab_one_click_share(self) -> None:
         """Start a collab session and copy a single invite URL/code."""
+        from PyQt6.QtCore import QSettings
+
         user = self._collab_user("host")
         relay = CollabClient.normalize_target(getattr(self, "_collab_relay_url", "").strip().rstrip("/"))
         lan_port = getattr(self, "_collab_port", 8765)
@@ -350,9 +367,15 @@ class CollabDialogsMixin:
             if not self._ensure_lan_server(lan_port):
                 return
 
-        share_project = self._ask_share_project()
-        if share_project is None:
-            return
+        settings = QSettings("AgyEditor", "agemacs")
+        auto_latex = bool(settings.value("collab/auto_share_latex_project", True, type=bool))
+        true_one_click = bool(relay and auto_latex and is_latex_project_dir(getattr(self, "current_file", None)))
+        if true_one_click:
+            share_project = True
+        else:
+            share_project = self._ask_share_project()
+            if share_project is None:
+                return
         self.project_sync.stop()
         self._collab_project = None
         lan_ip = self._detect_lan_ip() or "127.0.0.1"
@@ -364,6 +387,16 @@ class CollabDialogsMixin:
         if share_project:
             room, invite = self._start_project_share(sync_server, invite_base, user)
             self.collab.path = room.split("/", 1)[1]
+            try:
+                from collab_project import load_state, save_state
+
+                proj_root = self._collab_project["root"]
+                st = load_state(proj_root)
+                st["mode"] = str(settings.value("collab/default_mode", "live", type=str) or "live")
+                st["owner"] = user
+                save_state(proj_root, st)
+            except Exception:
+                pass
         else:
             room = (self.current_file.name if self.current_file else "paper").replace("/", "_")
             invite = f"{invite_base}/{room}"
@@ -376,6 +409,9 @@ class CollabDialogsMixin:
         self._active_collab_invite = invite
         self._sync_collab_menu_state()
         QApplication.clipboard().setText(invite)
+        if true_one_click:
+            self.statusBar().showMessage(f"1-Click Shared LaTeX project! Invite copied: {invite}", 6000)
+            return
         self.statusBar().showMessage(f"Sharing live! Invite copied: {invite}", 5000)
         where = "your 24/7 Cloud Relay" if relay else "this Wi-Fi / LAN only (open TCP port 8765 in your firewall)"
         what = "the project folder and this document" if share_project else "this document"
@@ -385,6 +421,65 @@ class CollabDialogsMixin:
             f"Sharing {what} through {where}.\nInvite copied to your clipboard:\n\n  {invite}\n\n"
             "Send it to your collaborator: they paste it into Tools -> Join Shared Session...",
         )
+
+    def open_collab_settings_dialog(self) -> QDialog:
+        """Open a non-modal dialog for backstage collaboration settings."""
+        from PyQt6.QtCore import QSettings
+        from PyQt6.QtWidgets import QCheckBox, QComboBox
+
+        settings = QSettings("AgyEditor", "agemacs")
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Collaboration Settings")
+        dlg.setModal(False)
+        lay = QVBoxLayout(dlg)
+
+        lay.addWidget(QLabel("Cloud Relay URL (wss://...):", dlg))
+        ed_relay = QLineEdit(str(getattr(self, "_collab_relay_url", "") or ""), dlg)
+        ed_relay.setPlaceholderText("wss://agemacs-collab.your-subdomain.workers.dev")
+        lay.addWidget(ed_relay)
+
+        chk_auto_latex = QCheckBox("1-Click Share: auto-share LaTeX project folders without prompting", dlg)
+        chk_auto_latex.setChecked(bool(settings.value("collab/auto_share_latex_project", True, type=bool)))
+        lay.addWidget(chk_auto_latex)
+
+        lay.addWidget(QLabel("Default Collaboration Mode:", dlg))
+        cmb_mode = QComboBox(dlg)
+        cmb_mode.addItem("Live Co-Editing (Real-time OT)", "live")
+        cmb_mode.addItem("Reviewed / Push-Request Mode (Owner Approves)", "review")
+        cur_mode = str(settings.value("collab/default_mode", "live", type=str) or "live")
+        idx = cmb_mode.findData(cur_mode)
+        if idx >= 0:
+            cmb_mode.setCurrentIndex(idx)
+        lay.addWidget(cmb_mode)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Close, dlg)
+
+        def _save() -> None:
+            relay_val = CollabClient.normalize_target(ed_relay.text().strip().rstrip("/"))
+            self._collab_relay_url = relay_val
+            settings.setValue("collab/relay_url", relay_val)
+            settings.setValue("collab/auto_share_latex_project", bool(chk_auto_latex.isChecked()))
+            mode_val = str(cmb_mode.currentData() or "live")
+            settings.setValue("collab/default_mode", mode_val)
+            proj = getattr(self, "_collab_project", None)
+            if proj and proj.get("root"):
+                try:
+                    from collab_project import load_state, save_state
+
+                    st = load_state(proj["root"])
+                    st["mode"] = mode_val
+                    save_state(proj["root"], st)
+                except Exception:
+                    pass
+            self.statusBar().showMessage("Saved collaboration settings", 3000)
+
+        buttons.accepted.connect(_save)
+        buttons.rejected.connect(dlg.close)
+        lay.addWidget(buttons)
+        fit_dialog_to_screen(dlg, 460, 220)
+        self._collab_settings_dlg = dlg
+        dlg.show()
+        return dlg
 
     def collab_one_click_join(self) -> None:
         """Join a shared document or project using a single invite URL/code and display name."""

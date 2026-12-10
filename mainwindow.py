@@ -1007,6 +1007,22 @@ class MainWindow(
         tools_menu.addAction(act_collab_join)
         self.act_collab_join = act_collab_join
 
+        act_pr_send = QAction("Send Push &Request (PR)...", self)
+        act_pr_send.triggered.connect(self.collab_submit_push_request)
+        tools_menu.addAction(act_pr_send)
+
+        act_pr_review = QAction("Re&view Push Requests...", self)
+        act_pr_review.triggered.connect(self.open_review_pr_dialog)
+        tools_menu.addAction(act_pr_review)
+
+        act_clear_diff = QAction("Clear &Diff Highlights", self)
+        act_clear_diff.triggered.connect(lambda: self.editor.clear_inline_diff())
+        tools_menu.addAction(act_clear_diff)
+
+        act_collab_cfg = QAction("Collaboration &Settings...", self)
+        act_collab_cfg.triggered.connect(self.open_collab_settings_dialog)
+        tools_menu.addAction(act_collab_cfg)
+
         act_shared_list = QAction("My Shared &Projects...", self)
         act_shared_list.setStatusTip(
             "List all local shared projects and open or join them in one click"
@@ -4553,11 +4569,24 @@ class MainWindow(
             exec_line = f'"{bin_cand}" %F'
         else:
             exec_line = f'"{sys.executable}" "{editor_py}" %F'
+        _icon_src = Path(__file__).resolve().parent / "assets" / "icon-256.png"
+        icon_val = "accessories-text-editor"
+        if _icon_src.is_file():
+            try:
+                import shutil
+
+                _icon_dst = Path.home() / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps" / "agemacs.png"
+                _icon_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(_icon_src, _icon_dst)
+                icon_val = "agemacs"
+            except OSError:
+                icon_val = str(_icon_src)
         content = (
             "[Desktop Entry]\nVersion=1.0\nType=Application\nName=agemacs\n"
             "Comment=Scientific LaTeX, Markdown & Quantum Chemistry Editor\n"
-            f"Exec={exec_line}\nIcon=accessories-text-editor\nTerminal=false\n"
+            f"Exec={exec_line}\nIcon={icon_val}\nTerminal=false\n"
             "Categories=Utility;TextEditor;Science;Chemistry;\nStartupNotify=true\n"
+            "StartupWMClass=agemacs\n"
         )
         desktop_file = desk_dir / "agemacs.desktop"
         try:
@@ -5438,6 +5467,14 @@ class MainWindow(
         """Save and push local changes for the current shared project to prevent conflicts."""
         if self.current_file is not None and not self.save_file():
             return
+        proj = getattr(self, "_collab_project", None)
+        if proj and proj.get("root"):
+            from collab_project import load_state
+
+            st = load_state(proj["root"])
+            if st.get("mode") == "review" and st.get("owner") and self._collab_user() != st.get("owner"):
+                self.collab_submit_push_request()
+                return
         if self.project_sync.is_active():
             self.project_sync.push_local_changes()
             self._update_shared_doc_banner()
@@ -5882,6 +5919,7 @@ class MainWindow(
         return "shared" if clicked is use_btn else "mine"
 
     def _apply_collab_text(self, text: str) -> None:
+        old_text = self.editor.toPlainText()
         self._applying_remote = True
         try:
             c = self.editor.textCursor()
@@ -5891,6 +5929,138 @@ class MainWindow(
             self.editor.setTextCursor(c)
         finally:
             self._applying_remote = False
+        if old_text and old_text != text:
+            added, removed = self.editor.show_inline_diff(old_text, text)
+            self.statusBar().showMessage(
+                f"Updated from collaborator (+{added} / -{removed} lines) — Tools -> Clear Diff Highlights to dismiss",
+                5000,
+            )
+
+    def collab_submit_push_request(self) -> dict | None:
+        """Create a push request (PR) for the current file without overwriting main."""
+        from collab_pr import create_push_request
+        from collab_project import find_project_root
+
+        if self.current_file is None:
+            self.statusBar().showMessage("Save or open a file in a project first", 3000)
+            return None
+        proj = getattr(self, "_collab_project", None)
+        root = Path(proj["root"]) if (proj and proj.get("root")) else (find_project_root(self.current_file) or self.current_file.parent)
+        rel = self.current_file.resolve().relative_to(root.resolve()).as_posix()
+        summary, ok = QInputDialog.getText(self, "Send Push Request", "Short summary of your changes:", text="Proposed changes")
+        if not ok:
+            return None
+        base_text = getattr(self, "_collab_shared", None)
+        if base_text is None:
+            base_text = self.current_file.read_text(encoding="utf-8", errors="replace") if self.current_file.exists() else ""
+        proposed_text = self.editor.toPlainText()
+        author = self._collab_user("guest")
+        pr = create_push_request(root, rel, author, base_text, proposed_text, summary)
+        if self.project_sync.is_active():
+            self.project_sync.push_local_changes()
+        self.statusBar().showMessage(f"Sent Push Request ({pr['id']}) for {rel}", 4500)
+        return pr
+
+    def open_review_pr_dialog(self) -> QDialog:
+        """Open a non-modal dialog for the owner to review, preview, approve, or reject push requests."""
+        from collab_pr import approve_push_request, list_push_requests, reject_push_request
+        from collab_project import find_project_root
+        from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QPlainTextEdit
+
+        proj = getattr(self, "_collab_project", None)
+        cur = getattr(self, "current_file", None)
+        root = Path(proj["root"]) if (proj and proj.get("root")) else (find_project_root(cur) if cur else Path.cwd())
+        if root is None and cur is not None:
+            root = cur.parent
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Review Push Requests — {root.name}")
+        dlg.setModal(False)
+        dlg.resize(620, 420)
+        lay = QVBoxLayout(dlg)
+
+        lst = QListWidget(dlg)
+        diff_view = QPlainTextEdit(dlg)
+        diff_view.setReadOnly(True)
+        lay.addWidget(QLabel("Pending Push Requests:", dlg))
+        lay.addWidget(lst, 1)
+        lay.addWidget(QLabel("Unified Diff:", dlg))
+        lay.addWidget(diff_view, 2)
+
+        def _reload() -> None:
+            lst.clear()
+            diff_view.clear()
+            for pr in list_push_requests(root, "pending"):
+                it = QListWidgetItem(f"{pr['rel_path']} — {pr['author']}: {pr['summary']} ({pr['id']})")
+                it.setData(Qt.ItemDataRole.UserRole, pr)
+                lst.addItem(it)
+            if lst.count() > 0:
+                lst.setCurrentRow(0)
+
+        def _on_sel() -> None:
+            it = lst.currentItem()
+            pr = it.data(Qt.ItemDataRole.UserRole) if it else None
+            diff_view.setPlainText(pr.get("diff", "(no diff)") if pr else "")
+
+        lst.currentItemChanged.connect(lambda *_: _on_sel())
+
+        row_btns = QHBoxLayout()
+        btn_preview = QPushButton("Preview Diff in File", dlg)
+        btn_approve = QPushButton("Approve & Merge", dlg)
+        btn_reject = QPushButton("Reject", dlg)
+        btn_close = QPushButton("Close", dlg)
+        row_btns.addWidget(btn_preview)
+        row_btns.addWidget(btn_approve)
+        row_btns.addWidget(btn_reject)
+        row_btns.addStretch(1)
+        row_btns.addWidget(btn_close)
+        lay.addLayout(row_btns)
+
+        def _current_pr() -> dict | None:
+            it = lst.currentItem()
+            return it.data(Qt.ItemDataRole.UserRole) if it else None
+
+        def _preview() -> None:
+            pr = _current_pr()
+            if not pr:
+                return
+            target = (root / pr["rel_path"]).resolve()
+            if target.exists():
+                self.open_file(str(target))
+            self.editor.show_inline_diff(pr.get("base_text", ""), pr.get("proposed_text", ""))
+
+        def _approve() -> None:
+            pr = _current_pr()
+            if not pr:
+                return
+            ok, msg, target = approve_push_request(root, pr["id"], self._collab_user("owner"))
+            self.statusBar().showMessage(msg, 4500)
+            if ok and target is not None and self.current_file and self.current_file.resolve() == target.resolve():
+                old_t = self.editor.toPlainText()
+                new_t = target.read_text(encoding="utf-8", errors="replace")
+                self.editor.setPlainText(new_t)
+                self.editor.show_inline_diff(old_t, new_t)
+            if ok and self.project_sync.is_active():
+                self.project_sync.push_local_changes()
+            _reload()
+
+        def _reject() -> None:
+            pr = _current_pr()
+            if not pr:
+                return
+            _, msg = reject_push_request(root, pr["id"], self._collab_user("owner"))
+            self.statusBar().showMessage(msg, 3500)
+            _reload()
+
+        btn_preview.clicked.connect(_preview)
+        btn_approve.clicked.connect(_approve)
+        btn_reject.clicked.connect(_reject)
+        btn_close.clicked.connect(dlg.close)
+
+        _reload()
+        self._pr_review_dlg = dlg
+        dlg.show()
+        return dlg
 
     def _collab_backup(self, text: str, label: str) -> Path | None:
         """Save text that is about to be replaced, next to the document (never shared)."""

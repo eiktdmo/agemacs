@@ -162,6 +162,8 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         self._remote_cursors: dict[str, tuple[int, int]] = {}
         self._multi_cursors: list[QTextCursor] = []
         self._image_paste_handler = None
+        self._diff_added_lines: set[int] = set()
+        self._diff_removed_before: dict[int, list[str]] = {}
         self._rect_drag_origin: tuple[int, int] | None = None
         self._rect_selection_bounds: tuple[int, int, int, int] | None = None
         self._is_tex: bool = False
@@ -1388,3 +1390,48 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         finally:
             primary.endEditBlock()
         self._refresh_multi_cursor_highlights()
+
+    def show_inline_diff(self, old_text: str, new_text: str) -> tuple[int, int]:
+        """Highlight added/changed and deletion-adjacent lines in the editor."""
+        from collab_pr import compute_line_diff_marks
+
+        added, removed = compute_line_diff_marks(old_text, new_text)
+        self._diff_added_lines = added
+        self._diff_removed_before = removed
+        self._refresh_diff_highlights()
+        return len(added), sum(len(v) for v in removed.values())
+
+    def clear_inline_diff(self) -> None:
+        """Clear all inline diff highlights."""
+        self._diff_added_lines.clear()
+        self._diff_removed_before.clear()
+        self._refresh_diff_highlights()
+
+    def _refresh_diff_highlights(self) -> None:
+        diff_hex = {"#1e3a28", "#ddf4e4", "#4a1f24", "#ffebe9"}
+        existing = [s for s in self.extraSelections() if s.format.background().color().name().lower() not in diff_hex]
+        add_bg = QColor("#1e3a28") if self._theme_name == "dark" else QColor("#ddf4e4")
+        del_bg = QColor("#4a1f24") if self._theme_name == "dark" else QColor("#ffebe9")
+        doc = self.document()
+        max_blk = max(0, doc.blockCount() - 1)
+        for ln in sorted(self._diff_added_lines):
+            if 0 <= ln <= max_blk:
+                blk = doc.findBlockByNumber(ln)
+                sel = QTextEdit.ExtraSelection()
+                sel.format.setBackground(add_bg)
+                sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+                sel.cursor = QTextCursor(blk)
+                sel.cursor.clearSelection()
+                existing.append(sel)
+        for ln in sorted(self._diff_removed_before):
+            if ln in self._diff_added_lines:
+                continue
+            target_ln = min(ln, max_blk)
+            blk = doc.findBlockByNumber(target_ln)
+            sel = QTextEdit.ExtraSelection()
+            sel.format.setBackground(del_bg)
+            sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+            sel.cursor = QTextCursor(blk)
+            sel.cursor.clearSelection()
+            existing.append(sel)
+        self.setExtraSelections(existing)
