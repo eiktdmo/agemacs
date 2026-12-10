@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+import re
 
 from PyQt6.QtCore import QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
@@ -42,6 +43,75 @@ def is_latex_project_dir(path: Path | None) -> bool:
     if (d / ".agemacs.json").is_file() or (d / "figures").is_dir():
         return True
     return any(d.glob("*.tex")) or any(d.glob("*.bib"))
+
+
+_TEX_REF_RE = re.compile(
+    r"\\(?:includegraphics|includesvg|input|include|bibliography|addbibresource)\*?(?:\[[^\]]*\])?\{([^}]+)\}"
+)
+
+
+def find_external_latex_refs(project_root: Path | str) -> list[tuple[Path, str, Path]]:
+    """Return `[(tex_file, raw_ref, resolved_path)]` for LaTeX refs resolving outside *project_root*."""
+    root = Path(project_root).resolve()
+    external: list[tuple[Path, str, Path]] = []
+    skip = {".git", ".venv", "venv", ".build", ".agemacs_snapshots", "__pycache__", "node_modules"}
+    for tex_file in root.rglob("*.tex"):
+        if any(part in skip for part in tex_file.parts):
+            continue
+        try:
+            text = tex_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in _TEX_REF_RE.finditer(text):
+            for raw in m.group(1).split(","):
+                ref = raw.strip()
+                if not ref or ref.startswith("http://") or ref.startswith("https://"):
+                    continue
+                cand = (tex_file.parent / ref).resolve()
+                try:
+                    cand.relative_to(root)
+                except ValueError:
+                    external.append((tex_file, ref, cand))
+    return external
+
+
+def copy_external_refs_into_project(
+    project_root: Path | str,
+    refs: list[tuple[Path, str, Path]],
+) -> int:
+    """Copy existing external files into *project_root* (`figures/` for images) and update `.tex` paths."""
+    import shutil
+
+    root = Path(project_root).resolve()
+    copied = 0
+    for tex_file, raw_ref, src in refs:
+        actual_src = src
+        if not actual_src.exists() and not actual_src.suffix:
+            for ext in (".png", ".pdf", ".jpg", ".jpeg", ".eps", ".svg", ".tex", ".bib"):
+                cand = Path(str(actual_src) + ext)
+                if cand.exists():
+                    actual_src = cand
+                    break
+        if not actual_src.is_file():
+            continue
+        is_img = actual_src.suffix.lower() in {".png", ".jpg", ".jpeg", ".pdf", ".eps", ".svg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
+        dest_dir = (root / "figures") if is_img else root
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / actual_src.name
+        idx = 2
+        while dest.exists() and dest.resolve() != actual_src.resolve():
+            dest = dest_dir / f"{actual_src.stem}_{idx}{actual_src.suffix}"
+            idx += 1
+        shutil.copy2(actual_src, dest)
+        new_rel = dest.resolve().relative_to(tex_file.parent.resolve()).as_posix()
+        try:
+            txt = tex_file.read_text(encoding="utf-8", errors="replace")
+            if raw_ref in txt:
+                tex_file.write_text(txt.replace(raw_ref, new_rel), encoding="utf-8")
+        except OSError:
+            pass
+        copied += 1
+    return copied
 
 
 class CollabDialogsMixin:
@@ -376,6 +446,35 @@ class CollabDialogsMixin:
             share_project = self._ask_share_project()
             if share_project is None:
                 return
+        if share_project and is_latex_project_dir(getattr(self, "current_file", None)):
+            from collab_project import find_project_root
+
+            chk_root = find_project_root(self.current_file) or self.current_file.parent
+            ext_refs = find_external_latex_refs(chk_root)
+            if ext_refs:
+                preview_lines = "\n".join(f"• {r[1]} (in {r[0].name})" for r in ext_refs[:8])
+                if len(ext_refs) > 8:
+                    preview_lines += f"\n... and {len(ext_refs) - 8} more"
+                warn = QMessageBox(self)
+                warn.setIcon(QMessageBox.Icon.Warning)
+                warn.setWindowTitle("External Files Referenced")
+                warn.setText(
+                    "This LaTeX project references files outside the shared folder.\n"
+                    "Collaborators will not be able to compile unless they are inside the project:\n\n"
+                    f"{preview_lines}"
+                )
+                btn_copy = warn.addButton("Copy into Project && Update Paths", QMessageBox.ButtonRole.AcceptRole)
+                btn_anyway = warn.addButton("Share Anyway", QMessageBox.ButtonRole.ActionRole)
+                warn.addButton(QMessageBox.StandardButton.Cancel)
+                warn.exec()
+                clicked = warn.clickedButton()
+                if clicked is btn_copy:
+                    n_copied = copy_external_refs_into_project(chk_root, ext_refs)
+                    if self.current_file and self.current_file.exists():
+                        self.editor.setPlainText(self.current_file.read_text(encoding="utf-8", errors="replace"))
+                    self.statusBar().showMessage(f"Copied {n_copied} external file(s) into project", 4000)
+                elif clicked is not btn_anyway:
+                    return
         self.project_sync.stop()
         self._collab_project = None
         lan_ip = self._detect_lan_ip() or "127.0.0.1"

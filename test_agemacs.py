@@ -3464,6 +3464,26 @@ def run_tests() -> None:
         _d_pr.close()
         _d_cfg.close()
 
+    # 76. External LaTeX reference detection & 1-click copy into project
+    from collab_dialogs import find_external_latex_refs, copy_external_refs_into_project
+
+    with tempfile.TemporaryDirectory() as _etd:
+        _eproj = Path(_etd) / "paper"
+        _eext = Path(_etd) / "outside_figs"
+        _eproj.mkdir()
+        _eext.mkdir()
+        _ext_fig = _eext / "spectrum.png"
+        _ext_fig.write_bytes(b"PNGDATA")
+        _etex = _eproj / "main.tex"
+        _etex.write_text("\\includegraphics{../outside_figs/spectrum.png}\n", encoding="utf-8")
+        _refs = find_external_latex_refs(_eproj)
+        assert len(_refs) == 1 and _refs[0][1] == "../outside_figs/spectrum.png"
+        _copied = copy_external_refs_into_project(_eproj, _refs)
+        assert _copied == 1
+        assert (_eproj / "figures" / "spectrum.png").is_file()
+        assert "figures/spectrum.png" in _etex.read_text(encoding="utf-8")
+        assert find_external_latex_refs(_eproj) == []
+
     print("ALL SAFEGUARD TESTS PASSED", flush=True)
     if __name__ == "__main__":
         # All checks passed. Exit now, before this function's Qt objects are freed:
