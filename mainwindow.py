@@ -477,6 +477,11 @@ class MainWindow(
         self.act_save_as.triggered.connect(self.save_file_as)
         file_menu.addAction(self.act_save_as)
 
+        self.act_revert = QAction("&Revert / Reload from Disk", self)
+        self.act_revert.setShortcut(QKeySequence("F5"))
+        self.act_revert.triggered.connect(self.revert_file)
+        file_menu.addAction(self.act_revert)
+
         act_history = QAction("Version &History && Diff...", self)
         act_history.triggered.connect(self.show_history_viewer)
         file_menu.addAction(act_history)
@@ -5019,6 +5024,24 @@ class MainWindow(
             self.file_watcher.addPath(path)
         elif tries > 0:
             QTimer.singleShot(150, lambda: self._rearm_watch(path, tries - 1))
+
+    def revert_file(self) -> None:
+        """Reload the current file from disk, prompting if there are unsaved changes."""
+        if self.current_file is None or not self.current_file.exists():
+            self.statusBar().showMessage("No file on disk to reload", 3000)
+            return
+        if self.editor.document().isModified():
+            ans = QMessageBox.question(
+                self,
+                "Revert File",
+                f"Discard unsaved changes and reload {self.current_file.name} from disk?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        self._reload_from_disk(self.current_file)
+        self.statusBar().showMessage(f"Reloaded {self.current_file.name} from disk", 3000)
 
     def _reload_from_disk(self, p: Path) -> None:
         new_text = p.read_text(encoding="utf-8")
