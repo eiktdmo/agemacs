@@ -133,8 +133,9 @@ class MainWindow(
         self.file_tree = QTreeView()
         self.file_tree.setModel(self.file_model)
         self.file_tree.setRootIndex(self.file_model.index(str(Path.cwd())))
-        for col in (1, 2, 3):
-            self.file_tree.hideColumn(col)
+        self.file_tree.hideColumn(2)
+        self.file_tree.setSortingEnabled(True)
+        self.file_tree.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.file_tree.setMaximumWidth(240)
         self.file_tree.doubleClicked.connect(self._on_tree_double_clicked)
         self.file_tree.hide()
