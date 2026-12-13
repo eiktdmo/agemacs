@@ -310,6 +310,31 @@ class MainWindow(
         self.file_watcher = QFileSystemWatcher(self)
         self.file_watcher.fileChanged.connect(self._on_external_file_changed)
 
+        # Phase 2 feature state (EMACS-1..4)
+        self._typst_auto_watch: bool = True
+        self._typst_missing_notified: bool = False
+        self._lsp_enabled: bool = True
+        self._lsp_server_overrides: dict[str, str] = {}
+        self._lsp_clients: dict[tuple[str, str], object] = {}
+        self._lsp_missing_notified: set[str] = set()
+        self._pending_lsp_hover_gpos = None
+        self._lsp_change_timer = QTimer(self)
+        self._lsp_change_timer.setSingleShot(True)
+        self._lsp_change_timer.setInterval(350)
+        self._lsp_change_timer.timeout.connect(self._flush_lsp_did_change)
+        self._git_gutter_enabled: bool = True
+        self._project_search_dlg = None
+
+        from wiki_typst_tools import TypstWatchController
+        from project_config import WorkspaceManager
+
+        self._typst_watcher = TypstWatchController(self)
+        self._typst_watcher.pdf_updated.connect(self._on_typst_pdf_updated)
+        self._typst_watcher.compile_error.connect(self._on_typst_compile_error)
+        self._typst_watcher.status_message.connect(self.statusBar().showMessage)
+        self._typst_watcher.missing_tool.connect(self._on_typst_missing_tool)
+        self._workspace_manager = WorkspaceManager()
+
         self.emacs_hint_bar = QLabel(
             "  Emacs:  C-a/C-e Line  |  C-Space Mark  |  C-w/M-w Kill/Copy  |  "
             "C-k Kill Line  |  C-y/M-y Yank/Cycle  |  C-x C-s Save  |  C-x r k/M-w/y Rect  |  C-g Cancel"
@@ -349,7 +374,9 @@ class MainWindow(
         self._setup_menus()
         self._setup_statusbar()
         self._connect_signals()
-        self.set_theme("dark")
+        self.set_theme("system")
+        from native_style import polish_kde_hig_window
+        polish_kde_hig_window(self)
         self._on_mode_changed(self.editor.mode)
         self.load_preferences()
 
@@ -490,7 +517,21 @@ class MainWindow(
         self.recent_menu = file_menu.addMenu("&Recent Files")
         self._recent_files: list[str] = []
 
+        self.workspaces_menu = file_menu.addMenu("&Workspaces")
+        self.workspaces_menu.aboutToShow.connect(self._rebuild_workspaces_menu)
+        self.act_save_workspace = QAction("&Save Workspace As...", self)
+        self.act_save_workspace.triggered.connect(self.save_workspace_dialog)
+        self.act_switch_workspace = QAction("S&witch Workspace...", self)
+        self.act_switch_workspace.setShortcut(QKeySequence("Ctrl+Alt+W"))
+        self.act_switch_workspace.triggered.connect(self.switch_workspace_dialog)
+        self.act_delete_workspace = QAction("&Delete Workspace...", self)
+        self.act_delete_workspace.triggered.connect(self.delete_workspace_dialog)
+        self._rebuild_workspaces_menu()
+
         file_menu.addSeparator()
+        act_preferences = QAction("&Preferences / Settings...", self)
+        act_preferences.triggered.connect(self.open_preferences_dialog)
+        file_menu.addAction(act_preferences)
         act_save_prefs = QAction("Save &Preferences", self)
         act_save_prefs.triggered.connect(self.save_preferences)
         file_menu.addAction(act_save_prefs)
@@ -569,15 +610,25 @@ class MainWindow(
         self.act_goto.triggered.connect(self.goto_line_dialog)
         edit_menu.addAction(self.act_goto)
 
-        act_find_proj = QAction("Find in &Project...", self)
-        act_find_proj.setShortcut(QKeySequence("Ctrl+Shift+F"))
-        act_find_proj.triggered.connect(self.find_in_project)
-        edit_menu.addAction(act_find_proj)
+        self.act_find_proj = QAction("Find && Replace in &Project...", self)
+        self.act_find_proj.setShortcut(QKeySequence("Ctrl+Shift+F"))
+        self.act_find_proj.triggered.connect(self.find_in_project)
+        edit_menu.addAction(self.act_find_proj)
 
         self.act_symbol_outline = QAction("Go to &Symbol / Outline...", self)
         self.act_symbol_outline.setShortcut(QKeySequence("Ctrl+Shift+O"))
         self.act_symbol_outline.triggered.connect(self.open_symbol_outline)
         edit_menu.addAction(self.act_symbol_outline)
+
+        self.act_goto_definition = QAction("Go to &Definition (LSP)", self)
+        self.act_goto_definition.setShortcut(QKeySequence("Alt+."))
+        self.act_goto_definition.triggered.connect(self.lsp_goto_definition)
+        edit_menu.addAction(self.act_goto_definition)
+
+        self.act_hover_docs = QAction("Show &Hover Documentation (LSP)", self)
+        self.act_hover_docs.setShortcut(QKeySequence("Alt+Shift+D"))
+        self.act_hover_docs.triggered.connect(self.lsp_hover_docs)
+        edit_menu.addAction(self.act_hover_docs)
 
         # View menu
         view_menu = menu_bar.addMenu("&View")
@@ -995,6 +1046,24 @@ class MainWindow(
         self.tools_menu = tools_menu
         tools_menu.addAction(self.act_term)
         tools_menu.addAction(act_run_cmd)
+
+        lsp_typst_menu = tools_menu.addMenu("&LSP && Typst")
+        lsp_typst_menu.addAction(self.act_goto_definition)
+        lsp_typst_menu.addAction(self.act_hover_docs)
+        act_lsp_restart = QAction("&Restart Active LSP Server", self)
+        act_lsp_restart.triggered.connect(self.lsp_restart_active)
+        lsp_typst_menu.addAction(act_lsp_restart)
+        lsp_typst_menu.addSeparator()
+        act_typst_compile = QAction("&Compile Typst && Preview PDF", self)
+        act_typst_compile.triggered.connect(lambda: self.compile_typst_and_view())
+        lsp_typst_menu.addAction(act_typst_compile)
+        self.act_typst_auto_watch = QAction("Typst &Auto-Watch on Open/Save", self)
+        self.act_typst_auto_watch.setCheckable(True)
+        self.act_typst_auto_watch.setChecked(True)
+        self.act_typst_auto_watch.setShortcut(QKeySequence("Ctrl+Alt+Shift+T"))
+        self.act_typst_auto_watch.toggled.connect(self.toggle_typst_auto_watch)
+        lsp_typst_menu.addAction(self.act_typst_auto_watch)
+
         tools_menu.addSeparator()
 
         act_collab_share = QAction("&Share Document / Project...", self)
@@ -1671,6 +1740,41 @@ class MainWindow(
                 "default": "Ctrl+Alt+/",
                 "obj": act_tex_comment,
             },
+            {
+                "id": "edit.find_in_project",
+                "category": "Edit",
+                "label": "Find & Replace in Project...",
+                "default": "Ctrl+Shift+F",
+                "obj": self.act_find_proj,
+            },
+            {
+                "id": "lsp.goto_definition",
+                "category": "LSP",
+                "label": "Go to Definition",
+                "default": "Alt+.",
+                "obj": self.act_goto_definition,
+            },
+            {
+                "id": "lsp.hover_docs",
+                "category": "LSP",
+                "label": "Show Hover Documentation",
+                "default": "Alt+Shift+D",
+                "obj": self.act_hover_docs,
+            },
+            {
+                "id": "workspace.switch",
+                "category": "Workspaces",
+                "label": "Switch Workspace...",
+                "default": "Ctrl+Alt+W",
+                "obj": self.act_switch_workspace,
+            },
+            {
+                "id": "typst.toggle_watch",
+                "category": "Typst",
+                "label": "Toggle Typst Auto-Watch",
+                "default": "Ctrl+Alt+Shift+T",
+                "obj": self.act_typst_auto_watch,
+            },
         ]
 
     def _get_binding_seq(self, act_id: str) -> str:
@@ -1716,7 +1820,42 @@ class MainWindow(
     def open_keybindings_dialog(self) -> None:
         from keybindings import KeybindingsDialog
 
-        KeybindingsDialog(self).exec()
+        KeybindingsDialog(self, initial_tab=0).exec()
+
+    def open_preferences_dialog(self) -> None:
+        from keybindings import KeybindingsDialog
+
+        KeybindingsDialog(self, initial_tab=1).exec()
+
+    def apply_feature_settings(
+        self,
+        *,
+        typst_auto_watch: bool | None = None,
+        git_gutter_enabled: bool | None = None,
+        lsp_enabled: bool | None = None,
+        lsp_server_overrides: dict[str, str] | None = None,
+    ) -> None:
+        if typst_auto_watch is not None:
+            self.toggle_typst_auto_watch(typst_auto_watch, remember=False)
+        if git_gutter_enabled is not None:
+            self._git_gutter_enabled = bool(git_gutter_enabled)
+            for pane in self._all_editor_panes():
+                for ed in pane.editors():
+                    ed.set_git_gutter_enabled(self._git_gutter_enabled)
+        if lsp_server_overrides is not None:
+            self._lsp_server_overrides = {
+                str(k): str(v) for k, v in lsp_server_overrides.items() if str(v).strip()
+            }
+        if lsp_enabled is not None:
+            self._lsp_enabled = bool(lsp_enabled)
+            if not self._lsp_enabled:
+                self._stop_all_lsp_clients()
+                for pane in self._all_editor_panes():
+                    for ed in pane.editors():
+                        ed.clear_lsp_diagnostics()
+            elif self.current_file is not None:
+                self._lsp_open_buffer(self.editor, self.current_file)
+        self.save_preferences()
 
     def open_doctor_dialog(self) -> None:
         from doctor import check_environment
@@ -1921,6 +2060,11 @@ class MainWindow(
             if comp_act is not None:
                 comp_act.setText("&Preview")
             other_enabled = False
+        elif ext == ".typ":
+            run_label = "▶ Compile Typst"
+            if comp_act is not None:
+                comp_act.setText("&Compile Typst && View PDF")
+            other_enabled = True
         elif is_tex:
             run_label = "▶ Compile PDF"
             if comp_act is not None:
@@ -2134,6 +2278,10 @@ class MainWindow(
         ed.preview_selection_requested.connect(self.tex_preview_equation)
         ed.wikilink_clicked.connect(self._open_obsidian_wikilink)
         ed.image_dropped.connect(self._on_editor_image_dropped)
+        ed.goto_definition_requested.connect(self.lsp_goto_definition)
+        ed.hover_docs_requested.connect(self._on_editor_hover_requested)
+        ed.completion_requested.connect(self._on_editor_completion_requested)
+        ed.textChanged.connect(self._schedule_lsp_did_change)
         ed.textChanged.connect(self._update_markdown_preview)
         ed.document().contentsChange.connect(self._on_local_contents_change)
 
@@ -2230,6 +2378,8 @@ class MainWindow(
             elif fp.suffix.lower() == ".tex":
                 root = self._resolve_tex_root() or fp
                 pdf_path = root.with_suffix(".pdf")
+            elif fp.suffix.lower() == ".typ":
+                pdf_path = fp.with_suffix(".pdf")
             else:
                 cand = fp.with_suffix(".pdf")
                 if cand.exists():
@@ -3017,6 +3167,8 @@ class MainWindow(
             ext == "" and ("\\documentclass" in text or "\\begin{document}" in text)
         ):
             self.tex_compile_and_view()
+        elif ext == ".typ":
+            self.compile_typst_and_view()
         elif ext in (
             ".md",
             ".markdown",
@@ -3490,11 +3642,63 @@ class MainWindow(
         self.pdf_preview.render_pages()
 
     def find_in_project(self) -> None:
-        query, ok = QInputDialog.getText(self, "Find in Project", "Search text:")
-        if not ok or not query.strip():
-            return
+        from project_search import ProjectSearchDialog
+
         base = self.current_file.parent if self.current_file else Path.cwd()
-        self._start_project_search(base, query.strip())
+        dlg = getattr(self, "_project_search_dlg", None)
+        if dlg is None:
+            dlg = ProjectSearchDialog(base, self)
+            dlg.jump_requested.connect(self._jump_to_project_search_hit)
+            dlg.files_modified.connect(self._reload_files_after_project_replace)
+            self._project_search_dlg = dlg
+        else:
+            dlg.root_edit.setText(str(base))
+        sel = self.editor.textCursor().selectedText() if hasattr(self, "editor") else ""
+        if sel and "\u2029" not in sel:
+            dlg.query_edit.setText(sel)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        dlg.query_edit.setFocus()
+        dlg.query_edit.selectAll()
+
+    def _jump_to_project_search_hit(self, fpath: str, line_no: int) -> None:
+        p = Path(fpath)
+        if not p.is_file():
+            return
+        if not self.current_file or p.resolve() != self.current_file.resolve():
+            if not self._confirm_discard():
+                return
+            self.open_file(str(p), line=line_no)
+        else:
+            self.editor.goto_line(line_no)
+            self.editor.setFocus()
+
+    def _reload_files_after_project_replace(self, modified_paths: list[str]) -> None:
+        resolved_targets = {str(Path(p).resolve()): Path(p) for p in modified_paths}
+        for pane in self._all_editor_panes():
+            for ed in pane.editors():
+                efp = getattr(ed, "_file_path", None)
+                if efp is None:
+                    continue
+                key = str(Path(efp).resolve())
+                if key not in resolved_targets or ed.document().isModified():
+                    continue
+                try:
+                    new_text = resolved_targets[key].read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                pos = ed.textCursor().position()
+                vpos = ed.verticalScrollBar().value()
+                ed.setPlainText(new_text)
+                c = ed.textCursor()
+                c.setPosition(min(pos, len(new_text)))
+                ed.setTextCursor(c)
+                ed.verticalScrollBar().setValue(vpos)
+                ed.document().setModified(False)
+                self._remember_disk(resolved_targets[key])
+                ed.refresh_git_gutter()
+        self._update_title()
 
     def _start_project_search(self, base: Path, q: str) -> None:
         prev = getattr(self, "_project_search_worker", None)
@@ -4624,8 +4828,15 @@ class MainWindow(
             return None
 
     def open_terminal_pane(self) -> TerminalPane:
-        cwd = str(self.current_file.parent) if self.current_file else str(Path.cwd())
+        ws_cwd = getattr(self, "_workspace_terminal_cwd", "")
+        if ws_cwd and Path(ws_cwd).is_dir():
+            cwd = ws_cwd
+        elif self.current_file:
+            cwd = str(self.current_file.parent)
+        else:
+            cwd = str(Path.cwd())
         term = TerminalPane(cwd, self)
+        term._initial_cwd = cwd
         visible_count = (
             len(self.panes)
             + (1 if not self.pdf_preview.isHidden() else 0)
@@ -4911,7 +5122,10 @@ class MainWindow(
                     ext = f".{p.name.lower()}"
                 self.editor.highlighter.set_extension(ext)
         self.editor._is_tex = p.suffix.lower() == ".tex"
+        self.editor._is_typst = p.suffix.lower() == ".typ"
         self.editor._tex_dir = str(p.parent)
+        self.editor.set_git_gutter_enabled(getattr(self, "_git_gutter_enabled", True))
+        self.editor.refresh_git_gutter()
         self.file_tree.setRootIndex(self.file_model.index(str(p.parent)))
         if self.outline_list.isVisible():
             self._refresh_outline()
@@ -4919,6 +5133,8 @@ class MainWindow(
         self._sync_panes_list()
         self._update_title()
         self._sync_preview_for_current_file()
+        self._sync_typst_watch_for_file(p)
+        self._lsp_open_buffer(self.editor, p)
         if line is not None:
             self.editor.goto_line(line)
         self._add_recent_file(str(p.resolve()))
@@ -5155,6 +5371,11 @@ class MainWindow(
             and self.current_file.suffix.lower() == ".tex"
         ):
             self.tex_compile_and_view(_from_auto=True)
+        elif self.current_file.suffix.lower() == ".typ" and getattr(self, "_typst_auto_watch", True):
+            if not self._typst_watcher.is_watching:
+                self.compile_typst_and_view(_from_auto=True)
+        self.editor.refresh_git_gutter()
+        self._lsp_save_buffer(self.editor, self.current_file)
         return True
 
     def save_file_as(self) -> bool:
@@ -5173,9 +5394,16 @@ class MainWindow(
         if not path:
             return False
         self.current_file = Path(path)
+        self.editor._is_tex = self.current_file.suffix.lower() == ".tex"
+        self.editor._is_typst = self.current_file.suffix.lower() == ".typ"
+        self.editor._tex_dir = str(self.current_file.parent)
         if hasattr(self.editor, "highlighter"):
             self.editor.highlighter.set_extension(self.current_file.suffix)
-        return self.save_file()
+        ok = self.save_file()
+        if ok:
+            self._sync_typst_watch_for_file(self.current_file)
+            self._lsp_open_buffer(self.editor, self.current_file)
+        return ok
 
     def _run_in_terminal_or_open(
         self, cmd: str, track_collab_term: bool = False
@@ -6524,6 +6752,12 @@ class MainWindow(
                     getattr(self, "_known_shared_projects", [])
                 ),
                 "auto_sync_nav": bool(getattr(self, "_auto_sync_nav", True)),
+                "typst_auto_watch": bool(getattr(self, "_typst_auto_watch", True)),
+                "lsp_enabled": bool(getattr(self, "_lsp_enabled", True)),
+                "lsp_server_overrides": dict(
+                    getattr(self, "_lsp_server_overrides", {}) or {}
+                ),
+                "git_gutter_enabled": bool(getattr(self, "_git_gutter_enabled", True)),
             }
         )
         if getattr(self, "_last_collab_host", ""):
@@ -6608,6 +6842,19 @@ class MainWindow(
             self.toggle_auto_push_on_compile(
                 data["auto_push_on_compile"], remember=False
             )
+        if isinstance(data.get("typst_auto_watch"), bool):
+            self.toggle_typst_auto_watch(data["typst_auto_watch"], remember=False)
+        if isinstance(data.get("lsp_enabled"), bool):
+            self._lsp_enabled = data["lsp_enabled"]
+        if isinstance(data.get("lsp_server_overrides"), dict):
+            self._lsp_server_overrides = {
+                str(k): str(v) for k, v in data["lsp_server_overrides"].items() if str(v).strip()
+            }
+        if isinstance(data.get("git_gutter_enabled"), bool):
+            self._git_gutter_enabled = data["git_gutter_enabled"]
+            for pane in self._all_editor_panes():
+                for ed in pane.editors():
+                    ed.set_git_gutter_enabled(self._git_gutter_enabled)
         if hasattr(self, "_keybinding_registry"):
             self._apply_all_keybindings()
         self._session_file = data.get("last_file")
@@ -7072,6 +7319,9 @@ class MainWindow(
     def closeEvent(self, event) -> None:
         if self._confirm_discard():
             self.collab_stop_server()
+            if hasattr(self, "_typst_watcher"):
+                self._typst_watcher.stop()
+            self._stop_all_lsp_clients()
             try:
                 p = self._prefs_path()
                 data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
@@ -7124,3 +7374,448 @@ class MainWindow(
             event.accept()
         else:
             event.ignore()
+
+    # ------------------------------------------------------------------
+    # Typst Watch & Live Preview (EMACS-1)
+    # ------------------------------------------------------------------
+    def toggle_typst_auto_watch(self, checked: bool, remember: bool = True) -> None:
+        self._typst_auto_watch = bool(checked)
+        if hasattr(self, "act_typst_auto_watch"):
+            self.act_typst_auto_watch.blockSignals(True)
+            self.act_typst_auto_watch.setChecked(self._typst_auto_watch)
+            self.act_typst_auto_watch.blockSignals(False)
+        if self._typst_auto_watch and self.current_file and self.current_file.suffix.lower() == ".typ":
+            self._sync_typst_watch_for_file(self.current_file)
+        elif not self._typst_auto_watch and hasattr(self, "_typst_watcher"):
+            self._typst_watcher.stop()
+        if remember:
+            self._save_pref("typst_auto_watch", self._typst_auto_watch)
+
+    def _sync_typst_watch_for_file(self, path: Path | None) -> None:
+        if not hasattr(self, "_typst_watcher"):
+            return
+        if path is not None and path.suffix.lower() == ".typ" and path.exists() and getattr(self, "_typst_auto_watch", True):
+            self._typst_watcher.start_watch(path, path.with_suffix(".pdf"))
+        else:
+            self._typst_watcher.stop()
+
+    def compile_typst_and_view(self, _from_auto: bool = False) -> bool:
+        if not self.current_file:
+            if not self.save_file_as():
+                return False
+        elif self.editor.document().isModified() and not _from_auto:
+            if not self.save_file():
+                return False
+        if not self.current_file or self.current_file.suffix.lower() != ".typ":
+            return False
+        pdf_path = self.current_file.with_suffix(".pdf")
+        ok, info = self._typst_watcher.compile_once(self.current_file, pdf_path)
+        if ok:
+            if getattr(self, "_typst_auto_watch", True) and not self._typst_watcher.is_watching:
+                self._typst_watcher.start_watch(self.current_file, pdf_path)
+            return True
+        if not _from_auto:
+            self.statusBar().showMessage(info, 5000)
+        return False
+
+    def _on_typst_pdf_updated(self, pdf_path: str) -> None:
+        p = Path(pdf_path)
+        if not p.exists():
+            return
+        if self.current_file and self.current_file.suffix.lower() == ".typ":
+            if self.current_file.with_suffix(".pdf").resolve() == p.resolve():
+                self._show_pdf_in_pane(p, consolidate=False)
+                self.statusBar().showMessage(f"Typst preview updated: {p.name}", 2500)
+
+    def _on_typst_compile_error(self, msg: str) -> None:
+        first_line = msg.splitlines()[0] if msg else "Typst error"
+        self.statusBar().showMessage(f"Typst: {first_line}", 5000)
+
+    def _on_typst_missing_tool(self, hint: str) -> None:
+        if not getattr(self, "_typst_missing_notified", False):
+            self._typst_missing_notified = True
+            self.statusBar().showMessage(hint, 7000)
+
+    # ------------------------------------------------------------------
+    # Lightweight JSON-RPC LSP Integration (EMACS-2)
+    # ------------------------------------------------------------------
+    def _lsp_workspace_root(self, file_path: Path) -> Path:
+        from project_config import find_project_config_root
+
+        cfg_root = find_project_config_root(file_path)
+        if cfg_root is not None:
+            return cfg_root
+        for parent in (file_path.parent, *file_path.parent.parents):
+            if (parent / ".git").exists():
+                return parent
+        return file_path.parent
+
+    def _lsp_client_for(self, language: str, root: Path, create: bool = True):
+        from lsp_client import LspJsonRpcClient
+
+        key = (language, str(root.resolve()))
+        client = self._lsp_clients.get(key)
+        if client is not None:
+            return client
+        if not create or not getattr(self, "_lsp_enabled", True):
+            return None
+        client = LspJsonRpcClient(language, root, self)
+        client.diagnostics_received.connect(self._on_lsp_diagnostics)
+        client.definition_received.connect(self._on_lsp_definition)
+        client.hover_received.connect(self._on_lsp_hover)
+        client.completion_received.connect(self._on_lsp_completions)
+        client.server_missing.connect(self._on_lsp_server_missing)
+        override = (getattr(self, "_lsp_server_overrides", {}) or {}).get(language)
+        if not client.start(override_cmd=override):
+            client.deleteLater()
+            return None
+        self._lsp_clients[key] = client
+        return client
+
+    def _stop_all_lsp_clients(self) -> None:
+        for client in list(self._lsp_clients.values()):
+            try:
+                client.stop()
+            except Exception:
+                pass
+        self._lsp_clients.clear()
+
+    def _lsp_open_buffer(self, ed: CodeEditor, file_path: Path | None) -> None:
+        if not getattr(self, "_lsp_enabled", True) or file_path is None:
+            return
+        from lsp_client import language_for_path
+
+        lang = language_for_path(file_path)
+        if not lang:
+            return
+        root = self._lsp_workspace_root(file_path)
+        client = self._lsp_client_for(lang, root, create=True)
+        if client is not None:
+            client.did_open(file_path, ed.toPlainText(), language_id=lang)
+
+    def _schedule_lsp_did_change(self) -> None:
+        if getattr(self, "_lsp_enabled", True) and self.current_file is not None:
+            self._lsp_change_timer.start()
+
+    def _flush_lsp_did_change(self) -> None:
+        if not getattr(self, "_lsp_enabled", True) or self.current_file is None:
+            return
+        from lsp_client import language_for_path
+
+        lang = language_for_path(self.current_file)
+        if not lang:
+            return
+        root = self._lsp_workspace_root(self.current_file)
+        client = self._lsp_client_for(lang, root, create=False)
+        if client is not None and client.is_running:
+            client.did_change(self.current_file, self.editor.toPlainText())
+
+    def _lsp_save_buffer(self, ed: CodeEditor, file_path: Path | None) -> None:
+        if not getattr(self, "_lsp_enabled", True) or file_path is None:
+            return
+        from lsp_client import language_for_path
+
+        lang = language_for_path(file_path)
+        if not lang:
+            return
+        root = self._lsp_workspace_root(file_path)
+        client = self._lsp_client_for(lang, root, create=False)
+        if client is not None and client.is_running:
+            client.did_save(file_path, ed.toPlainText())
+
+    def lsp_restart_active(self) -> None:
+        if self.current_file is None:
+            return
+        from lsp_client import language_for_path
+
+        lang = language_for_path(self.current_file)
+        if not lang:
+            self.statusBar().showMessage("No LSP server configured for this file type", 2500)
+            return
+        root = self._lsp_workspace_root(self.current_file)
+        key = (lang, str(root.resolve()))
+        old = self._lsp_clients.pop(key, None)
+        if old is not None:
+            old.stop()
+        self._lsp_missing_notified.discard(lang)
+        self._lsp_open_buffer(self.editor, self.current_file)
+
+    def lsp_goto_definition(self) -> None:
+        if self.current_file is None:
+            return
+        from lsp_client import language_for_path
+
+        lang = language_for_path(self.current_file)
+        c = self.editor.textCursor()
+        if lang and getattr(self, "_lsp_enabled", True):
+            root = self._lsp_workspace_root(self.current_file)
+            client = self._lsp_client_for(lang, root, create=True)
+            if client is not None and client.is_running:
+                client.request_definition(self.current_file, c.blockNumber(), c.positionInBlock())
+                return
+        # Offline fallback: jump to citation key in workspace .bib if cursor is on \cite{key} or @key
+        line_txt = c.block().text()
+        col = c.positionInBlock()
+        for m in re.finditer(r"\\cite[a-zA-Z*]*\{([^}]+)\}|@([A-Za-z0-9_:-]+)", line_txt):
+            if m.start() <= col <= m.end():
+                raw = (m.group(1) or m.group(2) or "").split(",")[0].strip()
+                if raw:
+                    for bib in sorted(self.current_file.parent.glob("*.bib")):
+                        for idx, bline in enumerate(bib.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+                            if re.search(rf"@\w+\{{\s*{re.escape(raw)}\b", bline):
+                                self.open_file(str(bib), line=idx)
+                                return
+
+    def lsp_hover_docs(self) -> None:
+        if self.current_file is None:
+            return
+        c = self.editor.textCursor()
+        gpos = self.editor.viewport().mapToGlobal(self.editor.cursorRect().bottomRight())
+        self._on_editor_hover_requested(c.blockNumber(), c.positionInBlock(), gpos)
+
+    def _on_editor_hover_requested(self, line: int, col: int, gpos) -> None:
+        if not getattr(self, "_lsp_enabled", True) or self.current_file is None:
+            return
+        from lsp_client import language_for_path
+
+        lang = language_for_path(self.current_file)
+        if not lang:
+            return
+        root = self._lsp_workspace_root(self.current_file)
+        client = self._lsp_client_for(lang, root, create=False)
+        if client is not None and client.is_running:
+            self._pending_lsp_hover_gpos = gpos
+            client.request_hover(self.current_file, line, col)
+
+    def _on_editor_completion_requested(self, line: int, col: int) -> None:
+        if not getattr(self, "_lsp_enabled", True) or self.current_file is None:
+            return
+        from lsp_client import language_for_path
+
+        lang = language_for_path(self.current_file)
+        if not lang:
+            return
+        root = self._lsp_workspace_root(self.current_file)
+        client = self._lsp_client_for(lang, root, create=False)
+        if client is not None and client.is_running:
+            client.request_completion(self.current_file, line, col)
+
+    def _on_lsp_diagnostics(self, fpath: str, diags: list) -> None:
+        try:
+            target = str(Path(fpath).resolve()) if fpath else ""
+        except OSError:
+            target = fpath
+        for pane in self._all_editor_panes():
+            for ed in pane.editors():
+                efp = getattr(ed, "_file_path", None)
+                if efp is None:
+                    continue
+                try:
+                    ekey = str(Path(efp).resolve())
+                except OSError:
+                    ekey = str(efp)
+                if ekey == target:
+                    ed.set_lsp_diagnostics(diags)
+
+    def _on_lsp_definition(self, fpath: str, line: int, col: int) -> None:
+        if not fpath:
+            return
+        p = Path(fpath)
+        if p.is_file():
+            self.open_file(str(p), line=line)
+            c = self.editor.textCursor()
+            blk = c.block()
+            if blk.isValid():
+                c.setPosition(blk.position() + min(max(0, col - 1), len(blk.text())))
+                self.editor.setTextCursor(c)
+
+    def _on_lsp_hover(self, text: str) -> None:
+        from PyQt6.QtWidgets import QToolTip
+
+        gpos = self._pending_lsp_hover_gpos or self.editor.viewport().mapToGlobal(
+            self.editor.cursorRect().bottomRight()
+        )
+        QToolTip.showText(gpos, text[:1000], self.editor)
+
+    def _on_lsp_completions(self, items: list) -> None:
+        if hasattr(self, "editor") and self.editor is not None:
+            self.editor.set_lsp_completions(items)
+
+    def _on_lsp_server_missing(self, language: str, hint: str) -> None:
+        if language not in self._lsp_missing_notified:
+            self._lsp_missing_notified.add(language)
+            msg = f"LSP ({language}) not installed — offline mode active."
+            if hint:
+                msg += f" Install: {hint}"
+            self.statusBar().showMessage(msg, 6000)
+
+    # ------------------------------------------------------------------
+    # Named Workspaces / Sessions (EMACS-4)
+    # ------------------------------------------------------------------
+    def _rebuild_workspaces_menu(self) -> None:
+        if not hasattr(self, "workspaces_menu"):
+            return
+        self.workspaces_menu.clear()
+        self.workspaces_menu.addAction(self.act_save_workspace)
+        self.workspaces_menu.addAction(self.act_switch_workspace)
+        self.workspaces_menu.addAction(self.act_delete_workspace)
+        workspaces = self._workspace_manager.list_workspaces()
+        if workspaces:
+            self.workspaces_menu.addSeparator()
+            for ws in workspaces:
+                wname = str(ws.get("name", ""))
+                if not wname:
+                    continue
+                act = QAction(wname, self)
+                act.triggered.connect(lambda _c=False, n=wname: self.restore_workspace(n))
+                self.workspaces_menu.addAction(act)
+
+    def _current_terminal_cwd(self) -> str:
+        for term in self.findChildren(TerminalPane):
+            pid = getattr(term, "_pid", None)
+            if pid:
+                proc_cwd = Path(f"/proc/{pid}/cwd")
+                if proc_cwd.exists():
+                    try:
+                        return str(proc_cwd.resolve())
+                    except OSError:
+                        pass
+            init_cwd = getattr(term, "_initial_cwd", "")
+            if init_cwd:
+                return str(init_cwd)
+        if self.current_file:
+            return str(self.current_file.parent)
+        return str(Path.cwd())
+
+    def _current_split_orientation(self) -> str:
+        panes = self._all_editor_panes()
+        if len(panes) <= 1:
+            return "single"
+        sp = getattr(self, "editor_splitter", None)
+        if sp is not None and sp.orientation() == Qt.Orientation.Vertical:
+            return "vertical"
+        return "horizontal"
+
+    def save_workspace(self, name: str) -> dict:
+        tabs: list[dict] = []
+        seen: set[str] = set()
+        for pane in self._all_editor_panes():
+            for ed in pane.editors():
+                fp = getattr(ed, "_file_path", None)
+                if not fp:
+                    continue
+                s = str(fp)
+                if s in seen:
+                    continue
+                seen.add(s)
+                tabs.append(
+                    {
+                        "path": s,
+                        "line": ed.textCursor().blockNumber() + 1,
+                        "active": ed is self.editor,
+                    }
+                )
+        root_dir = str(self.current_file.parent) if self.current_file else str(Path.cwd())
+        entry = self._workspace_manager.save_workspace(
+            name,
+            root_dir=root_dir,
+            tabs=tabs,
+            split_orientation=self._current_split_orientation(),
+            terminal_cwd=self._current_terminal_cwd(),
+        )
+        self.statusBar().showMessage(f"Saved workspace '{entry['name']}'", 3000)
+        return entry
+
+    def restore_workspace(self, name: str) -> bool:
+        ws = self._workspace_manager.get_workspace(name)
+        if ws is None:
+            self.statusBar().showMessage(f"Workspace '{name}' not found", 3000)
+            return False
+        if not self._confirm_discard():
+            return False
+
+        self.close_other_panes()
+        pane = self._active_pane()
+        while pane.tab_bar.count() > 1:
+            idx = pane.tab_bar.count() - 1
+            ed = pane.stack.widget(idx)
+            pane.tab_bar.removeTab(idx)
+            pane.stack.removeWidget(ed)
+            ed.deleteLater()
+        if pane.tab_bar.count() == 1:
+            ed0 = pane.stack.widget(0)
+            ed0._file_path = None
+            ed0.clear()
+            ed0.document().setModified(False)
+            pane.tab_bar.setTabText(0, "Untitled")
+
+        tabs = [
+            t
+            for t in ws.get("tabs", [])
+            if isinstance(t, dict) and t.get("path") and Path(t["path"]).exists()
+        ]
+        active_path = None
+        active_line = None
+        for idx, t in enumerate(tabs):
+            if idx > 0 and ws.get("split_orientation") in ("horizontal", "vertical") and idx == len(tabs) - 1 and len(self._all_editor_panes()) == 1:
+                ori = (
+                    Qt.Orientation.Vertical
+                    if ws.get("split_orientation") == "vertical"
+                    else Qt.Orientation.Horizontal
+                )
+                self.split_pane(ori)
+            self.open_file(t["path"], line=t.get("line"))
+            if t.get("active"):
+                active_path = t["path"]
+                active_line = t.get("line")
+
+        if active_path:
+            self.open_file(active_path, line=active_line)
+
+        term_cwd = str(ws.get("terminal_cwd") or ws.get("root_dir") or "")
+        self._workspace_terminal_cwd = term_cwd
+        if term_cwd and Path(term_cwd).is_dir():
+            import shlex
+
+            for term in self.findChildren(TerminalPane):
+                try:
+                    quoted = f"cd {shlex.quote(term_cwd)}\n"
+                    term._write_bytes(quoted.encode("utf-8"))
+                except Exception:
+                    pass
+
+        self.statusBar().showMessage(f"Restored workspace '{name}'", 3000)
+        return True
+
+    def save_workspace_dialog(self) -> None:
+        default_name = self.current_file.parent.name if self.current_file else Path.cwd().name
+        name, ok = QInputDialog.getText(
+            self, "Save Workspace As", "Workspace name:", text=default_name
+        )
+        if ok and name.strip():
+            self.save_workspace(name.strip())
+
+    def switch_workspace_dialog(self) -> None:
+        workspaces = self._workspace_manager.list_workspaces()
+        if not workspaces:
+            self.statusBar().showMessage("No saved workspaces yet (use File -> Workspaces -> Save Workspace As...)", 3500)
+            return
+        names = [str(w["name"]) for w in workspaces if w.get("name")]
+        chosen, ok = QInputDialog.getItem(
+            self, "Switch Workspace", "Select workspace:", names, 0, False
+        )
+        if ok and chosen:
+            self.restore_workspace(chosen)
+
+    def delete_workspace_dialog(self) -> None:
+        workspaces = self._workspace_manager.list_workspaces()
+        if not workspaces:
+            self.statusBar().showMessage("No saved workspaces to delete", 2500)
+            return
+        names = [str(w["name"]) for w in workspaces if w.get("name")]
+        chosen, ok = QInputDialog.getItem(
+            self, "Delete Workspace", "Select workspace to delete:", names, 0, False
+        )
+        if ok and chosen:
+            self._workspace_manager.delete_workspace(chosen)
+            self.statusBar().showMessage(f"Deleted workspace '{chosen}'", 2500)

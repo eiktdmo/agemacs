@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.agyapps.AgyEditor</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="org.agyapps">
+    <name>AgyApps</name>
+  </developer>
+  <name>AgyEditor (agemacs)</name>
+  <summary>Scientific LaTeX, Typst, Markdown &amp; Quantum Chemistry Companion Editor</summary>
+  <description>
+    <p>
+      AgyEditor (agemacs) is a fast, lightweight PyQt6 scientific text editor featuring
+      Emacs, Vim, and Standard keybinding modes, live LaTeX/Typst/Markdown PDF preview,
+      JSON-RPC LSP diagnostics, Git gutter indicators, project-wide search and replace,
+      real-time collaboration, an embedded terminal, and two-way AgyMolden companion integration.
+    </p>
+    <ul>
+      <li>First-class LaTeX (+ SyncTeX) and Typst live side-by-side PDF preview.</li>
+      <li>Lightweight JSON-RPC LSP integration (texlab, tinymist, pyright/ruff, rust-analyzer) and BibTeX citation autocomplete.</li>
+      <li>Fast project-wide search and replace, named workspaces, and Git diff gutter indicators.</li>
+      <li>Native KDE Plasma 6 Breeze styling with full Dark and Light theme support.</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.agyapps.AgyEditor.desktop</launchable>
+  <url type="homepage">https://github.com/agyapps/agemacs</url>
+  <url type="bugtracker">https://github.com/agyapps/agemacs/issues</url>
+  <provides>
+    <binary>agemacs</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-12-12">
+      <description>
+        <p>Production release of AgyEditor (agemacs) v1.0.0 with Typst live preview, LSP integration, project-wide search/replace, named workspaces, and Git gutter.</p>
+      </description>
+    </release>
+  </releases>
+</component>

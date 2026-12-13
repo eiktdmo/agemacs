@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=AgyEditor (agemacs)
+GenericName=Scientific Text & LaTeX Editor
+Comment=Lightweight PyQt6 LaTeX, Typst, Markdown & Quantum Chemistry Companion Editor
+Exec=agemacs %F
+Icon=org.agyapps.AgyEditor
+Terminal=false
+Categories=Utility;TextEditor;Chemistry;
+MimeType=text/plain;text/x-tex;text/markdown;text/x-bibtex;text/x-python;
+Keywords=latex;typst;markdown;editor;emacs;vim;chemistry;agymolden;lsp;
+StartupNotify=true
+StartupWMClass=agemacs

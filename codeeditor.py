@@ -1,18 +1,21 @@
 import re
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QRect, QSize, QTimer, pyqtSignal, QStringListModel
+from PyQt6.QtCore import Qt, QRect, QSize, QThread, QTimer, pyqtSignal, QStringListModel
 from PyQt6.QtGui import (
     QColor,
     QFont,
     QFontDatabase,
     QPainter,
+    QPolygon,
+    QTextCharFormat,
     QTextCursor,
     QTextDocument,
     QTextFormat,
     QKeyEvent,
     QMouseEvent,
 )
+from PyQt6.QtCore import QPoint
 from PyQt6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget, QApplication, QCompleter
 
 from keymodes import KeyModesMixin
@@ -99,6 +102,23 @@ THEMES = {
 }
 
 
+class _GitGutterWorker(QThread):
+    """Non-blocking background worker for git diff gutter computation."""
+
+    finished_changes = pyqtSignal(str, dict)
+
+    def __init__(self, file_path: str, parent=None):
+        super().__init__(parent)
+        self._file_path = file_path
+
+    def run(self) -> None:
+        from git_gutter import compute_git_line_changes
+
+        changes = compute_git_line_changes(self._file_path)
+        if not self.isInterruptionRequested():
+            self.finished_changes.emit(self._file_path, changes)
+
+
 class LineNumberArea(QWidget):
     """Left-margin widget that renders line numbers for CodeEditor."""
 
@@ -136,6 +156,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
     preview_selection_requested = pyqtSignal()
     wikilink_clicked = pyqtSignal(str)
     image_dropped = pyqtSignal(str)
+    goto_definition_requested = pyqtSignal()
+    hover_docs_requested = pyqtSignal(int, int, object)
+    completion_requested = pyqtSignal(int, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -167,7 +190,22 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         self._rect_drag_origin: tuple[int, int] | None = None
         self._rect_selection_bounds: tuple[int, int, int, int] | None = None
         self._is_tex: bool = False
+        self._is_typst: bool = False
         self._tex_dir: str = ""
+        self._lsp_diagnostics: list[dict] = []
+        self._lsp_completions: list[str] = []
+        self._git_gutter_changes: dict[int, str] = {}
+        self._git_gutter_enabled: bool = True
+        self._git_gutter_worker: _GitGutterWorker | None = None
+        self._git_gutter_timer = QTimer(self)
+        self._git_gutter_timer.setSingleShot(True)
+        self._git_gutter_timer.setInterval(400)
+        self._git_gutter_timer.timeout.connect(self.refresh_git_gutter)
+        self._lsp_hover_timer = QTimer(self)
+        self._lsp_hover_timer.setSingleShot(True)
+        self._lsp_hover_timer.setInterval(450)
+        self._lsp_hover_timer.timeout.connect(self._on_lsp_hover_timeout)
+        self._pending_lsp_hover: tuple[int, int, QPoint] | None = None
         self._base_tex_commands = [
             "\\section{}",
             "\\subsection{}",
@@ -212,6 +250,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         self.blockCountChanged.connect(self.update_line_number_area_width)
         self.updateRequest.connect(self.update_line_number_area)
         self.cursorPositionChanged.connect(self.highlight_current_line)
+        self.textChanged.connect(self.schedule_git_gutter_refresh)
 
         self.update_line_number_area_width(0)
         self.set_theme("light")
@@ -317,11 +356,14 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             self.blockBoundingGeometry(block).translated(self.contentOffset()).top()
         )
         bottom = top + round(self.blockBoundingRect(block).height())
+        line_h = max(8, self.fontMetrics().height())
+        gutter_w = self.line_number_area.width()
 
         current_block = self.textCursor().blockNumber()
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
-                number = str(block_number + 1)
+                ln = block_number + 1
+                number = str(ln)
                 painter.setPen(
                     QColor(t["gutter_active"])
                     if block_number == current_block
@@ -330,15 +372,177 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                 painter.drawText(
                     0,
                     top,
-                    self.line_number_area.width() - 6,
-                    self.fontMetrics().height(),
+                    gutter_w - 6,
+                    line_h,
                     Qt.AlignmentFlag.AlignRight,
                     number,
                 )
+                if self._git_gutter_enabled and ln in self._git_gutter_changes:
+                    kind = self._git_gutter_changes[ln]
+                    gx = max(0, gutter_w - 4)
+                    if kind == "added":
+                        painter.fillRect(gx, top + 1, 3, max(4, line_h - 2), QColor("#22c55e"))
+                    elif kind == "modified":
+                        painter.fillRect(gx, top + 1, 3, max(4, line_h - 2), QColor("#3b82f6"))
+                    elif kind == "deleted":
+                        painter.setPen(Qt.PenStyle.NoPen)
+                        painter.setBrush(QColor("#ef4444"))
+                        y_bot = top + line_h - 1
+                        tri = QPolygon([
+                            QPoint(gx, y_bot - 5),
+                            QPoint(gx + 3, y_bot - 2),
+                            QPoint(gx, y_bot),
+                        ])
+                        painter.drawPolygon(tri)
+                        painter.setBrush(Qt.BrushStyle.NoBrush)
             block = block.next()
             top = bottom
             bottom = top + round(self.blockBoundingRect(block).height())
             block_number += 1
+
+    def set_git_gutter_changes(self, changes: dict[int, str]) -> None:
+        self._git_gutter_changes = dict(changes or {})
+        self.line_number_area.update()
+
+    def set_git_gutter_enabled(self, enabled: bool) -> None:
+        self._git_gutter_enabled = bool(enabled)
+        if not self._git_gutter_enabled:
+            self._git_gutter_changes.clear()
+            self.line_number_area.update()
+        else:
+            self.refresh_git_gutter()
+
+    def schedule_git_gutter_refresh(self) -> None:
+        if self._git_gutter_enabled and getattr(self, "_file_path", None):
+            self._git_gutter_timer.start()
+
+    def refresh_git_gutter(self) -> None:
+        fp = getattr(self, "_file_path", None)
+        if not self._git_gutter_enabled or not fp:
+            self._git_gutter_changes.clear()
+            self.line_number_area.update()
+            return
+        fp_str = str(fp)
+        prev = self._git_gutter_worker
+        if prev is not None and prev.isRunning():
+            prev.requestInterruption()
+            prev.wait(100)
+        worker = _GitGutterWorker(fp_str, self)
+        worker.finished_changes.connect(self._on_git_gutter_ready)
+        self._git_gutter_worker = worker
+        worker.start()
+
+    def _on_git_gutter_ready(self, file_path: str, changes: dict) -> None:
+        cur_fp = getattr(self, "_file_path", None)
+        if cur_fp and str(cur_fp) == file_path:
+            self.set_git_gutter_changes(changes)
+
+    def set_lsp_diagnostics(self, diagnostics: list[dict]) -> None:
+        self._lsp_diagnostics = list(diagnostics or [])
+        self.highlight_current_line()
+
+    def clear_lsp_diagnostics(self) -> None:
+        if self._lsp_diagnostics:
+            self._lsp_diagnostics.clear()
+            self.highlight_current_line()
+
+    def _lsp_diagnostic_selections(self) -> list[QTextEdit.ExtraSelection]:
+        if not self._lsp_diagnostics:
+            return []
+        doc = self.document()
+        max_pos = max(0, doc.characterCount() - 1)
+        out: list[QTextEdit.ExtraSelection] = []
+        for d in self._lsp_diagnostics:
+            try:
+                l0 = max(0, int(d.get("line", 0)))
+                c0 = max(0, int(d.get("col", 0)))
+                l1 = max(l0, int(d.get("end_line", l0)))
+                c1 = max(0, int(d.get("end_col", c0 + 1)))
+                sev = int(d.get("severity", 1))
+            except (TypeError, ValueError):
+                continue
+            b0 = doc.findBlockByNumber(l0)
+            b1 = doc.findBlockByNumber(l1)
+            if not b0.isValid():
+                continue
+            if not b1.isValid():
+                b1 = b0
+            start = min(b0.position() + min(c0, len(b0.text())), max_pos)
+            end = min(b1.position() + min(c1, len(b1.text())), max_pos)
+            if end <= start:
+                end = min(start + 1, b0.position() + len(b0.text()), max_pos)
+            if end <= start:
+                continue
+            sel = QTextEdit.ExtraSelection()
+            sel.format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
+            sel.format.setUnderlineColor(QColor("#ef4444" if sev == 1 else "#f59e0b"))
+            msg = str(d.get("message", ""))
+            if msg:
+                sel.format.setToolTip(msg)
+            cur = self.textCursor()
+            cur.setPosition(start)
+            cur.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            sel.cursor = cur
+            out.append(sel)
+        return out
+
+    def _diagnostic_at_cursor(self, c: QTextCursor) -> dict | None:
+        if not self._lsp_diagnostics:
+            return None
+        line = c.blockNumber()
+        col = c.positionInBlock()
+        for d in self._lsp_diagnostics:
+            l0 = int(d.get("line", -1))
+            l1 = int(d.get("end_line", l0))
+            c0 = int(d.get("col", 0))
+            c1 = int(d.get("end_col", c0 + 1))
+            if l0 <= line <= l1:
+                if l0 == l1 and not (c0 <= col <= max(c0 + 1, c1)):
+                    continue
+                return d
+        return None
+
+    def _multi_cursor_selections(self) -> list[QTextEdit.ExtraSelection]:
+        if not self._multi_cursors:
+            return []
+        mc_color = QColor("#264f78") if self._theme_name == "dark" else QColor("#add6ff")
+        out: list[QTextEdit.ExtraSelection] = []
+        for mc in self._multi_cursors:
+            sel = QTextEdit.ExtraSelection()
+            sel.cursor = mc
+            sel.format.setBackground(mc_color)
+            out.append(sel)
+        return out
+
+    def _inline_diff_selections(self) -> list[QTextEdit.ExtraSelection]:
+        if not self._diff_added_lines and not self._diff_removed_before:
+            return []
+        add_bg = QColor("#1e3a28") if self._theme_name == "dark" else QColor("#ddf4e4")
+        del_bg = QColor("#4a1f24") if self._theme_name == "dark" else QColor("#ffebe9")
+        doc = self.document()
+        max_blk = max(0, doc.blockCount() - 1)
+        out: list[QTextEdit.ExtraSelection] = []
+        for ln in sorted(self._diff_added_lines):
+            if 0 <= ln <= max_blk:
+                blk = doc.findBlockByNumber(ln)
+                sel = QTextEdit.ExtraSelection()
+                sel.format.setBackground(add_bg)
+                sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+                sel.cursor = QTextCursor(blk)
+                sel.cursor.clearSelection()
+                out.append(sel)
+        for ln in sorted(self._diff_removed_before):
+            if ln in self._diff_added_lines:
+                continue
+            target_ln = min(ln, max_blk)
+            blk = doc.findBlockByNumber(target_ln)
+            sel = QTextEdit.ExtraSelection()
+            sel.format.setBackground(del_bg)
+            sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+            sel.cursor = QTextCursor(blk)
+            sel.cursor.clearSelection()
+            out.append(sel)
+        return out
 
     def highlight_current_line(self) -> None:
         extra_selections = []
@@ -354,6 +558,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             extra_selections.extend(self._remote_cursor_selections())
             extra_selections.extend(self._rect_selections())
             extra_selections.extend(self._comment_selections())
+            extra_selections.extend(self._lsp_diagnostic_selections())
+            extra_selections.extend(self._multi_cursor_selections())
+            extra_selections.extend(self._inline_diff_selections())
         self.setExtraSelections(extra_selections)
 
     def set_comment_highlights(self, ranges: list[tuple[int, int, int]]) -> None:
@@ -650,24 +857,57 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             self._highlight_rectangle(self._rect_selection_bounds)
             event.accept()
             return
-        if self._spell_hover_enabled and event.buttons() == Qt.MouseButton.NoButton:
-            hit = self._misspelled_at_cursor(self.cursorForPosition(event.pos()))
-            if hit is not None:
-                if hit != self._last_hover_span:
-                    self._pending_hover_hit = hit
-                    self._pending_hover_gpos = event.globalPosition().toPoint()
-                    self._spell_hover_timer.start()
-            else:
-                self._spell_hover_timer.stop()
-                self._pending_hover_hit = None
-                self._last_hover_span = None
+        if event.buttons() == Qt.MouseButton.NoButton:
+            c_pos = self.cursorForPosition(event.pos())
+            diag = self._diagnostic_at_cursor(c_pos)
+            if diag is not None:
+                from PyQt6.QtWidgets import QToolTip
+                msg = str(diag.get("message", "")).strip()
+                src = str(diag.get("source", "")).strip()
+                prefix = f"[{src}] " if src else ""
+                if msg:
+                    QToolTip.showText(event.globalPosition().toPoint(), prefix + msg, self)
+            if self._spell_hover_enabled:
+                hit = self._misspelled_at_cursor(c_pos)
+                if hit is not None:
+                    if hit != self._last_hover_span:
+                        self._pending_hover_hit = hit
+                        self._pending_hover_gpos = event.globalPosition().toPoint()
+                        self._spell_hover_timer.start()
+                    self._lsp_hover_timer.stop()
+                else:
+                    self._spell_hover_timer.stop()
+                    self._pending_hover_hit = None
+                    self._last_hover_span = None
+                    if getattr(self, "_file_path", None) and diag is None:
+                        self._pending_lsp_hover = (
+                            c_pos.blockNumber(),
+                            c_pos.positionInBlock(),
+                            event.globalPosition().toPoint(),
+                        )
+                        self._lsp_hover_timer.start()
+            elif getattr(self, "_file_path", None) and diag is None:
+                self._pending_lsp_hover = (
+                    c_pos.blockNumber(),
+                    c_pos.positionInBlock(),
+                    event.globalPosition().toPoint(),
+                )
+                self._lsp_hover_timer.start()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:
         self._spell_hover_timer.stop()
+        self._lsp_hover_timer.stop()
         self._pending_hover_hit = None
+        self._pending_lsp_hover = None
         self._last_hover_span = None
         super().leaveEvent(event)
+
+    def _on_lsp_hover_timeout(self) -> None:
+        if self._pending_lsp_hover is None:
+            return
+        ln, col, gpos = self._pending_lsp_hover
+        self.hover_docs_requested.emit(ln, col, gpos)
 
     def _on_spell_hover_timeout(self) -> None:
         if not self._spell_hover_enabled or self._pending_hover_hit is None:
@@ -734,6 +974,21 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             if hasattr(win, "send_selection_to_agymolden"):
                 act_mold = menu.addAction("Send Selection to AgyMolden")
                 act_mold.triggered.connect(win.send_selection_to_agymolden)
+
+        if getattr(self, "_file_path", None):
+            _ensure_sep()
+            act_def = menu.addAction("Go to Definition (Alt+.)")
+            act_def.triggered.connect(
+                lambda: (self.setTextCursor(cur_pos), self.goto_definition_requested.emit())
+            )
+            act_hover = menu.addAction("Show Hover Documentation")
+            act_hover.triggered.connect(
+                lambda: self.hover_docs_requested.emit(
+                    cur_pos.blockNumber(),
+                    cur_pos.positionInBlock(),
+                    self.viewport().mapToGlobal(pos),
+                )
+            )
 
         if self._is_tex:
             _ensure_sep()
@@ -1161,17 +1416,125 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                 return True
         return False
 
-    def _handle_tex_assist(self, event: QKeyEvent) -> None:
-        if not self._is_tex:
+    def set_lsp_completions(self, items: list[dict | str]) -> None:
+        """Store LSP completion items and show popup if relevant."""
+        labels: list[str] = []
+        seen: set[str] = set()
+        for it in items or []:
+            val = str(it.get("insertText") or it.get("label") or "") if isinstance(it, dict) else str(it)
+            if val and val not in seen:
+                seen.add(val)
+                labels.append(val)
+        self._lsp_completions = labels
+        if not labels:
             return
+        c = self.textCursor()
+        line = c.block().text()[: c.positionInBlock()]
+        m = re.search(r"([A-Za-z0-9_\\@:-]+)$", line)
+        prefix = m.group(1) if m else ""
+        if prefix.startswith("@"):
+            prefix = prefix[1:]
+        merged = list(labels)
+        if self._is_tex or self._is_typst:
+            for k in self._collect_bib_keys():
+                if k not in seen:
+                    seen.add(k)
+                    merged.append(k)
+        self._completer.setModel(QStringListModel(merged))
+        self._completer.setCompletionPrefix(prefix)
+        cr = self.cursorRect()
+        cr.setWidth(260)
+        self._completer.complete(cr)
+
+    def _collect_bib_keys(self, query: str = "") -> list[str]:
+        """Collect citation keys from workspace .bib files using bib_pandoc_tools."""
+        if not self._tex_dir:
+            return []
+        import os as _os
+        from bib_pandoc_tools import BibEntry, lookup_citations, parse_bib_file
+
+        if not hasattr(self, "_tex_index_cache"):
+            self._tex_index_cache: dict[tuple[str, str], tuple[float, list]] = {}
+        skip_dirs = {".git", ".venv", "venv", "__pycache__", "node_modules"}
+        entries: list[BibEntry] = []
+        for root, dirs, files in _os.walk(self._tex_dir):
+            dirs[:] = [d for d in dirs if d not in skip_dirs]
+            for fname in sorted(files):
+                if fname.endswith(".bib"):
+                    p = Path(root) / fname
+                    try:
+                        mtime = p.stat().st_mtime
+                        cache_k = (str(p), "bib")
+                        cached = self._tex_index_cache.get(cache_k)
+                        if cached and cached[0] == mtime:
+                            entries.extend(cached[1])
+                        else:
+                            parsed = parse_bib_file(p)
+                            if not parsed:
+                                raw_keys = re.findall(
+                                    r"@\w+\{([^,\s]+)",
+                                    p.read_text(encoding="utf-8", errors="ignore"),
+                                )
+                                parsed = [BibEntry(entry_type="misc", key=k) for k in raw_keys]
+                            self._tex_index_cache[cache_k] = (mtime, parsed)
+                            entries.extend(parsed)
+                    except (OSError, UnicodeDecodeError):
+                        pass
+        if not entries:
+            return []
+        matched = lookup_citations(entries, query, limit=100) if query else entries
+        seen: set[str] = set()
+        out: list[str] = []
+        for e in matched:
+            if e.key and e.key not in seen:
+                seen.add(e.key)
+                out.append(e.key)
+        return out
+
+    def _handle_tex_assist(self, event: QKeyEvent) -> None:
+        c = self.textCursor()
+        line = c.block().text()[: c.positionInBlock()]
+
+        # Typst @citation completion (offline .bib + LSP completions)
+        if self._is_typst:
+            m_typ_cite = re.search(r"@([A-Za-z0-9_:-]*)$", line)
+            if m_typ_cite:
+                prefix = m_typ_cite.group(1)
+                keys = self._collect_bib_keys(prefix)
+                merged = list(keys)
+                for lc in self._lsp_completions:
+                    if lc not in merged:
+                        merged.append(lc)
+                if merged:
+                    self._completer.setModel(QStringListModel(merged))
+                    self._completer.setCompletionPrefix(prefix)
+                    cr = self.cursorRect()
+                    cr.setWidth(240)
+                    self._completer.complete(cr)
+                    return
+            if event.text() and (event.text().isalnum() or event.text() in ("#", ".", "@")):
+                self.completion_requested.emit(c.blockNumber(), c.positionInBlock())
+            elif not event.text().isalnum():
+                self._completer.popup().hide()
+            return
+
+        if not self._is_tex:
+            if getattr(self, "_file_path", None) and event.text() and (
+                event.text().isalnum() or event.text() in (".", "_")
+            ):
+                m_id = re.search(r"([A-Za-z_][A-Za-z0-9_]{1,})$", line)
+                if m_id or event.text() == ".":
+                    self.completion_requested.emit(c.blockNumber(), c.positionInBlock())
+            elif not (event.text() and (event.text().isalnum() or event.text() == "_")):
+                if self._completer.popup().isVisible():
+                    self._completer.popup().hide()
+            return
+
         # Auto-close \begin{env} on Enter
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            c = self.textCursor()
             prev_block = c.block().previous()
             if prev_block.isValid():
-                import re as _re
-
-                m = _re.search(r"\\begin\{([^}]+)\}\s*$", prev_block.text())
+                m = re.search(r"\\begin\{([^}]+)\}\s*$", prev_block.text())
                 if m:
                     env = m.group(1)
                     pos = c.position()
@@ -1179,62 +1542,40 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                     c.setPosition(pos)
                     self.setTextCursor(c)
             return
-        # LaTeX \command autocomplete
-        c = self.textCursor()
-        line = c.block().text()[: c.positionInBlock()]
+
         # LaTeX \cite{...} and \ref{...} smart autocomplete
         import os as _os
-        import re as _re
         from pathlib import Path as _Path
 
         _skip_dirs = {".git", ".venv", "venv", "__pycache__", "node_modules"}
-        cite_m = _re.search(
+        cite_m = re.search(
             r"\\(?:cite[pt]?|parencite|textcite|autocite|footcite|fullcite)\*?(?:\[[^\]]*\])*\{([^}]*)$",
             line,
         )
         if cite_m and self._tex_dir:
-            if not hasattr(self, "_tex_index_cache"):
-                self._tex_index_cache: dict[
-                    tuple[str, str], tuple[float, list[str]]
-                ] = {}
-            keys: list[str] = []
-            for root, dirs, files in _os.walk(self._tex_dir):
-                dirs[:] = [d for d in dirs if d not in _skip_dirs]
-                for fname in files:
-                    if fname.endswith(".bib"):
-                        p = _Path(root) / fname
-                        try:
-                            mtime = p.stat().st_mtime
-                            cache_k = (str(p), "bib")
-                            cached = self._tex_index_cache.get(cache_k)
-                            if cached and cached[0] == mtime:
-                                keys.extend(cached[1])
-                            else:
-                                found = _re.findall(
-                                    r"@\w+\{([^,\s]+)",
-                                    p.read_text(encoding="utf-8", errors="ignore"),
-                                )
-                                self._tex_index_cache[cache_k] = (mtime, found)
-                                keys.extend(found)
-                        except OSError:
-                            pass
+            prefix = cite_m.group(1).split(",")[-1].lstrip()
+            keys = self._collect_bib_keys(prefix)
+            if not keys:
+                keys = self._collect_bib_keys("")
+            for lc in self._lsp_completions:
+                if lc not in keys:
+                    keys.append(lc)
             if keys:
-                prefix = cite_m.group(1).split(",")[-1].lstrip()
-                self._completer.setModel(QStringListModel(sorted(set(keys))))
+                self._completer.setModel(QStringListModel(keys))
                 self._completer.setCompletionPrefix(prefix)
                 cr = self.cursorRect()
                 cr.setWidth(240)
                 self._completer.complete(cr)
                 return
 
-        ref_m = _re.search(
+        ref_m = re.search(
             r"\\(?:[Cc]?ref|eqref|pageref|autoref|vref)\*?\{([^}]*)$", line
         )
         if ref_m:
             if not hasattr(self, "_tex_index_cache"):
                 self._tex_index_cache = {}
             all_labels: set[str] = set(
-                _re.findall(r"\\label\{([^}]+)\}", self.toPlainText())
+                re.findall(r"\\label\{([^}]+)\}", self.toPlainText())
             )
             if self._tex_dir:
                 for root, dirs, files in _os.walk(self._tex_dir):
@@ -1249,7 +1590,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                                 if cached and cached[0] == mtime:
                                     all_labels.update(cached[1])
                                 else:
-                                    found = _re.findall(
+                                    found = re.findall(
                                         r"\\label\{([^}]+)\}",
                                         p.read_text(encoding="utf-8", errors="ignore"),
                                     )
@@ -1271,6 +1612,9 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             cmds = list(self._base_tex_commands)
             if "mhchem" in self.toPlainText():
                 cmds.extend(["\\ce{}", "\\pu{}", "\\cee{}"])
+            for lc in self._lsp_completions:
+                if lc not in cmds:
+                    cmds.append(lc)
             self._completer.setModel(QStringListModel(cmds))
             prefix = line[idx:]
             self._completer.setCompletionPrefix(prefix)
@@ -1315,20 +1659,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         self._refresh_multi_cursor_highlights()
 
     def _refresh_multi_cursor_highlights(self) -> None:
-        mc_color = (
-            QColor("#264f78") if self._theme_name == "dark" else QColor("#add6ff")
-        )
-        existing = [
-            s
-            for s in self.extraSelections()
-            if s.format.background().color() != mc_color
-        ]
-        for mc in self._multi_cursors:
-            sel = QTextEdit.ExtraSelection()
-            sel.cursor = mc
-            sel.format.setBackground(mc_color)
-            existing.append(sel)
-        self.setExtraSelections(existing)
+        self.highlight_current_line()
 
     def select_next_occurrence(self) -> bool:
         """Select word under cursor, or add the next occurrence as a multi-cursor."""
@@ -1408,30 +1739,4 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         self._refresh_diff_highlights()
 
     def _refresh_diff_highlights(self) -> None:
-        diff_hex = {"#1e3a28", "#ddf4e4", "#4a1f24", "#ffebe9"}
-        existing = [s for s in self.extraSelections() if s.format.background().color().name().lower() not in diff_hex]
-        add_bg = QColor("#1e3a28") if self._theme_name == "dark" else QColor("#ddf4e4")
-        del_bg = QColor("#4a1f24") if self._theme_name == "dark" else QColor("#ffebe9")
-        doc = self.document()
-        max_blk = max(0, doc.blockCount() - 1)
-        for ln in sorted(self._diff_added_lines):
-            if 0 <= ln <= max_blk:
-                blk = doc.findBlockByNumber(ln)
-                sel = QTextEdit.ExtraSelection()
-                sel.format.setBackground(add_bg)
-                sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
-                sel.cursor = QTextCursor(blk)
-                sel.cursor.clearSelection()
-                existing.append(sel)
-        for ln in sorted(self._diff_removed_before):
-            if ln in self._diff_added_lines:
-                continue
-            target_ln = min(ln, max_blk)
-            blk = doc.findBlockByNumber(target_ln)
-            sel = QTextEdit.ExtraSelection()
-            sel.format.setBackground(del_bg)
-            sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
-            sel.cursor = QTextCursor(blk)
-            sel.cursor.clearSelection()
-            existing.append(sel)
-        self.setExtraSelections(existing)
+        self.highlight_current_line()

@@ -44,6 +44,7 @@ def extract_document_symbols(text: str, suffix: str = "") -> list[tuple[int, str
     lines = text.splitlines()
     is_tex = ext == ".tex" or (not ext and ("\\section" in text or "\\begin{frame}" in text))
     is_md = ext in (".md", ".markdown")
+    is_typ = ext == ".typ"
     is_py = ext == ".py"
 
     for idx, line in enumerate(lines, start=1):
@@ -59,6 +60,11 @@ def extract_document_symbols(text: str, suffix: str = "") -> list[tuple[int, str
             m_ft = re.search(r"\\frametitle\{([^}]*)\}", line)
             if m_ft:
                 symbols.append((idx, m_ft.group(1).strip(), "frame"))
+                continue
+        if is_typ:
+            m_typ = re.match(r"^\s*(=+)\s+(.+?)\s*$", line)
+            if m_typ:
+                symbols.append((idx, m_typ.group(2).strip(), f"H{len(m_typ.group(1))}"))
                 continue
         if is_md or not ext:
             m_md = re.match(r"^(#{1,6})\s+(.+?)\s*#*$", line)

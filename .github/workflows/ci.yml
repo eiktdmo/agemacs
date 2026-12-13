@@ -2,6 +2,12 @@ name: CI Tests
 
 on:
   workflow_dispatch:
+    inputs:
+      run_cross_os:
+        description: 'Run macOS and Windows test matrix'
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -25,28 +31,44 @@ jobs:
       - name: Install System Dependencies (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl1 libegl1 libxkbcommon-x11-0 libxcb-cursor0
+          sudo apt-get install -y libgl1 libegl1 libxkbcommon-x11-0 libxcb-cursor0 desktop-file-utils appstream libxml2-utils
 
       - name: Install Python Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt pyyaml
 
-      - name: Byte-compile, AST 3.10 & Safeguard Tests
+      - name: Byte-compile, AST 3.10 & Test Suites
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           python -m py_compile *.py
           python -c "import ast, pathlib; [ast.parse(p.read_text(encoding='utf-8'), filename=str(p), feature_version=(3,10)) for p in pathlib.Path('.').rglob('*.py') if '.venv' not in p.parts and 'build' not in p.parts]"
           python test_agemacs.py
+          python -m unittest discover -s tests -p "test_*.py"
           python doctor.py
 
       - name: Wheel Build & Isolated Import Smoke Test
         run: |
-          python -c "import pathlib, shutil, subprocess, sys, tempfile; tmp = tempfile.mkdtemp(); wdir = pathlib.Path(tmp) / 'w'; tdir = pathlib.Path(tmp) / 't'; subprocess.check_call([sys.executable, '-m', 'pip', 'wheel', '--no-deps', '.', '-w', str(wdir)]); whl = next(wdir.glob('*.whl')); subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--no-deps', '--target', str(tdir), str(whl)]); subprocess.check_call([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import editor, mainwindow, collab_project, qm_navigator, tex_tools, pdf_pane, highlighter, command_palette; print(\"WHEEL IMPORT OK\")', str(tdir)], cwd=tmp); shutil.rmtree(tmp, ignore_errors=True)"
+          python -c "import pathlib, shutil, subprocess, sys, tempfile; tmp = tempfile.mkdtemp(); wdir = pathlib.Path(tmp) / 'w'; tdir = pathlib.Path(tmp) / 't'; subprocess.check_call([sys.executable, '-m', 'pip', 'wheel', '--no-deps', '.', '-w', str(wdir)]); whl = next(wdir.glob('*.whl')); subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--no-deps', '--target', str(tdir), str(whl)]); subprocess.check_call([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import editor, mainwindow, collab_project, qm_navigator, tex_tools, pdf_pane, highlighter, command_palette, lsp_client, git_gutter, project_search, project_config, wiki_typst_tools, bib_pandoc_tools, native_style; print(\"WHEEL IMPORT OK\")', str(tdir)], cwd=tmp); shutil.rmtree(tmp, ignore_errors=True)"
+
+      - name: Validate Packaging Scripts, Manifests & Linux Staging
+        run: |
+          bash -n install.sh packaging/*.sh packaging/macos/*.sh
+          desktop-file-validate packaging/desktop/org.agyapps.AgyEditor.desktop
+          appstreamcli validate --no-net packaging/desktop/org.agyapps.AgyEditor.metainfo.xml
+          xmllint --noout packaging/desktop/org.agyapps.AgyEditor.metainfo.xml packaging/windows/AppxManifest.xml
+          python -c "import yaml, pathlib; [yaml.safe_load(pathlib.Path(p).read_text(encoding='utf-8')) for p in ['.github/workflows/ci.yml', '.github/workflows/release_oneclick.yml', 'packaging/flatpak/org.agyapps.AgyEditor.yaml', 'packaging/windows/agemacs.winget.yaml']]"
+          TMP_STAGE="$(mktemp -d)"
+          trap 'rm -rf "$TMP_STAGE"' EXIT
+          bash packaging/build-deb.sh --out-dir "$TMP_STAGE"
+          dpkg-deb --info "$TMP_STAGE"/agemacs_*.deb
+          bash packaging/build-appimage.sh --stage-only --out-dir "$TMP_STAGE"
+          bash packaging/build-rpm.sh --stage-only --out-dir "$TMP_STAGE"
+          bash packaging/macos/build-dmg.sh --stage-only --out-dir "$TMP_STAGE"
 
   test-cross-os:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && (inputs.run_cross_os == true || inputs.run_cross_os == null)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -69,10 +91,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Byte-compile & Safeguard Tests
+      - name: Byte-compile & Test Suites
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           python -m py_compile *.py
           python test_agemacs.py
+          python -m unittest discover -s tests -p "test_*.py"
           python doctor.py

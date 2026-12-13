@@ -199,3 +199,32 @@ def build_pandoc_command(
     if normalized_fmt == "html":
         cmd.append("--standalone")
     return cmd
+
+
+def normalize_doi(raw: str) -> str:
+    """Strip common DOI URL prefixes and whitespace."""
+    s = (raw or "").strip()
+    for prefix in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "doi:"):
+        if s.lower().startswith(prefix):
+            s = s[len(prefix):].strip()
+    return s
+
+
+def fetch_bibtex_by_doi(doi: str, timeout: float = 10.0) -> str:
+    """Fetch a formatted BibTeX entry for a DOI from doi.org."""
+    import urllib.request
+
+    clean = normalize_doi(doi)
+    if not clean or "/" not in clean:
+        raise ValueError(f"Invalid DOI: {doi!r}")
+    req = urllib.request.Request(
+        f"https://doi.org/{clean}",
+        headers={"Accept": "application/x-bibtex; charset=utf-8", "User-Agent": "Agemacs/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace").strip()
+
+
+def build_typst_command(typ_path: str, pdf_path: str) -> list[str]:
+    """Build the typst CLI compilation command."""
+    return ["typst", "compile", str(typ_path), str(pdf_path)]

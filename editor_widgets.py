@@ -59,6 +59,10 @@ def _chrome_small_px() -> int:
 
 
 def _tab_qss() -> str:
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is not None and app.style().objectName().lower() == "breeze":
+        return ""
     c = CHROME
     px = _chrome_small_px()
     pad_v = max(2, int(round(2 * float(CHROME.get("ui_scale", 1.0)))))
@@ -71,6 +75,10 @@ def _tab_qss() -> str:
 
 
 def _btn_qss() -> str:
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is not None and app.style().objectName().lower() == "breeze":
+        return ""
     c = CHROME
     px = _chrome_small_px()
     pad_v = max(1, int(round(1 * float(CHROME.get("ui_scale", 1.0)))))

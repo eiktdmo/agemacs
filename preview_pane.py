@@ -140,11 +140,27 @@ def _latex_math_to_html(expr: str) -> str:
         s = re.sub(re.escape(cmd) + r"(?![a-zA-Z])", sym, s)
     for fn_name in ("sin", "cos", "tan", "exp", "ln", "log", "lim", "max", "min", "det", "Tr", "arg", "sup", "inf"):
         s = re.sub(rf"\\{fn_name}(?![a-zA-Z])", fn_name, s)
-    for cmd, comb in ((r"\hat", "\u0302"), (r"\bar", "\u0304"), (r"\vec", "\u20d7"), (r"\tilde", "\u0303"), (r"\dot", "\u0307")):
+    for cmd, comb in (
+        (r"\hat", "\u0302"),
+        (r"\bar", "\u0304"),
+        (r"\vec", "\u20d7"),
+        (r"\tilde", "\u0303"),
+        (r"\dot", "\u0307"),
+        (r"\ddot", "\u0308"),
+    ):
         s = _replace_latex_cmd_1(s, cmd, lambda a, c=comb: f"{a}{c}")
         s = re.sub(re.escape(cmd) + r"\s+([a-zA-Z])", lambda m, c=comb: f"{m.group(1)}{c}", s)
-    for txt_cmd in (r"\text", r"\mathrm", r"\textrm", r"\mathcal", r"\mathbb", r"\operatorname"):
+    for txt_cmd in (r"\text", r"\mathrm", r"\textrm", r"\mathcal", r"\mathbb", r"\operatorname", r"\mathsf"):
         s = _replace_latex_cmd_1(s, txt_cmd, lambda a: a)
+    s = _replace_latex_cmd_1(s, r"\mathit", lambda a: f"<i>{a}</i>")
+    s = _replace_latex_cmd_1(s, r"\mathtt", lambda a: f"<code>{a}</code>")
+    s = _replace_latex_cmd_1(s, r"\underline", lambda a: f"<u>{a}</u>")
+    s = _replace_latex_cmd_1(s, r"\overline", lambda a: f"<span style='text-decoration:overline;'>{a}</span>")
+    s = _replace_latex_cmd_1(s, r"\sout", lambda a: f"<s>{a}</s>")
+    s = _replace_latex_cmd_1(s, r"\boxed", lambda a: f"[{a}]")
+    s = re.sub(r"\\binom\{([^}]*)\}\{([^}]*)\}", r"C(\1, \2)", s)
+    s = re.sub(r"\\underset\{([^}]*)\}\{([^}]*)\}", r"\2<sub>\1</sub>", s)
+    s = re.sub(r"\\overset\{([^}]*)\}\{([^}]*)\}", r"\2<sup>\1</sup>", s)
     for bold_cmd in (r"\mathbf", r"\textbf", r"\boldsymbol", r"\bm"):
         s = _replace_latex_cmd_1(s, bold_cmd, lambda a: f"<b>{a}</b>")
     s = _replace_latex_cmd_1(s, "^", lambda a: f"<sup>{a}</sup>")
@@ -300,6 +316,13 @@ def _render_md_latex(text: str) -> str:
     out = _replace_latex_cmd_1(out, r"\textit", lambda a: f"*{a}*")
     out = _replace_latex_cmd_1(out, r"\emph", lambda a: f"*{a}*")
     out = _replace_latex_cmd_1(out, r"\texttt", lambda a: f"`{a}`")
+    out = _replace_latex_cmd_1(out, r"\underline", lambda a: f"<u>{a}</u>")
+    out = _replace_latex_cmd_1(out, r"\section*", lambda a: f"\n## {a}\n")
+    out = _replace_latex_cmd_1(out, r"\section", lambda a: f"\n## {a}\n")
+    out = _replace_latex_cmd_1(out, r"\subsection*", lambda a: f"\n### {a}\n")
+    out = _replace_latex_cmd_1(out, r"\subsection", lambda a: f"\n### {a}\n")
+    out = _replace_latex_cmd_1(out, r"\subsubsection*", lambda a: f"\n#### {a}\n")
+    out = _replace_latex_cmd_1(out, r"\subsubsection", lambda a: f"\n#### {a}\n")
     for idx, code in enumerate(code_slots):
         out = out.replace(f"\x00CODE{idx}\x00", code)
     return out
@@ -437,6 +460,16 @@ class VisualPreviewPane(QTextEdit):
         self.zoom_factor: float = 1.0
         self._base_font_pt: float = max(9.0, float(self.font().pointSizeF() or 11.0))
         self._highlight_color = QColor("#264f78")
+        self.document().setDefaultStyleSheet(
+            "body, p, li, td, th { line-height: 1.45; }"
+            "h1 { font-size: 1.45em; font-weight: 600; margin: 10px 0 6px 0; }"
+            "h2 { font-size: 1.25em; font-weight: 600; margin: 8px 0 4px 0; }"
+            "h3 { font-size: 1.1em; font-weight: 600; margin: 6px 0 3px 0; }"
+            "h4, h5, h6 { font-size: 1.0em; font-weight: 600; margin: 4px 0 2px 0; }"
+            "code, pre { font-family: monospace; font-size: 0.92em; }"
+            "sup, sub { font-size: 0.75em; }"
+            "blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid #888; }"
+        )
 
         self._toolbar_height = 34
         self._toolbar_widget = QWidget(self)
@@ -690,7 +723,16 @@ class LivePreviewMixin:
                 self.md_preview.setHtml(body)
             elif ext in (".md", ".markdown", ".rst", ".txt", ".text", ""):
                 base_dir = self.current_file.parent if self.current_file is not None else None
-                self.md_preview.setMarkdown(_render_md_latex(preprocess_obsidian_markdown(text, base_dir=base_dir)))
+                md_src = _render_md_latex(preprocess_obsidian_markdown(text, base_dir=base_dir))
+                try:
+                    import markdown as _md_lib  # type: ignore
+                    html_body = _md_lib.markdown(
+                        md_src,
+                        extensions=["tables", "fenced_code", "sane_lists"],
+                    )
+                    self.md_preview.setHtml(html_body)
+                except Exception:
+                    self.md_preview.setMarkdown(md_src)
             else:
                 self.md_preview.setHtml(
                     f"<pre style='white-space:pre-wrap;font-family:monospace;'>{html.escape(text)}</pre>"

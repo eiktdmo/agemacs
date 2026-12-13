@@ -7,6 +7,7 @@ from PyQt6.QtGui import QColor, QFont, QIcon, QPalette
 from PyQt6.QtWidgets import QApplication, QPushButton, QToolButton
 
 from codeeditor import THEMES
+from native_style import build_breeze_palette
 
 
 def fit_dialog_to_screen(
@@ -37,6 +38,16 @@ def fit_dialog_to_screen(
 
 def build_theme_palette(theme_name: str, theme: dict) -> QPalette:
     """Build an explicit QPalette so OS dark/light themes never override button or text contrast."""
+    app = QApplication.instance()
+    if theme_name == "system":
+        sys_pal = build_breeze_palette("system")
+        if sys_pal is not None:
+            return sys_pal
+        return app.palette() if app is not None else QPalette()
+    if app is not None and app.style().objectName().lower() == "breeze" and theme_name in ("light", "dark"):
+        breeze_pal = build_breeze_palette(theme_name)
+        if breeze_pal is not None:
+            return breeze_pal
     pal = QPalette()
     if theme_name == "light":
         c_win = QColor("#f6f8fa")
@@ -104,6 +115,11 @@ def build_theme_qss(theme_name: str, theme: dict, ui_scale: float = 1.0) -> str:
     ind_px = max(13, int(round(15 * scale)))
     drop_w = max(20, int(round(22 * scale)))
 
+    if theme_name == "system":
+        return ""
+    app = QApplication.instance()
+    if app is not None and app.style().objectName().lower() == "breeze":
+        return ""
     if theme_name == "light":
         win_bg, base_bg, fg = "#ffffff", "#ffffff", "#1f2328"
         bar_bg, btn_bg, btn_hover = "#f6f8fa", "#f6f8fa", "#eef1f4"
@@ -265,24 +281,42 @@ class ThemeManagerMixin:
         return build_theme_palette(theme_name, theme)
 
     def set_theme(self, theme_name: str) -> None:
-        if theme_name not in THEMES:
-            theme_name = "dark"
+        if theme_name not in THEMES and theme_name != "system":
+            theme_name = "system"
         self._theme = theme_name
-        self.editor.set_theme(theme_name)
+        app = QApplication.instance()
+        if theme_name == "system":
+            sys_pal = build_breeze_palette("system")
+            if sys_pal is not None:
+                pal = sys_pal
+            elif app is not None:
+                pal = app.palette()
+            else:
+                pal = QPalette()
+            light = pal.color(QPalette.ColorRole.Window).lightness() > 128
+            editor_theme = "light" if light else "dark"
+            t = THEMES[editor_theme]
+        else:
+            editor_theme = theme_name
+            light = theme_name == "light"
+            t = THEMES[theme_name]
+            pal = self._build_theme_palette(theme_name, t)
+        self.editor.set_theme(editor_theme)
         if hasattr(self.editor, "highlighter"):
-            self.editor.highlighter.set_theme(theme_name)
+            self.editor.highlighter.set_theme(editor_theme)
         for p in self.panes:
-            p.set_theme(theme_name)
+            p.set_theme(editor_theme)
             if hasattr(p, "highlighter"):
-                p.highlighter.set_theme(theme_name)
+                p.highlighter.set_theme(editor_theme)
         for pane in self._all_editor_panes() if hasattr(self, "panes") else []:
             for i in range(pane.stack.count()):
                 ed = pane.stack.widget(i)
                 if hasattr(ed, "set_theme"):
-                    ed.set_theme(theme_name)
+                    ed.set_theme(editor_theme)
                 if hasattr(ed, "highlighter"):
-                    ed.highlighter.set_theme(theme_name)
+                    ed.highlighter.set_theme(editor_theme)
         labels = {
+            "system": "System",
             "light": "Light",
             "dark": "Dark",
             "high_contrast": "High-Contrast",
@@ -291,25 +325,24 @@ class ThemeManagerMixin:
             "solarized_dark": "Solarized Dark",
             "gruvbox_dark": "Gruvbox Dark",
         }
-        self.theme_button.setText(f"Theme: {labels[theme_name]}")
+        self.theme_button.setText(f"Theme: {labels.get(theme_name, theme_name)}")
         if hasattr(self, "shared_doc_banner"):
             self._update_shared_doc_banner()
 
-        app = QApplication.instance()
-        light = theme_name == "light"
-        t = THEMES[theme_name]
-        pal = self._build_theme_palette(theme_name, t)
         if app is not None:
-            if app.style().objectName().lower() != "fusion":
+            from PyQt6.QtWidgets import QStyleFactory
+            if "Breeze" not in QStyleFactory.keys() and app.style().objectName().lower() != "fusion":
                 app.setStyle("Fusion")
-            app.setPalette(pal)
+            if isinstance(pal, QPalette):
+                app.setPalette(pal)
         if not hasattr(self, "_orig_icon_theme"):
             self._orig_icon_theme = QIcon.themeName()
         if light and self._orig_icon_theme.lower().endswith("-dark"):
             QIcon.setThemeName(self._orig_icon_theme[:-5])
         elif not light and self._orig_icon_theme:
             QIcon.setThemeName(self._orig_icon_theme)
-        self.setPalette(pal)
+        if isinstance(pal, QPalette):
+            self.setPalette(pal)
         ui_scale = getattr(self, "_ui_scale", 1.0)
         small_px = max(10, int(round(11 * ui_scale)))
         self._apply_chrome_theme(light, theme=t, ui_scale=ui_scale)
@@ -324,7 +357,12 @@ class ThemeManagerMixin:
         if app is not None:
             app.setStyleSheet(qss)
         self.setStyleSheet(qss)
-        if light:
+        is_breeze = app is not None and app.style().objectName().lower() == "breeze"
+        if is_breeze and theme_name in ("system", "light", "dark"):
+            self.emacs_hint_bar.setStyleSheet(
+                f"background-color: palette(window); color: palette(highlight); border-top: 1px solid palette(mid); font-size: {small_px}px;"
+            )
+        elif light:
             self.emacs_hint_bar.setStyleSheet(
                 f"background-color: #f6f8fa; color: #0a3069; border-top: 1px solid #d0d7de; font-size: {small_px}px;"
             )

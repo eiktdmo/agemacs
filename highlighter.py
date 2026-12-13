@@ -48,9 +48,13 @@ _SCIENTIFIC_WORDS = {
 
 _SKIP_SPAN_RE = re.compile(
     r"(%[^\n]*)"
+    r"|(//[^\n]*)"
+    r"|(/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)"
     r"|(\\(?:begin|end|cite[a-zA-Z]*|ref|eqref|pageref|autoref|label|usepackage|documentclass"
     r"|includegraphics|input|include|bibliography|bibliographystyle|url|href|path)\s*(?:\[[^\]]*\])?\s*\{[^}]*\})"
     r"|(\\[a-zA-Z@]+)"
+    r"|(#[A-Za-z_][A-Za-z0-9_-]*)"
+    r"|(@[A-Za-z_][A-Za-z0-9_:-]*)"
     r"|(\$[^$]*\$)"
     r"|(`[^`]*`)"
     r"|(https?://\S+)"
@@ -293,7 +297,7 @@ class AgyHighlighter(QSyntaxHighlighter):
         ext = ext.lower()
         self._ext = ext
         self.rules.clear()
-        self.spellcheck_enabled = ext in ("", ".tex", ".md", ".markdown", ".txt", ".rst")
+        self.spellcheck_enabled = ext in ("", ".tex", ".md", ".markdown", ".txt", ".rst", ".typ")
 
         pal = _SYNTAX_PALETTES[self._theme_mode]
         comment_fmt = _fmt(pal["comment"], italic=True)
@@ -319,6 +323,21 @@ class AgyHighlighter(QSyntaxHighlighter):
             self.rules.append((QRegularExpression(r"\$[^$]*\$"), string_fmt))
             self.rules.append((QRegularExpression(r"[{}]"), accent_fmt))
             self.rules.append((QRegularExpression(r"%[^\n]*"), comment_fmt))
+
+        elif ext == ".typ":
+            bold_fmt = _fmt(pal["fg"] if "fg" in pal else "#ffffff", bold=True) if "fg" in pal else _fmt("#c586c0", bold=True)
+            italic_fmt = _fmt(pal["accent"], italic=True)
+            self.rules.append((QRegularExpression(r"^\s*=+[^\n]*"), keyword_fmt))
+            self.rules.append((QRegularExpression(r"\*[^*\n]+\*"), accent_fmt))
+            self.rules.append((QRegularExpression(r"(?<![A-Za-z0-9_])_[^_\n]+_(?![A-Za-z0-9_])"), italic_fmt))
+            self.rules.append((QRegularExpression(r"`[^`\n]+`"), string_fmt))
+            self.rules.append((QRegularExpression(r'"[^"\\]*(\\.[^"\\]*)*"'), string_fmt))
+            self.rules.append((QRegularExpression(r"\$[^$\n]*\$"), string_fmt))
+            self.rules.append((QRegularExpression(r"#[A-Za-z_][A-Za-z0-9_-]*"), keyword_fmt))
+            self.rules.append((QRegularExpression(r"@[A-Za-z_][A-Za-z0-9_:-]*|<[A-Za-z_][A-Za-z0-9_:-]*>"), accent_fmt))
+            self.rules.append((QRegularExpression(r"\b\d+(\.\d+)?(?:pt|em|mm|cm|in|fr|%)?\b"), number_fmt))
+            self.rules.append((QRegularExpression(r"//[^\n]*"), comment_fmt))
+            self.rules.append((QRegularExpression(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/"), comment_fmt))
 
         elif ext in (".md", ".markdown"):
             self.rules.append((QRegularExpression(r"^#{1,6}\s+[^\n]*"), keyword_fmt))

@@ -1,0 +1,33 @@
+PackageIdentifier: AgyApps.AgyEditor
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: AgyApps
+PublisherUrl: https://github.com/agyapps/agemacs
+PublisherSupportUrl: https://github.com/agyapps/agemacs/issues
+PackageName: AgyEditor (agemacs)
+PackageUrl: https://github.com/agyapps/agemacs
+License: MIT
+ShortDescription: Scientific LaTeX, Typst, Markdown & Quantum Chemistry Companion Editor
+Description: >-
+  AgyEditor (agemacs) is a lightweight PyQt6 scientific text editor featuring
+  Emacs, Vim, and Standard keybinding modes, live LaTeX and Typst PDF preview,
+  JSON-RPC LSP integration, project-wide search and replace, named workspaces,
+  Git gutter indicators, real-time collaboration, and AgyMolden integration.
+Tags:
+  - latex
+  - typst
+  - markdown
+  - editor
+  - emacs
+  - chemistry
+  - lsp
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    InstallerUrl: https://github.com/agyapps/agemacs/releases/download/v1.0.0/AgyEditor-1.0.0-windows-x64-setup.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSwitches:
+      Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+      SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART
+ManifestType: singleton
+ManifestVersion: 1.6.0

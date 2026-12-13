@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/uap"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <Identity
+    Name="AgyApps.AgyEditor"
+    Publisher="CN=AgyApps"
+    Version="1.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>AgyEditor (agemacs)</DisplayName>
+    <PublisherDisplayName>AgyApps</PublisherDisplayName>
+    <Logo>assets\icon-256.png</Logo>
+    <Description>Lightweight PyQt6 scientific LaTeX, Typst, Markdown and Quantum Chemistry companion editor.</Description>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="AgyEditor"
+      Executable="agemacs.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="AgyEditor (agemacs)"
+        Description="Scientific LaTeX, Typst, Markdown &amp; Quantum Chemistry Companion Editor"
+        BackgroundColor="#202326"
+        Square150x150Logo="assets\icon-256.png"
+        Square44x44Logo="assets\icon-256.png" />
+      <Extensions>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="scientific-text">
+            <uap:DisplayName>Scientific Text Document</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.tex</uap:FileType>
+              <uap:FileType>.typ</uap:FileType>
+              <uap:FileType>.md</uap:FileType>
+              <uap:FileType>.bib</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.appExecutionAlias">
+          <uap:AppExecutionAlias>
+            <uap:ExecutionAlias Alias="agemacs.exe" />
+          </uap:AppExecutionAlias>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

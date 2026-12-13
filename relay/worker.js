@@ -128,6 +128,11 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.headers.get("Upgrade") !== "websocket") {
+      if (url.pathname === "/user-projects") {
+        const rawUser = (url.searchParams.get("user") || "default").trim().toLowerCase().slice(0, 128) || "default";
+        const id = env.COLLAB_ROOM.idFromName("__user__:" + rawUser);
+        return env.COLLAB_ROOM.get(id).fetch(request);
+      }
       if (url.pathname === "/presence") {
         const rawRoom = url.searchParams.get("room") || "default";
         const roomName = decodeURIComponent(rawRoom).slice(0, 512) || "default";
@@ -245,6 +250,32 @@ export class CollabRoom {
 
   async fetch(request) {
     if (request.headers.get("Upgrade") !== "websocket") {
+      const url = new URL(request.url);
+      if (url.pathname === "/user-projects") {
+        const hdrs = { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" };
+        if (request.method === "POST") {
+          let body = {};
+          try { body = await request.json(); } catch {}
+          const list = (await this.state.storage.get("user_projects")) || [];
+          const key = body.project_id || body.invite_url || "";
+          if (key) {
+            const filtered = list.filter((p) => (p.project_id || p.invite_url) !== key);
+            filtered.unshift({
+              project_id: body.project_id || "",
+              title: body.title || body.project_id || "Shared Project",
+              invite_url: body.invite_url || "",
+              role: body.role || "member",
+              updated_at: body.updated_at || Date.now(),
+            });
+            const trimmed = filtered.slice(0, 200);
+            await this.state.storage.put("user_projects", trimmed);
+            return new Response(JSON.stringify({ ok: true, projects: trimmed }), { status: 200, headers: hdrs });
+          }
+          return new Response(JSON.stringify({ ok: false, error: "missing project_id/invite_url" }), { status: 400, headers: hdrs });
+        }
+        const list = (await this.state.storage.get("user_projects")) || [];
+        return new Response(JSON.stringify({ projects: list }), { status: 200, headers: hdrs });
+      }
       const users = [];
       for (const info of this.sessions.values()) {
         if (info.name) users.push(info);

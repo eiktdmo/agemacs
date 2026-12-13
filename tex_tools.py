@@ -1824,3 +1824,41 @@ class TexToolsMixin:
                     p.unlink()
                     removed += 1
         self.statusBar().showMessage(f"Cleaned {removed} aux file(s)", 2500)
+
+
+def extract_bib_keys(folder: str | Path) -> list[str]:
+    """Extract BibTeX citation keys from .bib files in folder (F3)."""
+    import re as _re
+    keys: list[str] = []
+    seen: set[str] = set()
+    pat = _re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,")
+    for bib in Path(folder).glob("*.bib"):
+        try:
+            text = bib.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in pat.finditer(text):
+            k = m.group(1)
+            if k not in seen:
+                seen.add(k)
+                keys.append(k)
+    return keys
+
+
+def extract_tex_labels(folder: str | Path) -> list[str]:
+    """Extract \\label{...} keys from .tex files in folder (F3)."""
+    import re as _re
+    labels: list[str] = []
+    seen: set[str] = set()
+    pat = _re.compile(r"\\label\{([^}]+)\}")
+    for tex in Path(folder).glob("*.tex"):
+        try:
+            text = tex.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in pat.finditer(text):
+            lbl = m.group(1).strip()
+            if lbl and lbl not in seen:
+                seen.add(lbl)
+                labels.append(lbl)
+    return labels

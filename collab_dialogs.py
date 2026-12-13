@@ -654,11 +654,19 @@ class CollabDialogsMixin:
             self._last_collab_host = server
             self._last_collab_room = room
             self._last_collab_user = user
-            known = list(getattr(self, "_known_shared_projects", []))
+            known = self._load_known_shared_projects() if hasattr(self, "_load_known_shared_projects") else list(getattr(self, "_known_shared_projects", []))
             r_str = str(root)
             if r_str not in known:
                 known.append(r_str)
                 self._known_shared_projects = known
+            if hasattr(self, "_save_known_shared_projects"):
+                self._save_known_shared_projects(known)
+            if hasattr(self, "_sync_shared_projects_with_relay"):
+                self._sync_shared_projects_with_relay(
+                    server,
+                    user,
+                    entry={"project_id": project_id, "title": project_id, "invite_url": url, "role": "member"},
+                )
             if hasattr(self, "save_preferences"):
                 self.save_preferences()
             self.project_sync.live_paths = {rel}
@@ -816,3 +824,54 @@ class CollabDialogsMixin:
         if not ok3 or not user.strip():
             return
         self._connect_collab_with(host_port.strip(), room.strip(), user.strip())
+
+    def _load_known_shared_projects(self) -> list:
+        from PyQt6.QtCore import QSettings
+        import json
+
+        settings = QSettings("AgyEditor", "agemacs")
+        raw = settings.value("shared_projects_json", "[]")
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else list(raw or [])
+        except Exception:
+            data = []
+        self._known_shared_projects = [str(x) for x in data if x]
+        return list(self._known_shared_projects)
+
+    def _save_known_shared_projects(self, projects=None) -> None:
+        from PyQt6.QtCore import QSettings
+        import json
+
+        items = list(projects if projects is not None else getattr(self, "_known_shared_projects", []))
+        deduped = list(dict.fromkeys(str(x) for x in items if x))
+        self._known_shared_projects = deduped
+        settings = QSettings("AgyEditor", "agemacs")
+        settings.setValue("shared_projects_json", json.dumps(deduped))
+
+    def _sync_shared_projects_with_relay(self, server: str, user: str, entry: dict | None = None) -> list[dict]:
+        """Register/fetch user's shared projects from the Cloudflare relay /user-projects endpoint."""
+        import json
+        import urllib.parse
+        import urllib.request
+
+        if not server or not (server.startswith("wss://") or server.startswith("ws://") or server.startswith("https://") or server.startswith("http://")):
+            return []
+        http_base = server.replace("wss://", "https://", 1).replace("ws://", "http://", 1).rstrip("/")
+        url = f"{http_base}/user-projects?user={urllib.parse.quote((user or 'author').strip())}"
+        try:
+            if entry is not None:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(entry).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+            else:
+                req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            projects = payload.get("projects", []) if isinstance(payload, dict) else []
+            self._remote_shared_projects = projects
+            return projects
+        except Exception:
+            return []

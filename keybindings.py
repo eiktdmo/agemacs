@@ -4,7 +4,9 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QDialog,
+    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QKeySequenceEdit,
@@ -14,7 +16,9 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 EMACS_RESERVED: dict[str, str] = {
@@ -105,15 +109,21 @@ def suggest_alternative(seq_str: str, used_keys: set[str], mode: str = "all") ->
 
 
 class KeybindingsDialog(QDialog):
-    """Interactive Keybindings Map with search, editing, Emacs/Vim conflict warnings, and reset."""
+    """Interactive Keybindings Map & Feature Settings dialog with conflict detection and reset."""
 
-    def __init__(self, main_window) -> None:
+    def __init__(self, main_window, initial_tab: int = 0) -> None:
         super().__init__(main_window)
         self.mw = main_window
-        self.setWindowTitle("Keybindings Map & Customizer")
-        self.resize(760, 480)
+        self.setWindowTitle("Settings & Keybindings Map")
+        self.resize(780, 520)
 
-        lay = QVBoxLayout(self)
+        root_lay = QVBoxLayout(self)
+        self.tabs = QTabWidget(self)
+        root_lay.addWidget(self.tabs, 1)
+
+        # Tab 0: Keybindings Map
+        kb_page = QWidget(self)
+        lay = QVBoxLayout(kb_page)
 
         top = QHBoxLayout()
         top.addWidget(QLabel("Filter:"))
@@ -139,23 +149,97 @@ class KeybindingsDialog(QDialog):
         btn_clear = QPushButton("Clear Shortcut")
         btn_reset = QPushButton("Reset Selected")
         btn_reset_all = QPushButton("Reset All Defaults")
-        btn_close = QPushButton("Close")
 
         btn_edit.clicked.connect(self._edit_selected)
         btn_clear.clicked.connect(self._clear_selected)
         btn_reset.clicked.connect(self._reset_selected)
         btn_reset_all.clicked.connect(self._reset_all)
-        btn_close.clicked.connect(self.accept)
 
         for b in (btn_edit, btn_clear, btn_reset, btn_reset_all):
             btns.addWidget(b)
         btns.addStretch(1)
-        btns.addWidget(btn_close)
         lay.addLayout(btns)
+        self.tabs.addTab(kb_page, "Keyboard Shortcuts")
+
+        # Tab 1: Editor & Feature Settings
+        feat_page = QWidget(self)
+        feat_lay = QVBoxLayout(feat_page)
+        form = QFormLayout()
+
+        self.chk_typst_watch = QCheckBox("Auto-start 'typst watch' & live PDF preview for .typ files", feat_page)
+        self.chk_typst_watch.setChecked(bool(getattr(self.mw, "_typst_auto_watch", True)))
+        form.addRow("Typst Live Preview:", self.chk_typst_watch)
+
+        self.chk_git_gutter = QCheckBox("Show Git diff indicators (+ / ~ / -) in editor gutter", feat_page)
+        self.chk_git_gutter.setChecked(bool(getattr(self.mw, "_git_gutter_enabled", True)))
+        form.addRow("Git Gutter:", self.chk_git_gutter)
+
+        self.chk_lsp_enabled = QCheckBox("Enable lightweight JSON-RPC Language Servers (LSP)", feat_page)
+        self.chk_lsp_enabled.setChecked(bool(getattr(self.mw, "_lsp_enabled", True)))
+        form.addRow("LSP Integration:", self.chk_lsp_enabled)
+
+        overrides = dict(getattr(self.mw, "_lsp_server_overrides", {}) or {})
+        self.lsp_override_edits: dict[str, QLineEdit] = {}
+        for lang, placeholder in (
+            ("python", "ruff server  (or: pyright-langserver --stdio)"),
+            ("latex", "texlab"),
+            ("typst", "tinymist"),
+            ("rust", "rust-analyzer"),
+        ):
+            ed = QLineEdit(str(overrides.get(lang, "")), feat_page)
+            ed.setPlaceholderText(f"Default: {placeholder}")
+            form.addRow(f"LSP Override ({lang}):", ed)
+            self.lsp_override_edits[lang] = ed
+
+        feat_lay.addLayout(form)
+        feat_lay.addStretch(1)
+
+        feat_btns = QHBoxLayout()
+        btn_feat_reset = QPushButton("Reset Feature Defaults", feat_page)
+        btn_feat_save = QPushButton("Apply && Save Settings", feat_page)
+        btn_feat_reset.clicked.connect(self._reset_feature_settings)
+        btn_feat_save.clicked.connect(self._apply_feature_settings)
+        feat_btns.addWidget(btn_feat_reset)
+        feat_btns.addStretch(1)
+        feat_btns.addWidget(btn_feat_save)
+        feat_lay.addLayout(feat_btns)
+        self.tabs.addTab(feat_page, "Editor & Features")
+
+        bottom = QHBoxLayout()
+        bottom.addStretch(1)
+        btn_close = QPushButton("Close", self)
+        btn_close.clicked.connect(self.accept)
+        bottom.addWidget(btn_close)
+        root_lay.addLayout(bottom)
+
+        if 0 <= initial_tab < self.tabs.count():
+            self.tabs.setCurrentIndex(initial_tab)
 
         self._populate()
         from theme_manager import fit_dialog_to_screen
-        fit_dialog_to_screen(self, 760, 480)
+        fit_dialog_to_screen(self, 780, 520)
+
+    def _apply_feature_settings(self) -> None:
+        overrides = {
+            lang: ed.text().strip()
+            for lang, ed in self.lsp_override_edits.items()
+            if ed.text().strip()
+        }
+        if hasattr(self.mw, "apply_feature_settings"):
+            self.mw.apply_feature_settings(
+                typst_auto_watch=self.chk_typst_watch.isChecked(),
+                git_gutter_enabled=self.chk_git_gutter.isChecked(),
+                lsp_enabled=self.chk_lsp_enabled.isChecked(),
+                lsp_server_overrides=overrides,
+            )
+
+    def _reset_feature_settings(self) -> None:
+        self.chk_typst_watch.setChecked(True)
+        self.chk_git_gutter.setChecked(True)
+        self.chk_lsp_enabled.setChecked(True)
+        for ed in self.lsp_override_edits.values():
+            ed.clear()
+        self._apply_feature_settings()
 
     def _populate(self) -> None:
         reg = self.mw._keybinding_registry

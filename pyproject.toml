@@ -7,7 +7,7 @@ name = "agemacs"
 version = "1.0.0"
 description = "AgyEditor (agemacs) - Scientific LaTeX, Markdown & Quantum Chemistry Companion Editor"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
     { name = "AgyEditor Developers" }
@@ -57,7 +57,19 @@ py-modules = [
     "tex_tools",
     "tex_pro_tools",
     "ribbon_bar",
+    "native_style",
     "theme_manager",
+    "bib_pandoc_tools",
+    "cmd_templates",
+    "collab_pr",
+    "git_gutter",
+    "lsp_client",
+    "project_config",
+    "project_search",
+    "session_backup",
+    "synctex_helper",
+    "terminal_smart_hl",
+    "wiki_typst_tools",
     "editor_widgets",
     "keymodes",
 ]

@@ -32,6 +32,7 @@ except ImportError:
 from PyQt6.QtWidgets import QApplication
 
 from mainwindow import MainWindow
+from native_style import apply_native_style, configure_platform_env
 
 _ERROR_LOG = (
     Path.home() / ".agemacs_error.log"
@@ -68,6 +69,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main() -> int:
     _install_crash_logger()
+    configure_platform_env()
     args = parse_args(sys.argv[1:])
     app = QApplication(sys.argv)
     app.setApplicationName("agemacs")
@@ -77,7 +79,7 @@ def main() -> int:
         from PyQt6.QtGui import QIcon
 
         app.setWindowIcon(QIcon(str(_icon_path)))
-    app.setStyle("Fusion")
+    apply_native_style(app, mode="system", force_style=os.environ.get("AGEMACS_STYLE"))
     first_file = args.files[0] if args.files else None
     window = MainWindow(file_path=first_file, line=args.line)
     for extra in args.files[1:]:

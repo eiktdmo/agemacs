@@ -67,7 +67,11 @@ if [ ! -d "agemacs_env" ] || [ ! -f "agemacs_env/bin/agemacs" ]; then
     echo ""
     echo "[1/2] Setting up local isolated environment in ./agemacs_env..."
     rm -rf agemacs_env
-    if ! "$PY_CMD" -m venv agemacs_env 2>/dev/null; then
+    VENV_FLAGS=""
+    if "$PY_CMD" -c "import PyQt6" >/dev/null 2>&1; then
+        VENV_FLAGS="--system-site-packages"
+    fi
+    if ! "$PY_CMD" -m venv $VENV_FLAGS agemacs_env 2>/dev/null; then
         if command -v virtualenv &>/dev/null; then
             virtualenv -p "$PY_CMD" agemacs_env
         else

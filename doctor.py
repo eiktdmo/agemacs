@@ -1,15 +1,57 @@
 #!/usr/bin/env python3
 """Check (and optionally install) dependencies for AgyEditor (agemacs)."""
 
+from __future__ import annotations
+
 import argparse
 import shutil
 import subprocess
 import sys
 
 
+def check_environment() -> list[tuple[str, bool, str]]:
+    """Return list of (name, ok, detail) for GUI environment & optional tools."""
+    checks: list[tuple[str, bool, str]] = [
+        (f"Python {sys.version.split()[0]}", True, "runtime"),
+    ]
+    for mod, purpose in (
+        ("PyQt6", "GUI framework"),
+        ("pyte", "Embedded VT100 terminal"),
+        ("pypdfium2", "In-app PDF rendering"),
+    ):
+        try:
+            __import__(mod)
+            checks.append((mod, True, purpose))
+        except ImportError:
+            checks.append((mod, False, f"{purpose} (pip install {mod})"))
+
+    for tool, purpose in (
+        ("pdflatex", "LaTeX compilation"),
+        ("pdftoppm", "In-app PDF & equation preview fallback"),
+        ("synctex", "Source <-> PDF jump"),
+        ("typst", "Typst live watch & PDF preview"),
+        ("tinymist", "Typst LSP (diagnostics/hover/completion)"),
+        ("rg", "Ripgrep fast project-wide search"),
+        ("texlab", "LaTeX LSP server"),
+        ("ruff", "Python LSP server (ruff server)"),
+        ("rust-analyzer", "Rust LSP server"),
+        ("git", "Git gutter line diff indicators"),
+    ):
+        found = shutil.which(tool)
+        checks.append((tool, bool(found), found or f"optional: {purpose}"))
+
+    spell = shutil.which("hunspell") or shutil.which("aspell")
+    checks.append(("spellcheck", bool(spell), spell or "optional: hunspell / aspell"))
+    return checks
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check agemacs dependencies")
-    parser.add_argument("--fix", action="store_true", help="Automatically install missing Python packages (PyQt6, pyte, pypdfium2)")
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="Automatically install missing Python packages (PyQt6, pyte, pypdfium2)",
+    )
     args = parser.parse_args()
 
     print(f"[OK] Python {sys.version.split()[0]}")
@@ -25,7 +67,10 @@ def main() -> int:
             print("[OK] pywinpty installed (Native Windows cmd.exe terminal for F12)")
         except ImportError:
             if args.fix:
-                subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", "pywinpty"], check=False)
+                subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "--only-binary=:all:", "pywinpty"],
+                    check=False,
+                )
             else:
                 print("[OPTIONAL MISSING] pywinpty (F12 uses basic cmd.exe pipes instead of full ConPTY)")
     missing_pkgs: list[str] = []
@@ -45,6 +90,13 @@ def main() -> int:
         ("pdflatex", "LaTeX compilation"),
         ("pdftoppm", "In-app PDF & equation preview fallback"),
         ("synctex", "Source <-> PDF jump"),
+        ("typst", "Typst live watch & PDF preview"),
+        ("tinymist", "Typst LSP server"),
+        ("rg", "Ripgrep fast project search"),
+        ("texlab", "LaTeX LSP server"),
+        ("ruff", "Python LSP server"),
+        ("rust-analyzer", "Rust LSP server"),
+        ("git", "Git gutter diff indicators"),
     ):
         if shutil.which(tool):
             print(f"[OK] {tool} ({purpose})")
