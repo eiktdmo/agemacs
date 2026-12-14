@@ -665,7 +665,7 @@ class CollabDialogsMixin:
                 self._sync_shared_projects_with_relay(
                     server,
                     user,
-                    entry={"project_id": project_id, "title": project_id, "invite_url": url, "role": "member"},
+                    entry={"project_id": project_id, "title": project_id, "invite_url": raw, "role": "member"},
                 )
             if hasattr(self, "save_preferences"):
                 self.save_preferences()
