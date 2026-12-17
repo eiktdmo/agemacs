@@ -2,7 +2,10 @@ import json
 import uuid
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QAbstractSocket, QTcpSocket
-from PyQt6.QtWebSockets import QWebSocket
+try:
+    from PyQt6.QtWebSockets import QWebSocket
+except ImportError:
+    QWebSocket = None
 
 from collab_ot import OTClient, normalize, text_hash
 
@@ -28,11 +31,14 @@ class CollabClient(QObject):
         self.socket.readyRead.connect(self._on_ready_read)
         self.socket.errorOccurred.connect(self._on_socket_error)
 
-        self.ws = QWebSocket("", parent=self)
-        self.ws.connected.connect(self._on_connected)
-        self.ws.disconnected.connect(self._on_disconnected)
-        self.ws.textMessageReceived.connect(self._on_ws_text)
-        self.ws.errorOccurred.connect(self._on_ws_error)
+        if QWebSocket is not None:
+            self.ws = QWebSocket("", parent=self)
+            self.ws.connected.connect(self._on_connected)
+            self.ws.disconnected.connect(self._on_disconnected)
+            self.ws.textMessageReceived.connect(self._on_ws_text)
+            self.ws.errorOccurred.connect(self._on_ws_error)
+        else:
+            self.ws = None
 
         self._use_ws = False
         self._buffer = b""
