@@ -34,17 +34,29 @@ from PyQt6.QtWidgets import QApplication
 from mainwindow import MainWindow
 from native_style import apply_native_style, configure_platform_env
 
-_ERROR_LOG = (
-    Path.home() / ".agemacs_error.log"
-    if getattr(sys, "frozen", False)
-    else _ROOT_DIR / ".agemacs_error.log"
-)
+def _default_error_log() -> Path:
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA", "").strip()
+        if base:
+            return Path(base) / "agemacs" / "error.log"
+    else:
+        xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+        if xdg:
+            return Path(xdg) / "agemacs" / "error.log"
+        return Path.home() / ".local" / "state" / "agemacs" / "error.log"
+    return Path.home() / ".agemacs_error.log"
+
+
+_ERROR_LOG = _default_error_log()
+_CRASH_LOG_FH = None
 
 
 def _install_crash_logger() -> None:
+    global _CRASH_LOG_FH
     try:
-        fh = open(_ERROR_LOG, "a", encoding="utf-8")
-        faulthandler.enable(file=fh, all_threads=True)
+        _ERROR_LOG.parent.mkdir(parents=True, exist_ok=True)
+        _CRASH_LOG_FH = open(_ERROR_LOG, "a", encoding="utf-8")
+        faulthandler.enable(file=_CRASH_LOG_FH, all_threads=True)
     except OSError:
         pass
 

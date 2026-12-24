@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -522,18 +523,20 @@ def build_relative_energy_table(
         e_str = info["gibbs"] or info["last_energy"]
         if e_str is None:
             continue
-        parsed.append((name, float(e_str), info["gibbs"] is not None))
+        nimag = len(info.get("imaginary") or [])
+        parsed.append((name, float(e_str), info["gibbs"] is not None, nimag))
     if not parsed:
-        return {"rows": [], "latex_table": "", "markdown_table": ""}
-    e_min = min(e for _, e, _ in parsed)
+        return {"rows": [], "nimag": [], "latex_table": "", "markdown_table": ""}
+    e_min = min(e for _, e, _, _ in parsed)
     rt_kcal = 0.00198720425864083 * temp_k
     weights = [
         math.exp(-((e - e_min) * _EH_FACTORS["kcal/mol"]) / rt_kcal)
-        for _, e, _ in parsed
+        for _, e, _, _ in parsed
     ]
     w_sum = sum(weights) or 1.0
     rows = []
-    for (name, e, is_g), w in zip(parsed, weights):
+    nimags = []
+    for (name, e, is_g, nimag), w in zip(parsed, weights):
         de_kcal = (e - e_min) * _EH_FACTORS["kcal/mol"]
         de_kj = (e - e_min) * _EH_FACTORS["kJ/mol"]
         pop = 100.0 * w / w_sum
@@ -547,11 +550,12 @@ def build_relative_energy_table(
                 "G" if is_g else "E_elec",
             )
         )
+        nimags.append(nimag)
     latex_tbl = (
         "\\begin{table}[h]\n\\centering\n\\begin{tabular}{lrrrrl}\n\\hline\n"
         "Species & E (Eh) & $\\Delta E$ (kcal/mol) & $\\Delta E$ (kJ/mol) & Pop. & Type \\\\\n\\hline\n"
         + "\n".join(
-            f"{n} & {e} & {dk} & {dj} & {p} & {t} \\\\".replace("_", "\\_")
+            f"{n} & {e} & {dk} & {dj} & {p} & {t} \\\\".replace("_", "\\_").replace("%", "\\%")
             for n, e, dk, dj, p, t in rows
         )
         + "\n\\hline\n\\end{tabular}\n\\end{table}\n"
@@ -563,7 +567,85 @@ def build_relative_energy_table(
         )
         + "\n"
     )
-    return {"rows": rows, "latex_table": latex_tbl, "markdown_table": md_tbl}
+    return {"rows": rows, "nimag": nimags, "latex_table": latex_tbl, "markdown_table": md_tbl}
+
+
+def build_qm_si_table_block(
+    entries: list[tuple[str, str]],
+    source_spec: str,
+    temp_k: float = 298.15,
+) -> str:
+    """Build a booktabs LaTeX SI table wrapped in % agemacs:table-start..end markers."""
+    rel = build_relative_energy_table(entries, temp_k=temp_k)
+    rows = rel.get("rows") or []
+    nimags = rel.get("nimag") or [0] * len(rows)
+    if not rows:
+        return ""
+    body_lines = []
+    for (name, e_eh, de_kcal, de_kj, pop, etype), nimag in zip(rows, nimags):
+        safe_name = name.replace("_", "\\_")
+        safe_pop = pop.replace("%", "\\%")
+        safe_etype = etype.replace("_", "\\_")
+        body_lines.append(
+            f"{safe_name} & {e_eh} & {de_kcal} & {de_kj} & {safe_pop} & {nimag} & {safe_etype} \\\\"
+        )
+    table = (
+        f"% agemacs:table-start source={source_spec}\n"
+        "\\begin{table}[htbp]\n\\centering\n"
+        "\\caption{Computed energies and Boltzmann populations.}\n"
+        "\\begin{tabular}{lrrrrrl}\n\\toprule\n"
+        "Species & $E$ (Eh) & $\\Delta E$ (kcal/mol) & $\\Delta E$ (kJ/mol) & Pop. & $N_{\\text{imag}}$ & Type \\\\\n"
+        "\\midrule\n"
+        + "\n".join(body_lines)
+        + "\n\\bottomrule\n\\end{tabular}\n\\end{table}\n"
+        f"% agemacs:table-end\n"
+    )
+    return table
+
+
+def upsert_marked_tex_table(
+    tex_text: str, source_spec: str, table_block: str
+) -> tuple[str, bool]:
+    """Replace an existing % agemacs:table-start source=<source_spec> ... % agemacs:table-end block."""
+    pat = re.compile(
+        r"^% agemacs:table-start\s+source="
+        + re.escape(source_spec)
+        + r"\s*\n.*?^% agemacs:table-end\s*\n?",
+        re.MULTILINE | re.DOTALL,
+    )
+    if not pat.search(tex_text):
+        return tex_text, False
+    return pat.sub(lambda _m: table_block, tex_text, count=1), True
+
+
+def _terminate_process_tree(proc: QProcess | None) -> None:
+    """Terminate a QProcess and all of its child processes (MPI/Gaussian links)."""
+    if proc is None or proc.state() == QProcess.ProcessState.NotRunning:
+        return
+    pid = int(proc.processId() or 0)
+    if os.name != "nt" and pid > 0:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        if not proc.waitForFinished(400):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.kill()
+            proc.waitForFinished(500)
+        return
+    if os.name == "nt" and pid > 0:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    proc.kill()
 
 
 def split_xyz_frames(text: str) -> list[str]:
@@ -931,6 +1013,35 @@ class ChemToolsMixin:
         act_send_molden.triggered.connect(self.send_selection_to_agymolden)
         chem_menu.addAction(act_send_molden)
 
+        self.act_agymol_fig = QAction("Export 300-DPI &Figure from AgyMolden", self)
+        self.act_agymol_fig.triggered.connect(self.export_figure_from_agymolden)
+        chem_menu.addAction(self.act_agymol_fig)
+
+        self.act_qm_si_tbl = QAction("Insert / Refresh QM SI LaTe&X Table", self)
+        self.act_qm_si_tbl.triggered.connect(self.insert_or_refresh_qm_si_table)
+        chem_menu.addAction(self.act_qm_si_tbl)
+
+        act_qm_dash = QAction("QM Folder &Dashboard && SI Workbench...", self)
+        act_qm_dash.triggered.connect(self.open_qm_folder_dashboard)
+        chem_menu.addAction(act_qm_dash)
+
+        act_si_xyz = QAction("Insert SI &Cartesian Coordinates Appendix", self)
+        act_si_xyz.triggered.connect(self.insert_si_cartesian_appendix)
+        chem_menu.addAction(act_si_xyz)
+
+        act_qm_audit = QAction("Audit Calculation &Consistency", self)
+        act_qm_audit.triggered.connect(self.audit_qm_folder_consistency)
+        chem_menu.addAction(act_qm_audit)
+
+        self.act_live_agymol = QAction("Toggle &Live Geometry Link with AgyMolden", self)
+        self.act_live_agymol.setCheckable(True)
+        self.act_live_agymol.toggled.connect(lambda on: setattr(self, "_live_agymol_link", bool(on)))
+        chem_menu.addAction(self.act_live_agymol)
+
+        act_hl_atom = QAction("Highlight Current &Atom in AgyMolden", self)
+        act_hl_atom.triggered.connect(self.highlight_atom_in_agymolden)
+        chem_menu.addAction(act_hl_atom)
+
         self.act_qm_nav = QAction("Toggle &QM Output Navigator", self)
         self.act_qm_nav.setCheckable(True)
         self.act_qm_nav.triggered.connect(self.toggle_qm_navigator)
@@ -999,16 +1110,27 @@ class ChemToolsMixin:
     ) -> bool:
         """Send file_path to a running AgyMolden via IPC, or launch AgyMolden as a fallback."""
         abs_file = str(file_path.resolve())
-        sock = QLocalSocket(self)
-        sock.connectToServer(_server_name)
-        if sock.waitForConnected(800):
-            payload = json.dumps({"action": "open", "file": abs_file}).encode("utf-8")
-            sock.write(payload)
-            sock.flush()
-            sock.waitForBytesWritten(800)
-            sock.waitForDisconnected(300)
-            sock.disconnectFromServer()
-            return True
+        from companion_bridge import ipc_server_name
+
+        candidates = (
+            [ipc_server_name(_server_name), _server_name]
+            if _server_name == "agymolden_companion_ipc"
+            else [_server_name]
+        )
+        payload = json.dumps({"action": "open", "file": abs_file}).encode("utf-8")
+        for cand in candidates:
+            sock = QLocalSocket(self)
+            sock.connectToServer(cand)
+            if sock.waitForConnected(800):
+                sock.write(payload)
+                sock.flush()
+                sock.waitForBytesWritten(800)
+                sock.disconnectFromServer()
+                if sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
+                    sock.waitForDisconnected(150)
+                sock.deleteLater()
+                return True
+            sock.deleteLater()
 
         cmd = find_agymolden_command()
         if not cmd and prompt_if_missing:
@@ -1063,8 +1185,12 @@ class ChemToolsMixin:
             }
             if os.name != "nt":
                 popen_kwargs["start_new_session"] = True
-            subprocess.Popen(launch_cmd + [abs_file], **popen_kwargs)
-            return True
+            try:
+                subprocess.Popen(launch_cmd + [abs_file], **popen_kwargs)
+                return True
+            except OSError as exc:
+                self.statusBar().showMessage(f"Failed to launch AgyMolden: {exc}", 3500)
+                return False
 
         self.statusBar().showMessage(
             "AgyMolden not found (set AGYMOLDEN_DIR or add agymolden to PATH)", 3500
@@ -1086,18 +1212,22 @@ class ChemToolsMixin:
                     return nav_fp
         fp = self.current_file
         if fp is not None and fp.is_file():
-            if fp.suffix.lower() in (".out", ".log", ".molden", ".fchk"):
+            suf = fp.suffix.lower()
+            if suf in (".out", ".log", ".molden", ".fchk") or fp.name.lower().endswith(".molden.input"):
                 return fp
-            for ext in (".out", ".log", ".molden", ".fchk"):
-                cand = fp.with_suffix(ext)
-                if cand.is_file():
-                    return cand
-            cand_mi = fp.parent / f"{fp.stem}.molden.input"
-            if cand_mi.is_file():
-                return cand_mi
+            if suf not in (".tex", ".ltx", ".md", ".markdown", ".typ"):
+                for ext in (".out", ".log", ".molden", ".fchk"):
+                    cand = fp.with_suffix(ext)
+                    if cand.is_file():
+                        return cand
+                cand_mi = fp.parent / f"{fp.stem}.molden.input"
+                if cand_mi.is_file():
+                    return cand_mi
         last_out = getattr(self, "_last_qm_output_file", None)
         if isinstance(last_out, Path) and last_out.is_file():
             return last_out
+        if fp is not None and fp.suffix.lower() in (".tex", ".ltx", ".md", ".markdown", ".typ"):
+            return None
         return fp
 
     def open_calculation_in_agymolden(self) -> bool:
@@ -1397,10 +1527,196 @@ class ChemToolsMixin:
         dlg = QMEnginesDialog(self)
         dlg.exec()
 
+    def send_agymolden_ipc(
+        self, payload: dict, _server_name: str = "agymolden_companion_ipc"
+    ) -> bool:
+        """Send a JSON IPC payload to a running AgyMolden instance."""
+        if not isinstance(payload, dict):
+            return False
+        from companion_bridge import ipc_server_name
+
+        candidates = (
+            [ipc_server_name(_server_name), _server_name]
+            if _server_name == "agymolden_companion_ipc"
+            else [_server_name]
+        )
+        data = json.dumps(payload).encode("utf-8")
+        for cand in candidates:
+            sock = QLocalSocket(self)
+            sock.connectToServer(cand)
+            if sock.waitForConnected(800):
+                sock.write(data)
+                sock.flush()
+                sock.waitForBytesWritten(800)
+                sock.disconnectFromServer()
+                if sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
+                    sock.waitForDisconnected(150)
+                sock.deleteLater()
+                return True
+            sock.deleteLater()
+        return False
+
+    def focus_in_agymolden(self, payload: dict) -> bool:
+        """Focus a specific step, MO, or vibrational mode in AgyMolden (or launch it)."""
+        data = dict(payload or {})
+        calc = data.get("file") or self._resolve_agymolden_calc_file()
+        if calc:
+            data["file"] = str(Path(calc).resolve())
+        if self.send_agymolden_ipc({"action": "focus", **data}):
+            return True
+        if calc and Path(calc).is_file():
+            return self._launch_or_send_agymolden(Path(calc))
+        self.statusBar().showMessage("Open a QM calculation file first", 2500)
+        return False
+
+    def export_figure_from_agymolden(self) -> bool:
+        """Ask AgyMolden to render a 300-DPI PNG and insert it as a LaTeX figure."""
+        cur = getattr(self, "current_file", None)
+        base_dir = cur.parent if cur is not None else Path.cwd()
+        is_manuscript = cur is not None and cur.suffix.lower() in (
+            ".tex", ".ltx", ".md", ".markdown", ".typ"
+        )
+        calc = None if is_manuscript else self._resolve_agymolden_calc_file()
+        stem = calc.stem if calc is not None else (cur.stem if cur is not None else "molecule")
+        out_png = base_dir / "figures" / f"{stem}_3d.png"
+        payload = {
+            "action": "export_figure",
+            "out_path": str(out_png),
+            "file": str(calc.resolve()) if calc is not None else "",
+            "dpi": 300,
+            "bg_mode": "white",
+            "reply_to_agemacs": True,
+            "caption": stem.replace("_", " "),
+        }
+        if self.send_agymolden_ipc(payload):
+            self.statusBar().showMessage(f"Requested 300-DPI figure export -> {out_png.name}", 3500)
+            return True
+        self.statusBar().showMessage("AgyMolden is not running — open it first to export a 3D figure", 3500)
+        return False
+
+    def insert_or_refresh_qm_si_table(self) -> bool:
+        """Insert or refresh a % agemacs:table-start..end QM SI table in the current document."""
+        cur = getattr(self, "current_file", None)
+        base_dir = cur.parent if cur is not None else Path.cwd()
+        calc_files = sorted(
+            p for p in base_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in (".out", ".log")
+        ) if base_dir.is_dir() else []
+        if not calc_files:
+            chosen, _ = QFileDialog.getOpenFileNames(
+                self, "Select QM Output Files", str(base_dir), "QM Outputs (*.out *.log);;All Files (*)"
+            )
+            calc_files = [Path(c) for c in chosen if Path(c).is_file()]
+        if not calc_files:
+            self.statusBar().showMessage("No .out/.log files found in folder", 3000)
+            return False
+        entries = [(p.stem, p.read_text(encoding="utf-8", errors="replace")) for p in calc_files]
+        source_spec = f"{base_dir.name}/*.out"
+        block = build_qm_si_table_block(entries, source_spec=source_spec)
+        if not block:
+            self.statusBar().showMessage("No energies found in selected QM outputs", 3000)
+            return False
+        ed = self.editor
+        c = ed.textCursor()
+        c.beginEditBlock()
+        c.insertText(block)
+        c.endEditBlock()
+        return True
+
+    def open_qm_folder_dashboard(self) -> None:
+        from qm_workbench import QMFolderDashboardDialog
+
+        cur = getattr(self, "current_file", None)
+        folder = cur.parent if cur is not None else Path.cwd()
+        dlg = QMFolderDashboardDialog(folder, self)
+        self._qm_dashboard_dlg = dlg
+        dlg.show()
+
+    def insert_si_cartesian_appendix(self) -> bool:
+        from qm_workbench import build_si_cartesian_appendix
+
+        cur = getattr(self, "current_file", None)
+        base_dir = cur.parent if cur is not None else Path.cwd()
+        calc_files = sorted(
+            p for p in base_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in (".out", ".log")
+        ) if base_dir.is_dir() else []
+        if not calc_files:
+            self.statusBar().showMessage("No .out/.log files found in folder", 3000)
+            return False
+        entries = [(p.stem, p.read_text(encoding="utf-8", errors="replace")) for p in calc_files]
+        appendix = build_si_cartesian_appendix(entries)
+        if not appendix:
+            self.statusBar().showMessage("No geometries found in QM outputs", 3000)
+            return False
+        c = self.editor.textCursor()
+        c.beginEditBlock()
+        c.insertText(appendix)
+        c.endEditBlock()
+        self.statusBar().showMessage(f"Inserted SI Cartesian appendix ({len(calc_files)} files)", 3500)
+        return True
+
+    def audit_qm_folder_consistency(self) -> list[dict]:
+        from qm_workbench import audit_calculation_consistency
+
+        cur = getattr(self, "current_file", None)
+        base_dir = cur.parent if cur is not None else Path.cwd()
+        calc_files = sorted(
+            p for p in base_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in (".out", ".log")
+        ) if base_dir.is_dir() else []
+        issues = audit_calculation_consistency(calc_files)
+        if not issues:
+            QMessageBox.information(self, "QM Consistency Audit", "All calculations are consistent and terminated normally!")
+        else:
+            msg = "\n".join(f"[{it['severity'].upper()}] {it['file']}: {it['message']}" for it in issues[:25])
+            QMessageBox.warning(self, f"QM Consistency Audit ({len(issues)} issue(s))", msg)
+        return issues
+
+    def highlight_atom_in_agymolden(self) -> bool:
+        """Detect 0-based atom index on the cursor line and highlight it in AgyMolden."""
+        cur_line = self.editor.textCursor().blockNumber()
+        lines = self.editor.toPlainText().splitlines()
+        atom_idx = -1
+        seen = 0
+        atom_re = re.compile(r"^\s*[A-Za-z]{1,2}(?:-[A-Za-z]+)?\s+[-+]?\d")
+        for i, ln in enumerate(lines):
+            if atom_re.match(ln):
+                if i == cur_line:
+                    atom_idx = seen
+                    break
+                seen += 1
+        if atom_idx < 0:
+            self.statusBar().showMessage("Place cursor on an atom coordinate line first", 2500)
+            return False
+        cur = getattr(self, "current_file", None)
+        ok = self.send_agymolden_ipc({
+            "action": "highlight_atom",
+            "index": atom_idx,
+            "file": str(cur.resolve()) if cur is not None else "",
+        })
+        if ok:
+            self.statusBar().showMessage(f"Highlighted atom #{atom_idx + 1} in AgyMolden", 2500)
+        return ok
+        new_text, replaced = upsert_marked_tex_table(ed.toPlainText(), source_spec, block)
+        c = ed.textCursor()
+        c.beginEditBlock()
+        if replaced:
+            c.select(c.SelectionType.Document)
+            c.insertText(new_text)
+        else:
+            c.insertText(block)
+        c.endEditBlock()
+        self.statusBar().showMessage(
+            ("Refreshed" if replaced else "Inserted") + f" QM SI table ({len(entries)} file(s))",
+            3500,
+        )
+        return True
+
     def stop_qm_job(self) -> None:
         proc = getattr(self, "_qm_process", None)
         if proc is not None and proc.state() != QProcess.ProcessState.NotRunning:
-            proc.kill()
+            _terminate_process_tree(proc)
             if hasattr(self, "_set_run_button_running"):
                 self._set_run_button_running(False)
             self.statusBar().showMessage("Stopped running QM job", 3000)
@@ -1471,7 +1787,11 @@ class ChemToolsMixin:
         qproc.readyReadStandardOutput.connect(_on_ready_read)
         qproc.errorOccurred.connect(_on_error)
         qproc.finished.connect(_handle_finished)
-        qproc.start(exe, args)
+        if os.name != "nt":
+            shim = "import os,sys\ntry: os.setsid()\nexcept OSError: pass\nos.execvp(sys.argv[1], sys.argv[1:])"
+            qproc.start(sys.executable, ["-c", shim, exe, *args])
+        else:
+            qproc.start(exe, args)
         if not qproc.waitForStarted(3000):
             _append_chunk(
                 f"\n# Failed to start {label}: {exe}\n# {qproc.errorString()}\n"

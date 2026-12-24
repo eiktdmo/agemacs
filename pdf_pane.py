@@ -189,18 +189,159 @@ def _extract_pdf_metadata(pdf_path: Path) -> tuple[list[str], dict[int, list[dic
     return page_texts, page_links
 
 
+def _render_pdf_page_sizes(pdf_path: Path, dpi: int) -> list[tuple[int, int]] | None:
+    """Return [(width_px, height_px), ...] for each page without rendering all pages."""
+    scale = dpi / 72.0
+    for mod_name in ("pypdfium2", "fitz"):
+        try:
+            mod = __import__(mod_name)
+        except ImportError:
+            continue
+        doc = None
+        try:
+            if mod_name == "pypdfium2":
+                doc = mod.PdfDocument(str(pdf_path))
+                sizes = []
+                for i in range(len(doc)):
+                    w_pt, h_pt = doc[i].get_size()
+                    sizes.append((max(1, int(round(w_pt * scale))), max(1, int(round(h_pt * scale)))))
+                return sizes
+            doc = mod.open(str(pdf_path))
+            return [
+                (max(1, int(round(p.rect.width * scale))), max(1, int(round(p.rect.height * scale))))
+                for p in doc
+            ]
+        except Exception:
+            pass
+        finally:
+            if doc is not None and hasattr(doc, "close"):
+                doc.close()
+    return None
+
+
+def _render_single_pdf_page(pdf_path: Path, page_idx: int, dpi: int) -> QImage | None:
+    """Render a single 0-based PDF page to QImage on demand."""
+    scale = dpi / 72.0
+    try:
+        import pypdfium2 as pdfium  # type: ignore[import-not-found]
+    except ImportError:
+        pdfium = None
+    if pdfium is not None:
+        doc = None
+        try:
+            doc = pdfium.PdfDocument(str(pdf_path))
+            if 0 <= page_idx < len(doc):
+                bmp = doc[page_idx].render(scale=scale, rev_byteorder=True)
+                if hasattr(bmp, "buffer"):
+                    fmt_map = {
+                        1: QImage.Format.Format_Grayscale8,
+                        3: QImage.Format.Format_RGB888,
+                        4: QImage.Format.Format_RGBA8888,
+                    }
+                    qfmt = fmt_map.get(getattr(bmp, "n_channels", 3))
+                    if qfmt is not None:
+                        return QImage(bytes(bmp.buffer), bmp.width, bmp.height, bmp.stride, qfmt).copy()
+                pil_img = bmp.to_pil().convert("RGBA")
+                raw = pil_img.tobytes("raw", "RGBA")
+                return QImage(raw, pil_img.width, pil_img.height, QImage.Format.Format_RGBA8888).copy()
+        except Exception:
+            pass
+        finally:
+            if doc is not None and hasattr(doc, "close"):
+                doc.close()
+    try:
+        import fitz  # type: ignore[import-not-found]
+    except ImportError:
+        fitz = None
+    if fitz is not None:
+        doc = None
+        try:
+            doc = fitz.open(str(pdf_path))
+            if 0 <= page_idx < len(doc):
+                pix = doc[page_idx].get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=True)
+                return QImage(bytes(pix.samples), pix.width, pix.height, pix.stride, QImage.Format.Format_RGBA8888).copy()
+        except Exception:
+            pass
+        finally:
+            if doc is not None:
+                doc.close()
+    return None
+
+
+def _compute_crop_box_from_images(images: list[QImage]) -> tuple[float, float]:
+    """Scan up to 3 QImages off the UI thread and return (left_frac, right_frac)."""
+    if not images:
+        return (0.0, 1.0)
+    global_min = 1.0
+    global_max = 0.0
+    for img in images[:3]:
+        w, h = img.width(), img.height()
+        if w <= 20 or h <= 20:
+            continue
+        step_y = max(1, h // 100)
+        step_x = max(1, w // 240)
+        min_x, max_x = w, 0
+        for y in range(0, h, step_y):
+            for x in range(0, w, step_x):
+                c = img.pixelColor(x, y)
+                if c.red() < 245 or c.green() < 245 or c.blue() < 245:
+                    if x < min_x:
+                        min_x = x
+                    if x > max_x:
+                        max_x = x
+        if max_x > min_x:
+            global_min = min(global_min, min_x / w)
+            global_max = max(global_max, max_x / w)
+    if global_max <= global_min or (global_max - global_min) < 0.2 or (global_max - global_min) > 0.94:
+        return (0.0, 1.0)
+    pad = 0.025
+    return (max(0.0, global_min - pad), min(1.0, global_max + pad))
+
+
+class _LazyPageWorker(QThread):
+    page_ready = pyqtSignal(int, int, QImage)
+
+    def __init__(self, pdf_path: Path, page_idx: int, dpi: int, gen: int, parent=None):
+        super().__init__(parent)
+        self._pdf_path = pdf_path
+        self._page_idx = page_idx
+        self._dpi = dpi
+        self._gen = gen
+
+    def run(self) -> None:
+        img = _render_single_pdf_page(self._pdf_path, self._page_idx, self._dpi)
+        if img is not None:
+            self.page_ready.emit(self._gen, self._page_idx, img)
+
+
 class _PdfRenderWorker(QThread):
     done = pyqtSignal(list)
+    done_meta = pyqtSignal(int, list, list, list, dict, object)
 
-    def __init__(self, pdf_path: Path, dpi: int, tmpdir: str, parent=None):
+    def __init__(self, pdf_path: Path, dpi: int, tmpdir: str, parent=None, gen: int = 0):
         super().__init__(parent)
         self._pdf_path = pdf_path
         self._dpi = dpi
         self._tmpdir = tmpdir
+        self._gen = gen
 
     def run(self) -> None:
+        page_texts, page_links = _extract_pdf_metadata(self._pdf_path)
+        sizes = _render_pdf_page_sizes(self._pdf_path, self._dpi)
+        if sizes is not None and len(sizes) > 12:
+            initial_imgs: list[QImage] = []
+            for idx in range(min(6, len(sizes))):
+                im = _render_single_pdf_page(self._pdf_path, idx, self._dpi)
+                if im is not None:
+                    initial_imgs.append(im)
+            crop_box = _compute_crop_box_from_images(initial_imgs)
+            self.done_meta.emit(self._gen, initial_imgs, sizes, page_texts, page_links, crop_box)
+            return
+
         images = _render_pdf_in_memory(self._pdf_path, self._dpi)
         if images is not None:
+            crop_box = _compute_crop_box_from_images(images)
+            self.done_meta.emit(self._gen, images, [], page_texts, page_links, crop_box)
             self.done.emit(images)
             return
         prefix = os.path.join(self._tmpdir, "page")
@@ -213,6 +354,9 @@ class _PdfRenderWorker(QThread):
         except (OSError, subprocess.TimeoutExpired):
             pass
         paths = [str(p) for p in sorted(Path(self._tmpdir).glob("page-*.png"))]
+        qimgs = [QImage(p) for p in paths[:3]]
+        crop_box = _compute_crop_box_from_images(qimgs)
+        self.done_meta.emit(self._gen, paths, [], page_texts, page_links, crop_box)
         self.done.emit(paths)
 
 
@@ -234,6 +378,11 @@ class PdfViewerPane(QScrollArea):
         self.current_pdf_path: Path | None = None
         self._cx_prefix: bool = False
         self._worker: _PdfRenderWorker | None = None
+        self._load_gen: int = 0
+        self._lazy_page_sizes: list[tuple[int, int]] = []
+        self._lazy_pixmap_cache: dict[int, QPixmap] = {}
+        self._lazy_cache_order: list[int] = []
+        self._lazy_max_cache: int = 16
         self._page_texts: list[str] = []
         self._page_links: dict[int, list[dict]] = {}
         self._search_matches: list[tuple[int, float]] = []
@@ -424,27 +573,74 @@ class PdfViewerPane(QScrollArea):
         super().resizeEvent(event)
         if hasattr(self, "_toolbar_widget"):
             self._update_top_bars_geometry()
-        if self.pixmaps:
+        if self.pixmaps or self._lazy_page_sizes:
             self.schedule_render()
 
     def schedule_render(self, delay_ms: int = 60) -> None:
         self._resize_timer.start(delay_ms)
 
+    def _get_page_pixmap(self, idx: int) -> QPixmap | None:
+        if idx < len(self.pixmaps):
+            return self.pixmaps[idx]
+        if idx in self._lazy_pixmap_cache:
+            if idx in self._lazy_cache_order:
+                self._lazy_cache_order.remove(idx)
+            self._lazy_cache_order.append(idx)
+            return self._lazy_pixmap_cache[idx]
+        if self.current_pdf_path is None:
+            return None
+        img = _render_single_pdf_page(self.current_pdf_path, idx, self.dpi)
+        if img is None:
+            return None
+        pm = QPixmap.fromImage(img)
+        self._lazy_pixmap_cache[idx] = pm
+        self._lazy_cache_order.append(idx)
+        while len(self._lazy_cache_order) > self._lazy_max_cache:
+            evict = self._lazy_cache_order.pop(0)
+            self._lazy_pixmap_cache.pop(evict, None)
+        return pm
+
     def load_pdf(self, pdf_path: Path, on_loaded: Callable[[], None] | None = None) -> None:
+        self._load_gen += 1
+        gen = self._load_gen
+        prev_w = getattr(self, "_worker", None)
+        if prev_w is not None:
+            try:
+                prev_w.done_meta.disconnect()
+            except Exception:
+                pass
+            try:
+                prev_w.requestInterruption()
+            except RuntimeError:
+                pass
         self.current_pdf_path = pdf_path
         tmpdir = tempfile.mkdtemp()
-        worker = _PdfRenderWorker(pdf_path, self.dpi, tmpdir, self)
+        worker = _PdfRenderWorker(pdf_path, self.dpi, tmpdir, self, gen=gen)
+        worker.finished.connect(lambda td=tmpdir: shutil.rmtree(td, ignore_errors=True))
+        worker.finished.connect(worker.deleteLater)
 
-        def _on_rendered(items: list) -> None:
-            self.pixmaps = [QPixmap.fromImage(it) if isinstance(it, QImage) else QPixmap(it) for it in items]
+        def _on_rendered_meta(
+            w_gen: int,
+            items: list,
+            sizes: list,
+            page_texts: list,
+            page_links: dict,
+            crop_box: tuple,
+        ) -> None:
             shutil.rmtree(tmpdir, ignore_errors=True)
-            self._page_texts, self._page_links = _extract_pdf_metadata(pdf_path)
+            if w_gen != self._load_gen:
+                return
+            self._lazy_pixmap_cache.clear()
+            self._lazy_cache_order.clear()
+            self._lazy_page_sizes = list(sizes)
+            self.pixmaps = [QPixmap.fromImage(it) if isinstance(it, QImage) else QPixmap(it) for it in items]
+            self._page_texts, self._page_links = page_texts, page_links
             self._search_matches = []
             self._search_idx = -1
             if hasattr(self, "search_status"):
                 self.search_status.setText("")
-            if self.fit_width_mode and self.pixmaps:
-                self._crop_box = self._detect_horizontal_bounds()
+            if self.fit_width_mode and (self.pixmaps or self._lazy_page_sizes):
+                self._crop_box = crop_box if isinstance(crop_box, tuple) and len(crop_box) == 2 else (0.0, 1.0)
                 self.zoom_factor = 1.0
                 if hasattr(self, "zoom_label"):
                     self.zoom_label.setText("100%")
@@ -455,7 +651,7 @@ class PdfViewerPane(QScrollArea):
             if on_loaded is not None:
                 on_loaded()
 
-        worker.done.connect(_on_rendered)
+        worker.done_meta.connect(_on_rendered_meta)
         self._worker = worker
         worker.start()
 
@@ -669,7 +865,7 @@ class PdfViewerPane(QScrollArea):
             self._flash_band = band
             self._flash_timer = QTimer(self)
             self._flash_timer.setSingleShot(True)
-            self._flash_timer.timeout.connect(lambda: self._flash_band.hide() if getattr(self, "_flash_band", None) else None)
+            self._flash_timer.timeout.connect(self._hide_flash_band)
         if rect is not None:
             x0, y0, x1, y1 = rect
             if self.fit_width_mode:  # the label shows only the cropped horizontal range
@@ -689,11 +885,23 @@ class PdfViewerPane(QScrollArea):
         band.show()
         self._flash_timer.start(min(duration_ms, 1800))
 
+    def _hide_flash_band(self) -> None:
+        band = getattr(self, "_flash_band", None)
+        if band is None:
+            return
+        try:
+            band.hide()
+        except RuntimeError:
+            self._flash_band = None
+
     def _map_click_xr(self, xr: float) -> float:
         lf, rf = self._crop_box if self.fit_width_mode else (0.0, 1.0)
         return lf + xr * (rf - lf)
 
     def render_pages(self) -> None:
+        if getattr(self, "_flash_timer", None) is not None:
+            self._flash_timer.stop()
+        self._flash_band = None
         while self.pdf_layout.count() > 1:
             item = self.pdf_layout.takeAt(1)
             if item.widget():
@@ -702,10 +910,15 @@ class PdfViewerPane(QScrollArea):
         target_w = max(200, int((self.viewport().width() - 20) * eff_zoom))
         lf, rf = self._crop_box if self.fit_width_mode else (0.0, 1.0)
         crop_span = max(0.1, rf - lf)
-        for idx, pm in enumerate(self.pixmaps, start=1):
-            lbl = _PdfPageLabel(idx, pm.width(), pm.height())
-            eff_w = max(1.0, pm.width() * crop_span)
-            target_h = max(1, int(pm.height() * (target_w / eff_w)))
+        page_dims = (
+            self._lazy_page_sizes
+            if self._lazy_page_sizes
+            else [(pm.width(), pm.height()) for pm in self.pixmaps]
+        )
+        for idx, (pw, ph) in enumerate(page_dims, start=1):
+            lbl = _PdfPageLabel(idx, pw, ph)
+            eff_w = max(1.0, pw * crop_span)
+            target_h = max(1, int(ph * (target_w / eff_w)))
             lbl.setFixedSize(target_w, target_h)
             lbl._scaled_w = 0
             lbl.clicked.connect(self._handle_page_click)
@@ -715,11 +928,12 @@ class PdfViewerPane(QScrollArea):
         if self.fit_width_mode:
             self.horizontalScrollBar().setValue(0)
         if hasattr(self, "page_label"):
-            total = len(self.pixmaps)
+            total = len(page_dims)
             self.page_label.setText(f"Page 1 / {total}" if total else "Page 0 / 0")
 
     def _render_visible_pages(self, _val: int = 0) -> None:
-        if not self.pixmaps or self.pdf_layout.count() <= 1:
+        total_pages = len(self._lazy_page_sizes) if self._lazy_page_sizes else len(self.pixmaps)
+        if total_pages == 0 or self.pdf_layout.count() <= 1:
             return
         vp_top = self.verticalScrollBar().value()
         vp_h = max(200, self.viewport().height())
@@ -733,16 +947,23 @@ class PdfViewerPane(QScrollArea):
         current_page = 1
         for i in range(1, self.pdf_layout.count()):
             lbl = self.pdf_layout.itemAt(i).widget()
-            if not isinstance(lbl, _PdfPageLabel) or i - 1 >= len(self.pixmaps):
+            if not isinstance(lbl, _PdfPageLabel) or i - 1 >= total_pages:
                 continue
             h = lbl.height()
             y = lbl.y() if lbl.y() > 0 or i == 1 else cur_y
             cur_y = y + h + spacing
             if y <= vp_center:
                 current_page = i
-            if (y + h >= win_top and y <= win_bot) or len(self.pixmaps) <= 5:
+            if (y + h >= win_top and y <= win_bot) or total_pages <= 5:
                 if getattr(lbl, "_scaled_w", 0) != target_w:
-                    pm = self._crop_pixmap(self.pixmaps[i - 1])
+                    p_idx = i - 1
+                    if p_idx >= len(self.pixmaps) and p_idx not in self._lazy_pixmap_cache:
+                        self._request_lazy_page(p_idx)
+                        continue
+                    raw_pm = self._get_page_pixmap(p_idx)
+                    if raw_pm is None:
+                        continue
+                    pm = self._crop_pixmap(raw_pm)
                     if self.invert_colors:
                         img = pm.toImage()
                         img.invertPixels()
@@ -753,8 +974,70 @@ class PdfViewerPane(QScrollArea):
                     scaled_pm.setDevicePixelRatio(dpr)
                     lbl.setPixmap(scaled_pm)
                     lbl._scaled_w = target_w
+            elif total_pages > 8 and getattr(lbl, "_scaled_w", 0) != 0:
+                lbl.clear()
+                lbl._scaled_w = 0
         if hasattr(self, "page_label"):
-            self.page_label.setText(f"Page {current_page} / {len(self.pixmaps)}")
+            self.page_label.setText(f"Page {current_page} / {total_pages}")
+
+    def stop_workers(self) -> None:
+        w = getattr(self, "_worker", None)
+        if w is not None:
+            try:
+                if w.isRunning():
+                    w.requestInterruption()
+                    w.quit()
+                    w.wait(1000)
+            except RuntimeError:
+                pass
+        for lw in list(getattr(self, "_lazy_workers", [])):
+            try:
+                if lw.isRunning():
+                    lw.requestInterruption()
+                    lw.quit()
+                    lw.wait(500)
+            except RuntimeError:
+                pass
+        if hasattr(self, "_lazy_workers"):
+            self._lazy_workers.clear()
+        if hasattr(self, "_lazy_in_flight"):
+            self._lazy_in_flight.clear()
+
+    def _request_lazy_page(self, idx: int) -> None:
+        if self.current_pdf_path is None:
+            return
+        if not hasattr(self, "_lazy_in_flight"):
+            self._lazy_in_flight: set[int] = set()
+        if not hasattr(self, "_lazy_workers"):
+            self._lazy_workers: list[QThread] = []
+        if idx in self._lazy_in_flight:
+            return
+        self._lazy_in_flight.add(idx)
+        gen = self._load_gen
+        lw = _LazyPageWorker(self.current_pdf_path, idx, self.dpi, gen, self)
+
+        def _on_ready(w_gen: int, page_idx: int, img: QImage) -> None:
+            self._lazy_in_flight.discard(page_idx)
+            if w_gen != self._load_gen:
+                return
+            pm = QPixmap.fromImage(img)
+            self._lazy_pixmap_cache[page_idx] = pm
+            self._lazy_cache_order.append(page_idx)
+            while len(self._lazy_cache_order) > self._lazy_max_cache:
+                evict = self._lazy_cache_order.pop(0)
+                self._lazy_pixmap_cache.pop(evict, None)
+            self._render_visible_pages()
+
+        def _on_done(w=lw, page_idx=idx) -> None:
+            self._lazy_in_flight.discard(page_idx)
+            if w in self._lazy_workers:
+                self._lazy_workers.remove(w)
+
+        lw.page_ready.connect(_on_ready)
+        lw.finished.connect(_on_done)
+        lw.finished.connect(lw.deleteLater)
+        self._lazy_workers.append(lw)
+        lw.start()
 
     def handle_key(self, event, host) -> bool:
         vbar = self.verticalScrollBar()

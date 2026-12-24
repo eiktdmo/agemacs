@@ -23,6 +23,44 @@ def text_hash(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
+def utf16_len(s: str) -> int:
+    """Return length of *s* in UTF-16 code units (matches Qt QTextDocument & JS)."""
+    if not s:
+        return 0
+    return len(s) if s.isascii() else (len(s.encode("utf-16-le")) // 2)
+
+
+def _u16_to_cp(s: str, u16_pos: int, strict: bool = False) -> int:
+    """Convert a UTF-16 code-unit offset in *s* to a Python str code-point index."""
+    if u16_pos <= 0:
+        if strict and u16_pos < 0:
+            raise ValueError("op out of range")
+        return 0
+    if s.isascii():
+        if strict and u16_pos > len(s):
+            raise ValueError("op out of range")
+        return min(u16_pos, len(s))
+    u16 = 0
+    for idx, ch in enumerate(s):
+        if u16 == u16_pos:
+            return idx
+        step = 2 if ord(ch) > 0xFFFF else 1
+        if u16 + step > u16_pos:
+            return idx
+        u16 += step
+    if strict and u16_pos > u16:
+        raise ValueError("op out of range")
+    return len(s)
+
+
+def _u16_slice(s: str, start_u16: int, end_u16: int | None = None) -> str:
+    cp_start = _u16_to_cp(s, start_u16)
+    if end_u16 is None:
+        return s[cp_start:]
+    cp_end = _u16_to_cp(s, end_u16)
+    return s[cp_start:cp_end]
+
+
 def normalize(ops) -> list[list]:
     out: list[list] = []
     for op in ops or ():
@@ -58,15 +96,19 @@ def from_delta(pos: int, removed: int, added: str) -> list[list]:
 
 def apply(text: str, ops, strict: bool = False) -> str:
     for kind, pos, arg in ops:
-        if strict and pos > len(text):
+        total_u16 = utf16_len(text)
+        if strict and pos > total_u16:
             raise ValueError("op out of range")
-        pos = min(pos, len(text))
+        pos_u16 = min(pos, total_u16)
         if kind == "i":
-            text = text[:pos] + arg + text[pos:]
+            cp = _u16_to_cp(text, pos_u16, strict=strict)
+            text = text[:cp] + arg + text[cp:]
         else:
-            if strict and pos + arg > len(text):
+            if strict and pos_u16 + arg > total_u16:
                 raise ValueError("op out of range")
-            text = text[:pos] + text[pos + arg:]
+            cp0 = _u16_to_cp(text, pos_u16, strict=strict)
+            cp1 = _u16_to_cp(text, min(total_u16, pos_u16 + arg), strict=strict)
+            text = text[:cp0] + text[cp1:]
     return text
 
 
@@ -79,22 +121,24 @@ def _pair(a: list, b: list) -> tuple[list[list], list[list]]:
     Returns (a', b'): a' applies after b, b' applies after a."""
     if a[0] == "i" and b[0] == "i":
         if a[1] < b[1]:
-            return [a], [["i", b[1] + len(a[2]), b[2]]]
-        return [["i", a[1] + len(b[2]), a[2]]], [b]
+            return [a], [["i", b[1] + utf16_len(a[2]), b[2]]]
+        return [["i", a[1] + utf16_len(b[2]), a[2]]], [b]
     if a[0] == "i":  # b deletes
         ap, s, bp, bn = a[1], a[2], b[1], b[2]
+        sl = utf16_len(s)
         if ap <= bp:
-            return [a], [["d", bp + len(s), bn]]
+            return [a], [["d", bp + sl, bn]]
         if ap >= bp + bn:
             return [["i", ap - bn, s]], [b]
-        return [["i", bp, s]], _dels([["d", bp, ap - bp], ["d", bp + len(s), bp + bn - ap]])
+        return [["i", bp, s]], _dels([["d", bp, ap - bp], ["d", bp + sl, bp + bn - ap]])
     if b[0] == "i":  # a deletes
         ap, an, bp, s = a[1], a[2], b[1], b[2]
+        sl = utf16_len(s)
         if bp <= ap:
-            return [["d", ap + len(s), an]], [b]
+            return [["d", ap + sl, an]], [b]
         if bp >= ap + an:
             return [a], [["i", bp - an, s]]
-        return _dels([["d", ap, bp - ap], ["d", ap + len(s), ap + an - bp]]), [["i", ap, s]]
+        return _dels([["d", ap, bp - ap], ["d", ap + sl, ap + an - bp]]), [["i", ap, s]]
     a0, a1, b0, b1 = a[1], a[1] + a[2], b[1], b[1] + b[2]
 
     def mp(x: int, s: int, e: int) -> int:
@@ -152,7 +196,7 @@ def compact(ops: list[list]) -> list[list]:
     for op in ops:
         if out:
             last = out[-1]
-            if op[0] == "i" and last[0] == "i" and op[1] == last[1] + len(last[2]):
+            if op[0] == "i" and last[0] == "i" and op[1] == last[1] + utf16_len(last[2]):
                 last[2] += op[2]
                 continue
             if op[0] == "d" and last[0] == "d" and op[1] == last[1]:
@@ -161,8 +205,8 @@ def compact(ops: list[list]) -> list[list]:
             if op[0] == "d" and last[0] == "d" and op[1] + op[2] == last[1]:
                 last[1], last[2] = op[1], last[2] + op[2]
                 continue
-            if op[0] == "d" and last[0] == "i" and op[1] >= last[1] and op[1] + op[2] == last[1] + len(last[2]):
-                last[2] = last[2][: op[1] - last[1]]  # backspace over just-typed text
+            if op[0] == "d" and last[0] == "i" and op[1] >= last[1] and op[1] + op[2] == last[1] + utf16_len(last[2]):
+                last[2] = _u16_slice(last[2], 0, op[1] - last[1])  # backspace over just-typed text
                 if not last[2]:
                     out.pop()
                 continue
@@ -176,7 +220,7 @@ def diff_ops(old: str, new: str) -> list[list]:
     ol, nl = old.splitlines(keepends=True), new.splitlines(keepends=True)
     offs = [0]
     for line in ol:
-        offs.append(offs[-1] + len(line))
+        offs.append(offs[-1] + utf16_len(line))
     hunks = []
     for tag, i1, i2, j1, j2 in SequenceMatcher(None, ol, nl, autojunk=False).get_opcodes():
         if tag == "equal":
@@ -185,9 +229,11 @@ def diff_ops(old: str, new: str) -> list[list]:
         if tag == "replace" and len(old_s) + len(new_s) <= 20000:
             for t2, k1, k2, m1, m2 in SequenceMatcher(None, old_s, new_s, autojunk=False).get_opcodes():
                 if t2 != "equal":
-                    hunks.append((start + k1, k2 - k1, new_s[m1:m2]))
+                    u16_start = start + utf16_len(old_s[:k1])
+                    u16_rem = utf16_len(old_s[k1:k2])
+                    hunks.append((u16_start, u16_rem, new_s[m1:m2]))
         else:
-            hunks.append((start, len(old_s), new_s))
+            hunks.append((start, utf16_len(old_s), new_s))
     ops: list[list] = []
     for pos, removed, added in reversed(hunks):  # back to front: earlier positions stay valid
         ops.extend(from_delta(pos, removed, added))
@@ -230,8 +276,9 @@ class OTDoc:
 
     def legacy_delta(self, pos: int, removed: int, added: str) -> list[list]:
         cur = self.text or ""
-        pos = max(0, min(int(pos), len(cur)))
-        removed = max(0, min(int(removed), len(cur) - pos))
+        total = utf16_len(cur)
+        pos = max(0, min(int(pos), total))
+        removed = max(0, min(int(removed), total - pos))
         ops = from_delta(pos, removed, str(added))
         self.text = apply(cur, ops)
         self.rev += 1
@@ -271,7 +318,10 @@ class OTClient:
         if not ops:
             return None
         if self.inflight is None:
-            self.inflight = compact(ops)
+            compacted = compact(ops)
+            if not compacted:
+                return None
+            self.inflight = compacted
             return self.inflight
         self.buffer = compact(self.buffer + ops)
         return None
@@ -296,3 +346,33 @@ class OTClient:
         if self.buffer:
             self.buffer, ops = transform(self.buffer, ops)
         return ops
+
+
+def transform_span(start: int, end: int, ops: list[list]) -> tuple[int, int]:
+    """Shift an anchor span [start, end] (UTF-16 offsets) across a sequence of OT ops."""
+    s = max(0, int(start))
+    e = max(s, int(end))
+    for op in ops or ():
+        kind = op[0]
+        pos = int(op[1])
+        if kind == "i":
+            ins_len = utf16_len(str(op[2]))
+            if pos <= s:
+                s += ins_len
+                e += ins_len
+            elif pos < e:
+                e += ins_len
+        elif kind == "d":
+            del_len = int(op[2])
+            d_end = pos + del_len
+            if d_end <= s:
+                s -= del_len
+                e -= del_len
+            elif pos < e:
+                if pos <= s:
+                    s = pos
+                    e = max(pos, e - del_len)
+                else:
+                    overlap = min(e, d_end) - pos
+                    e = max(s, e - overlap)
+    return s, max(s, e)

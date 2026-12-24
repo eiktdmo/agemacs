@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QToolButton, QWidget
 from collab_client import CollabClient
 
 STATE_FILE = ".agemacs-collab.json"
-CHUNK = 512 * 1024
+CHUNK = 64 * 1024
 MAX_FILE = 25 * 1024 * 1024
 MAX_TOTAL = 150 * 1024 * 1024
 MAX_FILES = 600
@@ -106,7 +106,7 @@ def unpushed_files(root: Path, state: dict | None = None) -> list[str]:
 
 def new_project_id(root: Path) -> str:
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", root.name).strip("-")[:24] or "project"
-    return f"{slug}-{secrets.token_hex(3)}"
+    return f"{slug}-{secrets.token_hex(12)}"
 
 
 def is_shareable(rel: Path, tex_stems: set[str]) -> bool:
@@ -131,7 +131,9 @@ def scan_project(root: Path) -> dict[str, Path]:
     tex_stems: set[str] = set()
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in SKIP_DIRS and (not d.startswith(".") or d == ".agemacs_pr")
+        )
         rel_dir = Path(dirpath).relative_to(root)
         if len(rel_dir.parts) > 5:
             dirnames[:] = []
@@ -173,7 +175,7 @@ def safe_local_path(root: Path, rel: str) -> Path | None:
     return target
 
 
-def fetch_offline_presence(server: str, project_id: str, timeout: float = 3.0) -> list[dict]:
+def fetch_offline_presence(server: str, project_id: str, timeout: float = 3.0, token: str = "") -> list[dict]:
     """Query the relay's HTTP GET /presence endpoint without joining the room."""
     import urllib.parse
     import urllib.request
@@ -193,7 +195,10 @@ def fetch_offline_presence(server: str, project_id: str, timeout: float = 3.0) -
     room = urllib.parse.quote(f"{pid}/.project", safe="")
     url = f"{base}/presence?room={room}"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "agemacs"})
+        headers = {"User-Agent": "agemacs"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
             users = data.get("users", [])
@@ -213,6 +218,7 @@ class ProjectSync(QObject):
     initial_sync_done = pyqtSignal()
     outdated_server = pyqtSignal()
     sync_alert = pyqtSignal(dict)
+    file_deleted = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -247,22 +253,22 @@ class ProjectSync(QObject):
         self.client.send_json({"type": "chat", "text": cleaned})
         return True
 
-    def start(self, server: str, project_id: str, root: Path, user: str) -> None:
+    def start(self, server: str, project_id: str, root: Path, user: str, token: str = "") -> None:
         """server: 'wss://relay.example' or 'host:port' (LAN)."""
         self.stop()
         self.root = root
         self.project_id = project_id
         self.state = load_state(root)
-        self.state.update({"project": project_id, "server": server})
+        self.state.update({"project": project_id, "server": server, "user": user})
         self.state.setdefault("base", {})
         save_state(root, self.state)
         self._initial_done = False
         room = f"{project_id}/.project"
         if CollabClient.is_ws_target(server):
-            self.client.connect_to_target(f"{server.rstrip('/')}/{project_id}/.project", room, user, "")
+            self.client.connect_to_target(f"{server.rstrip('/')}/{project_id}/.project", room, user, "", token=token)
         else:
             host, _, port = server.partition(":")
-            self.client.connect_to_room(host, int(port) if port.isdigit() else 8765, room, user, "")
+            self.client.connect_to_room(host, int(port) if port.isdigit() else 8765, room, user, "", token=token)
         self._hello_timer.start()
 
     def stop(self) -> None:
@@ -326,6 +332,17 @@ class ProjectSync(QObject):
     def _conflict_path(self, path: Path, by: str) -> Path:
         who = re.sub(r"[^A-Za-z0-9_-]+", "", by or "remote") or "remote"
         return path.with_name(f"{path.stem}.{who}-conflict{path.suffix}")
+
+    def delete_file(self, rel: str) -> None:
+        """Delete a synced file from the remote project room and local base state."""
+        if not self.is_active():
+            return
+        self.client.send_json({"type": "file_delete", "path": rel})
+        self.remote.pop(rel, None)
+        base = self.state.get("base")
+        if isinstance(base, dict) and rel in base:
+            base.pop(rel, None)
+            save_state(self.root, self.state)
 
     def send_sync_alert(self, action: str, files: list[str] | None = None) -> None:
         """Broadcast a sync hold/synced alert to all collaborators in the project room."""
@@ -491,6 +508,20 @@ class ProjectSync(QObject):
                 self._finish_initial()
         elif mtype == "sync_alert":
             self.sync_alert.emit(msg)
+        elif mtype == "file_deleted" and self.root is not None:
+            rel = str(msg.get("path", ""))
+            self.remote.pop(rel, None)
+            base = self.state.get("base")
+            old_base = base.pop(rel, None) if isinstance(base, dict) else None
+            save_state(self.root, self.state)
+            path = safe_local_path(self.root, rel)
+            if path is not None and path.is_file() and old_base is not None:
+                try:
+                    if self._local_sha(rel, path) == old_base:
+                        path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.file_deleted.emit(rel)
 
 
 class PresenceBar(QWidget):

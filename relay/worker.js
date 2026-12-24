@@ -17,6 +17,7 @@
 
 const PROTO = 2;
 const OT_LOG = 4000;
+const TEXT_CHUNK = 80000;
 
 // ---- Operational transform: line-for-line copy of collab_ot.py (keep them in step).
 // An edit is a list of ["i", pos, text] / ["d", pos, n], applied in order.
@@ -123,9 +124,29 @@ export async function otHash(text) {
   return [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("").slice(0, 16);
 }
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const UPLOAD_TTL_MS = 10 * 60 * 1000;
+const MAX_ACTIVE_UPLOADS = 32;
+
+function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
 
 export default {
   async fetch(request, env) {
+    if (env && env.RELAY_TOKEN) {
+      const urlAuth = new URL(request.url);
+      const auth = request.headers.get("Authorization") || "";
+      const tok = auth.startsWith("Bearer ") ? auth.slice(7).trim() : (urlAuth.searchParams.get("token") || "");
+      if (!safeEqual(tok, env.RELAY_TOKEN)) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+    }
     const url = new URL(request.url);
     if (request.headers.get("Upgrade") !== "websocket") {
       if (url.pathname === "/user-projects") {
@@ -156,8 +177,9 @@ function safePath(p) {
 }
 
 export class CollabRoom {
-  constructor(state) {
+  constructor(state, env) {
     this.state = state;
+    this.env = env || {};
     this.sessions = new Map(); // ws -> {cid, name, path, line, col}
     this.text = null;
     this.rev = null;  // number of the last accepted edit (stored with the text)
@@ -167,7 +189,14 @@ export class CollabRoom {
 
   async _getText() {
     if (this.text === null) {
-      this.text = (await this.state.storage.get("text")) ?? null;
+      const n = Number((await this.state.storage.get("text_n")) || 0);
+      if (n > 0) {
+        const parts = [];
+        for (let i = 0; i < n; i++) parts.push((await this.state.storage.get(`t:${i}`)) ?? "");
+        this.text = parts.join("");
+      } else {
+        this.text = (await this.state.storage.get("text")) ?? null;
+      }
     }
     return this.text;
   }
@@ -178,13 +207,26 @@ export class CollabRoom {
   }
 
   async _saveText(val, logged) {
-    await this._getRev();
+    const curRev = await this._getRev();
+    const nextRev = curRev + 1;
+    const nextTs = Date.now();
+    const oldN = Number((await this.state.storage.get("text_n")) || 0);
+    if (val.length <= TEXT_CHUNK) {
+      await this.state.storage.put({ text: val, text_n: 0, text_ts: nextTs, rev: nextRev });
+    } else {
+      const n = Math.ceil(val.length / TEXT_CHUNK);
+      for (let i = 0; i < n; i++) {
+        await this.state.storage.put(`t:${i}`, val.slice(i * TEXT_CHUNK, (i + 1) * TEXT_CHUNK));
+      }
+      await this.state.storage.put({ text_n: n, text_ts: nextTs, rev: nextRev });
+      await this.state.storage.delete("text");
+      for (let i = n; i < oldN; i++) await this.state.storage.delete(`t:${i}`);
+    }
     this.text = val;
-    this.textTs = Date.now();
-    this.rev += 1;
+    this.textTs = nextTs;
+    this.rev = nextRev;
     this.log.push([this.rev, logged === undefined ? null : logged]);
     if (this.log.length > OT_LOG) this.log.splice(0, this.log.length - OT_LOG);
-    await this.state.storage.put({ text: val, text_ts: this.textTs, rev: this.rev });
   }
 
   // Place a client's edits made at rev `base`; null when they can no longer be placed.
@@ -248,11 +290,21 @@ export class CollabRoom {
     this._broadcast(null, { type: "presence", users });
   }
 
+  _corsHeaders() {
+    const hdrs = { "Content-Type": "application/json" };
+    if (this.env && this.env.ALLOWED_ORIGIN) {
+      hdrs["Access-Control-Allow-Origin"] = String(this.env.ALLOWED_ORIGIN);
+    } else if (!this.env || !this.env.RELAY_TOKEN) {
+      hdrs["Access-Control-Allow-Origin"] = "*";
+    }
+    return hdrs;
+  }
+
   async fetch(request) {
     if (request.headers.get("Upgrade") !== "websocket") {
       const url = new URL(request.url);
       if (url.pathname === "/user-projects") {
-        const hdrs = { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" };
+        const hdrs = this._corsHeaders();
         if (request.method === "POST") {
           let body = {};
           try { body = await request.json(); } catch {}
@@ -282,7 +334,7 @@ export class CollabRoom {
       }
       return new Response(JSON.stringify({ users, count: users.length }), {
         status: 200,
-        headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+        headers: this._corsHeaders(),
       });
     }
     const pair = new WebSocketPair();
@@ -306,7 +358,7 @@ export class CollabRoom {
         info.name = String(msg.sender || "user").slice(0, 64);
         info.path = String(msg.path || msg.room || "");
         info.ot = !!msg.ot;
-        this._send(server, { type: "hello", proto: PROTO, features: ["presence", "files", "focus", "chat", "ot"] });
+        this._send(server, { type: "hello", proto: PROTO, features: ["presence", "files", "focus", "chat", "ot", "delete", "ping"] });
         const chatHist = (await this.state.storage.get("chat_history")) || [];
         if (chatHist.length) {
           this._send(server, { type: "chat_history", messages: chatHist });
@@ -378,6 +430,31 @@ export class CollabRoom {
         if (hist.length > 100) hist.splice(0, hist.length - 100);
         await this.state.storage.put("chat_history", hist);
         this._broadcast(null, { type: "chat", ...entry });
+      } else if (mtype === "ping") {
+        this._send(server, { type: "pong", ts: Date.now() });
+      } else if (mtype === "sync_alert") {
+        const alertMsg = {
+          type: "sync_alert",
+          user: info.name || String(msg.user || "collaborator"),
+          action: String(msg.action || ""),
+          files: Array.isArray(msg.files) ? msg.files.slice(0, 200) : [],
+        };
+        this._broadcast(server, alertMsg);
+      } else if (mtype === "file_delete") {
+        const path = safePath(msg.path);
+        if (!path) return;
+        const old = await this.state.storage.get(`f:${path}`);
+        await this.state.storage.delete(`f:${path}`);
+        if (old && old.sha) {
+          const stillUsed = [...(await this.state.storage.list({ prefix: "f:" })).values()].some((m) => m.sha === old.sha);
+          if (!stillUsed) {
+            const keys = [];
+            for (let k = 0; k < (old.n || 0); k++) keys.push(`c:${old.sha}:${k}`);
+            for (let k = 0; k < keys.length; k += 100) await this.state.storage.delete(keys.slice(k, k + 100));
+          }
+        }
+        this._send(server, { type: "file_deleted", path });
+        this._broadcast(server, { type: "file_deleted", path, by: info.name });
       } else if (mtype === "file_list") {
         const files = {};
         const listed = await this.state.storage.list({ prefix: "f:" });
@@ -389,12 +466,25 @@ export class CollabRoom {
         const i = Number(msg.i || 0);
         const size = Number(msg.size || 0);
         const sha = String(msg.sha || "");
-        if (!path || !sha || n < 1 || i < 0 || i >= n || size > MAX_FILE_BYTES) return;
-        await this.state.storage.put(`c:${sha}:${i}`, String(msg.data || ""));
+        if (!path || !/^[0-9a-f]{16,128}$/i.test(sha) || typeof msg.data !== "string" || n < 1 || i < 0 || i >= n || size > MAX_FILE_BYTES) return;
+        await this.state.storage.put(`c:${sha}:${i}`, msg.data);
+        const now = Date.now();
+        for (const [uk, uval] of this.uploads.entries()) {
+          if (!uval || (now - (uval.ts || 0)) > UPLOAD_TTL_MS) this.uploads.delete(uk);
+        }
         const key = `${path}\n${sha}`;
-        const got = (this.uploads.get(key) || 0) + 1;
-        this.uploads.set(key, got);
-        if (got < n) return;
+        let rec = this.uploads.get(key);
+        if (!rec || !(rec.seen instanceof Set)) {
+          if (this.uploads.size >= MAX_ACTIVE_UPLOADS) {
+            const oldestKey = this.uploads.keys().next().value;
+            if (oldestKey !== undefined) this.uploads.delete(oldestKey);
+          }
+          rec = { seen: new Set(), ts: now };
+          this.uploads.set(key, rec);
+        }
+        rec.ts = now;
+        rec.seen.add(i);
+        if (rec.seen.size < n) return;
         this.uploads.delete(key);
         const old = await this.state.storage.get(`f:${path}`);
         const meta = { sha, size, n, by: info.name, ts: Date.now() };
@@ -424,7 +514,9 @@ export class CollabRoom {
       }
     };
     server.addEventListener("message", (event) => {
-      this.queue = (this.queue || Promise.resolve()).then(() => handle(event)).catch(() => {});
+      this.queue = (this.queue || Promise.resolve()).then(() => handle(event)).catch((err) => {
+        this._send(server, { type: "error", message: String((err && err.message) || err) });
+      });
     });
 
     const cleanup = () => {

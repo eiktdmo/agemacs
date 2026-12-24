@@ -333,14 +333,30 @@ class CollabDialogsMixin:
             3500,
         )
 
-    def _connect_collab_with(self, host_port: str, room: str, user: str) -> None:
+    def _connect_collab_with(self, host_port: str, room: str, user: str, token: str = "") -> None:
+        from collab_credentials import load_collab_token, parse_invite_credentials, save_collab_token
+
+        clean_host, url_tok = parse_invite_credentials(host_port)
+        proj_id = room.split("/", 1)[0] if "/" in room else ""
+        resolved_tok = (
+            (token or "").strip()
+            or url_tok
+            or load_collab_token(clean_host, scope=room)
+            or (load_collab_token(clean_host, scope=proj_id) if proj_id else "")
+        )
+        if (token or "").strip() or url_tok:
+            save_collab_token(clean_host, resolved_tok, scope=room)
+            if proj_id:
+                save_collab_token(clean_host, resolved_tok, scope=proj_id)
         self._save_collab_base()  # the room we leave: remember what it held
         self._collab_pending_edit = False
         self._collab_server_text = None
-        self._save_collab_prefs(host_port, room, user)
+        self._collab_editor = self.editor
+        self._collab_doc = self.editor.document()
+        self._save_collab_prefs(clean_host, room, user, has_token=bool(resolved_tok))
         # What the room is known to hold; a join that brings different text is resolved explicitly.
         self._collab_shared = self.editor.toPlainText()
-        self.collab.connect_to_target(host_port, room, user, self.editor.toPlainText())
+        self.collab.connect_to_target(clean_host, room, user, self.editor.toPlainText(), token=resolved_tok)
 
     def _collab_user(self, default: str = "user") -> str:
         return getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or default
@@ -404,7 +420,10 @@ class CollabDialogsMixin:
         self._collab_project = {"root": root, "id": project_id, "server": server_for_sync}
         self.project_sync.live_paths = {rel}
         self._collab_followed_rel = rel
-        self.project_sync.start(server_for_sync, project_id, root, user)
+        from collab_credentials import load_collab_token
+
+        tok = load_collab_token(server_for_sync, scope=project_id) or load_collab_token(server_for_sync)
+        self.project_sync.start(server_for_sync, project_id, root, user, token=tok)
         room = f"{project_id}/{rel}"
         return room, f"{invite_base.rstrip('/')}/{project_id}/{rel}"
 
@@ -493,9 +512,30 @@ class CollabDialogsMixin:
                 st = load_state(proj_root)
                 st["mode"] = str(settings.value("collab/default_mode", "live", type=str) or "live")
                 st["owner"] = user
+                st["user"] = user
+                st["server"] = sync_server
                 save_state(proj_root, st)
             except Exception:
                 pass
+            known = (
+                self._load_known_shared_projects()
+                if hasattr(self, "_load_known_shared_projects")
+                else list(getattr(self, "_known_shared_projects", []))
+            )
+            r_str = str(proj_root)
+            if r_str not in known:
+                known.append(r_str)
+            self._known_shared_projects = known
+            if hasattr(self, "_save_known_shared_projects"):
+                self._save_known_shared_projects(known)
+            if hasattr(self, "save_preferences"):
+                self.save_preferences()
+            from collab_credentials import load_collab_token, save_collab_token
+
+            proj_id = self._collab_project.get("id", "")
+            srv_tok = load_collab_token(sync_server, scope=proj_id) or load_collab_token(sync_server)
+            if srv_tok and proj_id:
+                save_collab_token(sync_server, srv_tok, scope=proj_id)
         else:
             room = (self.current_file.name if self.current_file else "paper").replace("/", "_")
             invite = f"{invite_base}/{room}"
@@ -503,8 +543,11 @@ class CollabDialogsMixin:
         if relay:
             self._connect_collab_with(invite, room, user)
         else:
-            self.collab.connect_to_room("127.0.0.1", lan_port, room, user, self.editor.toPlainText())
-            self._save_collab_prefs(doc_target, room, user)
+            from collab_credentials import load_collab_token
+
+            lan_tok = load_collab_token(doc_target, scope=room)
+            self.collab.connect_to_room("127.0.0.1", lan_port, room, user, self.editor.toPlainText(), token=lan_tok)
+            self._save_collab_prefs(doc_target, room, user, has_token=bool(lan_tok))
         self._active_collab_invite = invite
         self._sync_collab_menu_state()
         QApplication.clipboard().setText(invite)
@@ -533,9 +576,23 @@ class CollabDialogsMixin:
         lay = QVBoxLayout(dlg)
 
         lay.addWidget(QLabel("Cloud Relay URL (wss://...):", dlg))
-        ed_relay = QLineEdit(str(getattr(self, "_collab_relay_url", "") or ""), dlg)
+        cur_relay = str(getattr(self, "_collab_relay_url", "") or "")
+        ed_relay = QLineEdit(cur_relay, dlg)
         ed_relay.setPlaceholderText("wss://agemacs-collab.your-subdomain.workers.dev")
         lay.addWidget(ed_relay)
+
+        from collab_credentials import load_collab_token, save_collab_token
+
+        lay.addWidget(QLabel("Relay Auth Token / Credential (optional):", dlg))
+        ed_token = QLineEdit(load_collab_token(cur_relay), dlg)
+        ed_token.setEchoMode(QLineEdit.EchoMode.Password)
+        ed_token.setPlaceholderText("Bearer token if relay enforces RELAY_TOKEN")
+        lay.addWidget(ed_token)
+        chk_show_tok = QCheckBox("Show token", dlg)
+        chk_show_tok.toggled.connect(
+            lambda on: ed_token.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password)
+        )
+        lay.addWidget(chk_show_tok)
 
         chk_auto_latex = QCheckBox("1-Click Share: auto-share LaTeX project folders without prompting", dlg)
         chk_auto_latex.setChecked(bool(settings.value("collab/auto_share_latex_project", True, type=bool)))
@@ -557,6 +614,9 @@ class CollabDialogsMixin:
             relay_val = CollabClient.normalize_target(ed_relay.text().strip().rstrip("/"))
             self._collab_relay_url = relay_val
             settings.setValue("collab/relay_url", relay_val)
+            save_collab_token(relay_val, ed_token.text().strip())
+            if hasattr(self, "_save_pref"):
+                self._save_pref("collab_relay_url", relay_val)
             settings.setValue("collab/auto_share_latex_project", bool(chk_auto_latex.isChecked()))
             mode_val = str(cmb_mode.currentData() or "live")
             settings.setValue("collab/default_mode", mode_val)
@@ -587,7 +647,10 @@ class CollabDialogsMixin:
         is_clip_invite = " " not in clip and (CollabClient.is_ws_target(clip_norm) or (":" in clip and "/" in clip))
         info = self._shared_info_for_path(self.current_file) if hasattr(self, "_shared_info_for_path") else None
         if info and info.get("server") and info.get("room"):
-            _saved_invite = f"{info['server'].rstrip('/')}/{info['room'].lstrip('/')}"
+            from collab_credentials import normalize_server_origin
+
+            origin = normalize_server_origin(info["server"]) or info["server"].rstrip("/")
+            _saved_invite = f"{origin}/{info['room'].lstrip('/')}"
         else:
             last_host = getattr(self, "_last_collab_host", "")
             last_room = getattr(self, "_last_collab_room", "")
@@ -611,25 +674,58 @@ class CollabDialogsMixin:
         lay.addWidget(QLabel("Your Display Name:", dlg))
         name_edit = QLineEdit(self._collab_user("guest"), dlg)
         lay.addWidget(name_edit)
+        from collab_credentials import (
+            extract_invite_scopes,
+            load_collab_token_for_target,
+            parse_invite_credentials,
+        )
+
+        _clean_def, _def_tok = parse_invite_credentials(default_invite)
+        _def_origin, _def_room, _def_proj = extract_invite_scopes(default_invite)
+        _init_tok = _def_tok or load_collab_token_for_target(
+            _def_origin or _clean_def, room=_def_room, project_id=_def_proj
+        )
+        lay.addWidget(QLabel("Access Token / Password (optional):", dlg))
+        tok_edit = QLineEdit(_init_tok, dlg)
+        tok_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        tok_edit.setPlaceholderText("Saved automatically when provided")
+        lay.addWidget(tok_edit)
+
+        def _on_invite_changed(txt: str) -> None:
+            if tok_edit.isModified():
+                return
+            _c, _ut = parse_invite_credentials(txt)
+            if _ut:
+                tok_edit.setText(_ut)
+                return
+            _orig, _rm, _pj = extract_invite_scopes(txt)
+            _saved_t = load_collab_token_for_target(_orig or _c, room=_rm, project_id=_pj)
+            if _saved_t:
+                tok_edit.setText(_saved_t)
+
+        inv_edit.textChanged.connect(_on_invite_changed)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dlg)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Join")
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         lay.addWidget(buttons)
-        fit_dialog_to_screen(dlg, 460, 170)
+        fit_dialog_to_screen(dlg, 460, 230)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         invite = inv_edit.text().strip()
         if not invite:
             return
         chosen_name = name_edit.text().strip() or self._collab_user("guest")
-        self.join_invite(invite, user=chosen_name)
+        self.join_invite(invite, user=chosen_name, token=tok_edit.text().strip())
 
-    def join_invite(self, raw: str, user: str | None = None) -> None:
+    def join_invite(self, raw: str, user: str | None = None, token: str | None = None) -> None:
         from urllib.parse import unquote, urlparse
+        from collab_credentials import load_collab_token, parse_invite_credentials, save_collab_token
+
         user = user.strip() if user and user.strip() else self._collab_user("guest")
         self._last_collab_user = user
-        raw = CollabClient.normalize_target(raw)
+        clean_raw, url_token = parse_invite_credentials(raw)
+        raw = CollabClient.normalize_target(clean_raw)
         self._active_collab_invite = raw
         if CollabClient.is_ws_target(raw):
             parsed = urlparse(raw)
@@ -642,15 +738,22 @@ class CollabDialogsMixin:
         else:
             server, _, room = raw.partition("/")
         room = room or (self.current_file.name if self.current_file else "paper")
+        eff_token = (token or "").strip() or url_token or load_collab_token(server, scope=room)
+        if eff_token:
+            save_collab_token(server, eff_token, scope=room)
+            if not load_collab_token(server):
+                save_collab_token(server, eff_token)
         self.project_sync.stop()
         self._collab_project = None
         if "/" in room and not room.endswith("/.project"):
             project_id, rel = room.split("/", 1)
+            if eff_token:
+                save_collab_token(server, eff_token, scope=project_id)
             root = self._choose_project_folder(project_id)
             if root is None:
                 return
             self._collab_project = {"root": root, "id": project_id, "server": server}
-            self._pending_project_open = {"root": root, "rel": rel, "server": server, "room": room, "user": user}
+            self._pending_project_open = {"root": root, "rel": rel, "server": server, "room": room, "user": user, "token": eff_token}
             self._last_collab_host = server
             self._last_collab_room = room
             self._last_collab_user = user
@@ -666,19 +769,20 @@ class CollabDialogsMixin:
                     server,
                     user,
                     entry={"project_id": project_id, "title": project_id, "invite_url": raw, "role": "member"},
+                    token=eff_token,
                 )
             if hasattr(self, "save_preferences"):
                 self.save_preferences()
             self.project_sync.live_paths = {rel}
-            self.project_sync.start(server, project_id, root, user)
+            self.project_sync.start(server, project_id, root, user, token=eff_token)
             self.statusBar().showMessage(f"Collab: downloading project '{project_id}'...", 5000)
             QTimer.singleShot(20000, self._open_pending_project_doc)
             return
         self.collab.path = room
         if CollabClient.is_ws_target(server):
-            self._connect_collab_with(f"{server}/{room}", room.split("/")[-1], user)
+            self._connect_collab_with(f"{server}/{room}", room.split("/")[-1], user, token=eff_token)
         else:
-            self._connect_collab_with(server.strip(), room.strip() or "paper", user)
+            self._connect_collab_with(server.strip(), room.strip() or "paper", user, token=eff_token)
 
     def _choose_project_folder(self, project_id: str) -> Path | None:
         from collab_project import load_state
@@ -728,13 +832,17 @@ class CollabDialogsMixin:
         self.open_file(str(path))
         self.collab.path = pend["rel"]
         server = pend["server"]
+        tok = pend.get("token", "")
         if CollabClient.is_ws_target(server):
-            self._connect_collab_with(f"{server}/{pend['room']}", pend["room"], pend["user"])
+            self._connect_collab_with(f"{server}/{pend['room']}", pend["room"], pend["user"], token=tok)
         else:
-            self._connect_collab_with(server, pend["room"], pend["user"])
+            self._connect_collab_with(server, pend["room"], pend["user"], token=tok)
 
     def collab_quick_connect(self) -> None:
-        """One-click connect using saved collab address/room, or prompt if not saved yet."""
+        """One-click connect using remembered shared doc/project or saved collab address/room."""
+        if hasattr(self, "_shared_info_for_path") and self._shared_info_for_path(self.current_file) is not None:
+            self.collab_join_current_shared()
+            return
         host_port = getattr(self, "_last_collab_host", "")
         room = getattr(self, "_last_collab_room", "")
         user = getattr(self, "_last_collab_user", "") or os.environ.get("USER") or os.environ.get("USERNAME") or "author"
@@ -848,26 +956,32 @@ class CollabDialogsMixin:
         settings = QSettings("AgyEditor", "agemacs")
         settings.setValue("shared_projects_json", json.dumps(deduped))
 
-    def _sync_shared_projects_with_relay(self, server: str, user: str, entry: dict | None = None) -> list[dict]:
+    def _sync_shared_projects_with_relay(self, server: str, user: str, entry: dict | None = None, token: str = "") -> list[dict]:
         """Register/fetch user's shared projects from the Cloudflare relay /user-projects endpoint."""
         import json
         import urllib.parse
         import urllib.request
+        from collab_credentials import load_collab_token
 
         if not server or not (server.startswith("wss://") or server.startswith("ws://") or server.startswith("https://") or server.startswith("http://")):
             return []
         http_base = server.replace("wss://", "https://", 1).replace("ws://", "http://", 1).rstrip("/")
         url = f"{http_base}/user-projects?user={urllib.parse.quote((user or 'author').strip())}"
+        tok = (token or "").strip() or load_collab_token(server)
+        hdrs: dict[str, str] = {}
+        if tok:
+            hdrs["Authorization"] = f"Bearer {tok}"
         try:
             if entry is not None:
+                hdrs["Content-Type"] = "application/json"
                 req = urllib.request.Request(
                     url,
                     data=json.dumps(entry).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers=hdrs,
                     method="POST",
                 )
             else:
-                req = urllib.request.Request(url, method="GET")
+                req = urllib.request.Request(url, headers=hdrs, method="GET")
             with urllib.request.urlopen(req, timeout=4.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
             projects = payload.get("projects", []) if isinstance(payload, dict) else []

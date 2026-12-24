@@ -35,7 +35,7 @@ def extract_placeholders(template: str) -> list[str]:
 def render_template(template: str, values: dict[str, str]) -> str:
     out = template
     for k, v in values.items():
-        out = re.sub(r"\{\{\s*" + re.escape(k) + r"\s*\}\}", v, out)
+        out = re.sub(r"\{\{\s*" + re.escape(k) + r"\s*\}\}", lambda _m, _v=v: _v, out)
     return out
 
 

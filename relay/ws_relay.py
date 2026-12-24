@@ -5,10 +5,12 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import struct
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_WS_FRAME_BYTES = 16 * 1024 * 1024
 
 
 def _encode_ws_text(text: str) -> bytes:
@@ -35,6 +37,8 @@ async def _read_ws_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | No
         length = struct.unpack("!H", await reader.readexactly(2))[0]
     elif length == 127:
         length = struct.unpack("!Q", await reader.readexactly(8))[0]
+    if length > MAX_WS_FRAME_BYTES:
+        raise ValueError("frame too large")
     mask = await reader.readexactly(4) if masked else b""
     payload = bytearray(await reader.readexactly(length))
     if masked:
@@ -44,9 +48,10 @@ async def _read_ws_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | No
 
 
 class WsCollabServer:
-    def __init__(self):
+    def __init__(self, auth_token: str = ""):
         self.rooms: dict[str, dict[asyncio.StreamWriter, dict]] = {}
         self.room_text: dict[str, str] = {}
+        self.auth_token = (auth_token or "").strip()
 
     async def _broadcast_presence(self, room: str) -> None:
         peers = self.rooms.get(room, {})
@@ -71,6 +76,16 @@ class WsCollabServer:
                 if ":" in ln:
                     k, v = ln.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
+            authenticated = not bool(self.auth_token)
+            if self.auth_token:
+                auth_hdr = headers.get("authorization", "")
+                hdr_tok = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+                if hdr_tok:
+                    if not hmac.compare_digest(hdr_tok, self.auth_token):
+                        writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\n\r\nUnauthorized")
+                        await writer.drain()
+                        return
+                    authenticated = True
             key = headers.get("sec-websocket-key")
             if not key:
                 writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
@@ -94,7 +109,14 @@ class WsCollabServer:
                 if opcode == 0x8:  # close
                     break
                 if opcode == 0x9:  # ping
-                    writer.write(bytes([0x8A, len(payload)]) + payload)
+                    n = len(payload)
+                    if n < 126:
+                        hdr = bytes([0x8A, n])
+                    elif n < 65536:
+                        hdr = bytes([0x8A, 126]) + n.to_bytes(2, "big")
+                    else:
+                        hdr = bytes([0x8A, 127]) + n.to_bytes(8, "big")
+                    writer.write(hdr + payload)
                     await writer.drain()
                     continue
                 if opcode != 0x1:
@@ -105,6 +127,13 @@ class WsCollabServer:
                     continue
                 mtype = msg.get("type")
                 if mtype == "join":
+                    if self.auth_token and not authenticated:
+                        join_tok = str(msg.get("token", "")).strip()
+                        if not join_tok or not hmac.compare_digest(join_tok, self.auth_token):
+                            writer.write(_encode_ws_text(json.dumps({"type": "error", "message": "Unauthorized"})))
+                            await writer.drain()
+                            break
+                        authenticated = True
                     room = msg.get("room") or url_room
                     peers = self.rooms.setdefault(room, {})
                     peers[writer] = {
@@ -123,6 +152,10 @@ class WsCollabServer:
                     elif "text" in msg:
                         self.room_text[room] = msg["text"]
                     await self._broadcast_presence(room)
+                elif self.auth_token and not authenticated:
+                    writer.write(_encode_ws_text(json.dumps({"type": "error", "message": "Unauthorized"})))
+                    await writer.drain()
+                    break
                 elif mtype == "delta":
                     cur = self.room_text.get(room, "")
                     pos = max(0, min(int(msg.get("pos", 0)), len(cur)))
@@ -162,7 +195,7 @@ class WsCollabServer:
                         info["line"] = int(msg.get("line", 1))
                         info["col"] = int(msg.get("col", 1))
                     await self._broadcast_presence(room)
-        except (asyncio.IncompleteReadError, ConnectionResetError, asyncio.CancelledError):
+        except (asyncio.IncompleteReadError, ConnectionResetError, asyncio.CancelledError, ValueError):
             pass
         finally:
             if room in self.rooms and self.rooms[room].pop(writer, None) is not None:
@@ -170,8 +203,8 @@ class WsCollabServer:
             writer.close()
 
 
-async def run_ws_server(host: str, port: int) -> None:
-    srv = WsCollabServer()
+async def run_ws_server(host: str, port: int, auth_token: str = "") -> None:
+    srv = WsCollabServer(auth_token=auth_token)
     server = await asyncio.start_server(srv.handle_client, host, port)
     print(f"AgyEditor WebSocket Collab Relay listening on ws://{host}:{port}")
     async with server:
@@ -182,5 +215,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="AgyEditor WebSocket Collaboration Relay")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--token", default="")
     args = parser.parse_args()
-    asyncio.run(run_ws_server(args.host, args.port))
+    asyncio.run(run_ws_server(args.host, args.port, auth_token=args.token))

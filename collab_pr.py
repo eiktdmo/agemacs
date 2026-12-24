@@ -95,6 +95,10 @@ def approve_push_request(
     """Approve and 3-way merge *pr_id* into its target file atomically."""
     from textmerge import merge3
 
+    import re
+
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", str(pr_id)):
+        return False, f"Invalid push request id: {pr_id}", None
     root = Path(project_root).resolve()
     pr_path = root / PR_DIR_NAME / f"{pr_id}.json"
     if not pr_path.is_file():
@@ -145,6 +149,10 @@ def reject_push_request(
     reason: str = "",
 ) -> tuple[bool, str]:
     """Mark *pr_id* as rejected without modifying the target file."""
+    import re
+
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", str(pr_id)):
+        return False, f"Invalid push request id: {pr_id}"
     root = Path(project_root).resolve()
     pr_path = root / PR_DIR_NAME / f"{pr_id}.json"
     if not pr_path.is_file():

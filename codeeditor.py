@@ -137,12 +137,19 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
     """QPlainTextEdit with line numbers, Dual Mode (Standard/Emacs), and rectangle editing."""
 
     _shared_rect_buffer: list[str] = []
+    _shared_kill_ring: list[str] = []
+    _last_clipboard_seen: str = ""
 
     mode_changed = pyqtSignal(str)
     status_message = pyqtSignal(str, int)
     save_requested = pyqtSignal()
     save_as_requested = pyqtSignal()
     open_requested = pyqtSignal()
+    switch_buffer_requested = pyqtSignal()
+    kill_buffer_requested = pyqtSignal()
+    next_error_requested = pyqtSignal()
+    prev_error_requested = pyqtSignal()
+    occur_requested = pyqtSignal()
     find_requested = pyqtSignal()
     find_prev_requested = pyqtSignal()
     replace_requested = pyqtSignal()
@@ -164,9 +171,10 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         super().__init__(parent)
         self._mode = "emacs"  # "standard", "emacs", or "vim"
         self._mark_pos: int | None = None
-        self._kill_ring: list[str] = []
+        self._kill_ring: list[str] = CodeEditor._shared_kill_ring
         self._kill_ring_idx: int = -1
         self._last_yank_range: tuple[int, int] | None = None
+        self._universal_arg: int | None = None
         self._rect_buffer: list[str] = []
         self._prefix_state: str = ""  # "", "C-x", "C-x r", "M-g"
         self._macro_recording: bool = False
@@ -428,6 +436,7 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             prev.requestInterruption()
             prev.wait(100)
         worker = _GitGutterWorker(fp_str, self)
+        worker.finished.connect(worker.deleteLater)
         worker.finished_changes.connect(self._on_git_gutter_ready)
         self._git_gutter_worker = worker
         worker.start()
@@ -1530,19 +1539,6 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
                     self._completer.popup().hide()
             return
 
-        # Auto-close \begin{env} on Enter
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            prev_block = c.block().previous()
-            if prev_block.isValid():
-                m = re.search(r"\\begin\{([^}]+)\}\s*$", prev_block.text())
-                if m:
-                    env = m.group(1)
-                    pos = c.position()
-                    c.insertText(f"\n\\end{{{env}}}")
-                    c.setPosition(pos)
-                    self.setTextCursor(c)
-            return
-
         # LaTeX \cite{...} and \ref{...} smart autocomplete
         import os as _os
         from pathlib import Path as _Path
@@ -1553,6 +1549,8 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             line,
         )
         if cite_m and self._tex_dir:
+            if getattr(self, "_file_path", None):
+                self.completion_requested.emit(c.blockNumber(), c.positionInBlock())
             prefix = cite_m.group(1).split(",")[-1].lstrip()
             keys = self._collect_bib_keys(prefix)
             if not keys:
@@ -1572,6 +1570,8 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             r"\\(?:[Cc]?ref|eqref|pageref|autoref|vref)\*?\{([^}]*)$", line
         )
         if ref_m:
+            if getattr(self, "_file_path", None):
+                self.completion_requested.emit(c.blockNumber(), c.positionInBlock())
             if not hasattr(self, "_tex_index_cache"):
                 self._tex_index_cache = {}
             all_labels: set[str] = set(
@@ -1609,6 +1609,8 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
 
         idx = line.rfind("\\")
         if idx != -1 and " " not in line[idx:] and len(line) - idx >= 2:
+            if getattr(self, "_file_path", None):
+                self.completion_requested.emit(c.blockNumber(), c.positionInBlock())
             cmds = list(self._base_tex_commands)
             if "mhchem" in self.toPlainText():
                 cmds.extend(["\\ce{}", "\\pu{}", "\\cee{}"])

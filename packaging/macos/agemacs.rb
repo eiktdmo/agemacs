@@ -2,10 +2,10 @@ cask "agemacs" do
   version "1.0.0"
   sha256 :no_check
 
-  url "https://github.com/agyapps/agemacs/releases/download/v#{version}/AgyEditor-#{version}-macOS.dmg"
+  url "https://github.com/eiktdmo/agemacs/releases/download/v#{version}/AgyEditor-#{version}-macOS.dmg"
   name "AgyEditor (agemacs)"
   desc "Scientific LaTeX, Typst, Markdown & Quantum Chemistry Companion Editor"
-  homepage "https://github.com/agyapps/agemacs"
+  homepage "https://github.com/eiktdmo/agemacs"
 
   depends_on macos: ">= :monterey"
 

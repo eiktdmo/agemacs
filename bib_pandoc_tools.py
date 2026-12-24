@@ -130,7 +130,7 @@ def parse_bib_text(text: str) -> list[BibEntry]:
 
 def parse_bib_file(path: str | Path, encoding: str = "utf-8") -> list[BibEntry]:
     """Read and parse BibTeX entries from a `.bib` file."""
-    content = Path(path).read_text(encoding=encoding)
+    content = Path(path).read_text(encoding=encoding, errors="replace")
     return parse_bib_text(content)
 
 

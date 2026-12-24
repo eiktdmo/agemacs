@@ -438,6 +438,10 @@ class LspJsonRpcClient(QObject):  # type: ignore[misc]
                     self.diagnostics_received.emit(fpath, diags)
             return
 
+        if "method" in msg and "id" in msg:
+            self._send_raw({"jsonrpc": "2.0", "id": msg["id"], "result": None})
+            return
+
         if "id" in msg:
             req_id = msg["id"]
             method = self._pending.pop(req_id, "")

@@ -12,9 +12,11 @@ Keeps Overleaf/TeXstudio-inspired workflows modular:
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -201,15 +203,97 @@ def extract_math_at_pos(text: str, pos: int) -> str | None:
     return None
 
 
+def _scan_balanced_braces(text: str, open_idx: int) -> int:
+    """Return index of matching '}' for '{' at open_idx, or -1 if unbalanced."""
+    depth = 0
+    i = open_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class TrackChange:
+    kind: str  # "added" | "deleted" | "replaced"
+    start: int
+    end: int
+    new_text: str
+    old_text: str
+    options: str = ""
+
+
+def find_track_changes(text: str) -> list[TrackChange]:
+    """Find \\added[opt]{...}, \\deleted[opt]{...}, and \\replaced[opt]{new}{old} outside % comments."""
+    pat = re.compile(r"\\(added|deleted|replaced)(?:\[([^\]]*)\])?\{")
+    out: list[TrackChange] = []
+    pos = 0
+    while pos < len(text):
+        m = pat.search(text, pos)
+        if not m:
+            break
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        if "%" in text[line_start : m.start()]:
+            pos = m.end()
+            continue
+        cmd = m.group(1)
+        opts = m.group(2) or ""
+        close1 = _scan_balanced_braces(text, m.end() - 1)
+        if close1 == -1:
+            pos = m.end()
+            continue
+        arg1 = text[m.end() : close1]
+        end_idx = close1 + 1
+        if cmd == "replaced":
+            if end_idx >= len(text) or text[end_idx] != "{":
+                pos = end_idx
+                continue
+            close2 = _scan_balanced_braces(text, end_idx)
+            if close2 == -1:
+                pos = end_idx
+                continue
+            arg2 = text[end_idx + 1 : close2]
+            end_idx = close2 + 1
+            out.append(TrackChange("replaced", m.start(), end_idx, arg1, arg2, opts))
+        elif cmd == "added":
+            out.append(TrackChange("added", m.start(), end_idx, arg1, "", opts))
+        else:
+            out.append(TrackChange("deleted", m.start(), end_idx, "", arg1, opts))
+        pos = end_idx
+    return out
+
+
 def apply_track_changes(text: str, accept: bool = True) -> str:
-    """Accept or reject all \\added{...} and \\deleted{...} markers in LaTeX text."""
-    if accept:
-        text = re.sub(r"\\added\{([^}]*)\}", r"\1", text)
-        text = re.sub(r"\\deleted\{[^}]*\}", "", text)
-    else:
-        text = re.sub(r"\\added\{[^}]*\}", "", text)
-        text = re.sub(r"\\deleted\{([^}]*)\}", r"\1", text)
-    return text
+    """Accept or reject \\added[...]{...}, \\deleted[...]{...}, and \\replaced[...]{new}{old}."""
+    changes = find_track_changes(text)
+    if not changes:
+        return text
+    out: list[str] = []
+    last = 0
+    for ch in changes:
+        out.append(text[last : ch.start])
+        if ch.kind == "added":
+            out.append(ch.new_text if accept else "")
+        elif ch.kind == "deleted":
+            out.append("" if accept else ch.old_text)
+        else:
+            out.append(ch.new_text if accept else ch.old_text)
+        last = ch.end
+    out.append(text[last:])
+    return "".join(out)
 
 
 def diff_tex_texts(
@@ -377,6 +461,73 @@ def import_dropped_figure(
 class TexProMixin:
     """Mixin providing Overleaf/TeXstudio-grade LaTeX productivity tools."""
 
+    def tex_review_track_changes(self) -> None:
+        """Open a non-modal dialog to step through and accept/reject tracked changes one by one."""
+        from PyQt6.QtGui import QTextCursor
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Review Tracked Changes")
+        dlg.resize(520, 340)
+        lay = QVBoxLayout(dlg)
+        lst = QListWidget(dlg)
+        lay.addWidget(lst, 1)
+
+        def _refresh() -> None:
+            lst.clear()
+            for idx, ch in enumerate(find_track_changes(self.editor.toPlainText()), start=1):
+                preview = (ch.new_text or ch.old_text).replace("\n", " ")[:60]
+                it = QListWidgetItem(f"{idx}. [{ch.kind}] {preview}")
+                it.setData(Qt.ItemDataRole.UserRole, ch)
+                lst.addItem(it)
+            if lst.count() > 0:
+                lst.setCurrentRow(0)
+
+        def _jump() -> None:
+            it = lst.currentItem()
+            ch = it.data(Qt.ItemDataRole.UserRole) if it else None
+            if ch is None:
+                return
+            c = self.editor.textCursor()
+            c.setPosition(ch.start)
+            c.setPosition(ch.end, QTextCursor.MoveMode.KeepAnchor)
+            self.editor.setTextCursor(c)
+
+        def _apply_one(accept: bool) -> None:
+            it = lst.currentItem()
+            ch = it.data(Qt.ItemDataRole.UserRole) if it else None
+            if ch is None:
+                return
+            repl = (
+                ch.new_text if (ch.kind == "added" and accept)
+                else ch.old_text if (ch.kind == "deleted" and not accept)
+                else (ch.new_text if accept else ch.old_text) if ch.kind == "replaced"
+                else ""
+            )
+            c = self.editor.textCursor()
+            c.setPosition(ch.start)
+            c.setPosition(ch.end, QTextCursor.MoveMode.KeepAnchor)
+            c.beginEditBlock()
+            c.insertText(repl)
+            c.endEditBlock()
+            _refresh()
+
+        lst.currentItemChanged.connect(lambda *_: _jump())
+        row = QHBoxLayout()
+        for lbl, cb in (
+            ("Prev", lambda: lst.setCurrentRow(max(0, lst.currentRow() - 1))),
+            ("Next", lambda: lst.setCurrentRow(min(lst.count() - 1, lst.currentRow() + 1))),
+            ("Accept Change", lambda: _apply_one(True)),
+            ("Reject Change", lambda: _apply_one(False)),
+            ("Close", dlg.close),
+        ):
+            b = QPushButton(lbl, dlg)
+            b.clicked.connect(cb)
+            row.addWidget(b)
+        lay.addLayout(row)
+        _refresh()
+        self._tc_review_dlg = dlg
+        dlg.show()
+
     def _tex_use_build_dir(self) -> bool:
         cur = getattr(self, "current_file", None)
         if cur:
@@ -431,6 +582,25 @@ class TexProMixin:
         snap_dir.mkdir(parents=True, exist_ok=True)
         snap_path = snap_dir / f"{ts}_{slug}{self.current_file.suffix}"
         snap_path.write_text(self.editor.toPlainText(), encoding="utf-8")
+        manifest_path = snap_dir / "manifest.json"
+        import json
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else []
+            if not isinstance(manifest, list):
+                manifest = []
+        except (OSError, json.JSONDecodeError):
+            manifest = []
+        author = self._collab_user() if hasattr(self, "_collab_user") else os.environ.get("USER", "user")
+        manifest.append({
+            "file": snap_path.name,
+            "label": slug,
+            "author": author,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+        })
+        try:
+            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        except OSError:
+            pass
         self.statusBar().showMessage(f"Saved snapshot: {snap_path.name}", 3500)
 
     def compare_tex_snapshot(self) -> None:
@@ -460,9 +630,15 @@ class TexProMixin:
         cur_text = self.editor.toPlainText()
         if shutil.which("latexdiff") and self.current_file.suffix.lower() == ".tex":
             diff_tex = self.current_file.with_name(f"{self.current_file.stem}_diff.tex")
+            tmp_cur = None
             try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".tex", encoding="utf-8", delete=False
+                ) as tf:
+                    tf.write(cur_text)
+                    tmp_cur = Path(tf.name)
                 res = subprocess.run(
-                    ["latexdiff", str(snap_path), str(self.current_file)],
+                    ["latexdiff", str(snap_path), str(tmp_cur)],
                     capture_output=True,
                     text=True,
                     errors="replace",
@@ -477,6 +653,9 @@ class TexProMixin:
                     return
             except (OSError, subprocess.TimeoutExpired):
                 pass
+            finally:
+                if tmp_cur is not None:
+                    tmp_cur.unlink(missing_ok=True)
         diff_str = diff_tex_texts(
             snap_path.read_text(encoding="utf-8", errors="replace"),
             cur_text,
@@ -491,6 +670,85 @@ class TexProMixin:
             else " (Tip: install texlive-extra-utils for latexdiff PDF markup)"
         )
         self.statusBar().showMessage(f"Unified diff vs {choice}{tip}", 4500)
+
+    def compile_latexdiff_pdf(self) -> None:
+        """Run latexdiff against a saved snapshot and compile the redlined PDF into the viewer."""
+        if not self.current_file or self.current_file.suffix.lower() != ".tex":
+            self.statusBar().showMessage("Open a saved .tex file first", 3000)
+            return
+        if not shutil.which("latexdiff"):
+            self.statusBar().showMessage("latexdiff not found — install with: sudo apt install latexdiff", 4500)
+            return
+        snap_dir = self._snapshot_dir_for(self.current_file)
+        snaps = sorted(snap_dir.glob("*.tex"), reverse=True) if snap_dir.exists() else []
+        if not snaps:
+            self.statusBar().showMessage("No snapshots found for this file", 3000)
+            return
+        choice, ok = QInputDialog.getItem(
+            self, "Compile latexdiff PDF", "Compare current buffer against snapshot:", [s.name for s in snaps], 0, False
+        )
+        if not ok or not choice:
+            return
+        if getattr(self, "_tex_worker", None) and self._tex_worker.isRunning():
+            self.statusBar().showMessage("A LaTeX build is already running", 2500)
+            return
+        snap_path = snap_dir / choice
+        cur_text = self.editor.toPlainText()
+        bdir = self.current_file.parent / ".build"
+        bdir.mkdir(exist_ok=True)
+        diff_tex = bdir / f"{self.current_file.stem}_diff.tex"
+        tmp_cur = bdir / f"{self.current_file.stem}_cur_tmp.tex"
+        tmp_cur.write_text(cur_text, encoding="utf-8")
+        engine = self._effective_tex_engine() if hasattr(self, "_effective_tex_engine") else "pdflatex"
+        from tex_tools import find_tex_executable
+        engine_bin = find_tex_executable(engine)
+        if not engine_bin:
+            tmp_cur.unlink(missing_ok=True)
+            self.statusBar().showMessage(f"'{engine}' not found", 3500)
+            return
+        from PyQt6.QtCore import QThread, pyqtSignal
+        from qm_runner import build_clean_subprocess_env
+        env = build_clean_subprocess_env(engine_bin)
+        env["TEXINPUTS"] = str(self.current_file.parent) + os.pathsep + env.get("TEXINPUTS", "")
+        cwd = str(bdir)
+        self.statusBar().showMessage(f"Running latexdiff & compiling PDF ({engine})...", 0)
+
+        class _DiffWorker(QThread):
+            done = pyqtSignal(int, str)
+            def run(self_w) -> None:
+                try:
+                    res = subprocess.run(
+                        ["latexdiff", str(snap_path), str(tmp_cur)],
+                        capture_output=True, text=True, errors="replace", timeout=30,
+                    )
+                    if res.returncode != 0 or not res.stdout.strip():
+                        self_w.done.emit(2, "latexdiff failed to generate diff .tex")
+                        return
+                    diff_tex.write_text(res.stdout, encoding="utf-8")
+                    r = subprocess.run(
+                        [engine_bin, "-interaction=nonstopmode", diff_tex.name],
+                        cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=60,
+                    )
+                    self_w.done.emit(r.returncode, r.stdout + "\n" + r.stderr)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    self_w.done.emit(1, str(exc))
+                finally:
+                    tmp_cur.unlink(missing_ok=True)
+
+        def _on_diff_done(rc: int, out: str) -> None:
+            pdf_p = diff_tex.with_suffix(".pdf")
+            if rc == 0 and pdf_p.is_file() and hasattr(self, "_show_pdf_in_pane"):
+                self._show_pdf_in_pane(pdf_p)
+                self.statusBar().showMessage(f"Compiled redlined PDF: {pdf_p.name}", 3500)
+            elif rc == 2:
+                self.statusBar().showMessage(out or "latexdiff failed to generate diff .tex", 3500)
+            else:
+                self.statusBar().showMessage("latexdiff PDF compilation failed", 4000)
+
+        self._tex_worker = _DiffWorker(self)
+        self._tex_worker.done.connect(_on_diff_done)
+        self._tex_worker.finished.connect(self._tex_worker.deleteLater)
+        self._tex_worker.start()
 
     def tex_show_outline(self) -> None:
         entries = extract_tex_outline(self.editor.toPlainText())
@@ -616,14 +874,18 @@ class TexProMixin:
         self.statusBar().showMessage(f"Saved image to {rel} and inserted snippet", 3500)
         return True
 
+    def _apply_track_changes_undoable(self, accept: bool) -> None:
+        new_text = apply_track_changes(self.editor.toPlainText(), accept=accept)
+        c = self.editor.textCursor()
+        c.beginEditBlock()
+        c.select(c.SelectionType.Document)
+        c.insertText(new_text)
+        c.endEditBlock()
+
     def tex_accept_all_changes(self) -> None:
-        self.editor.setPlainText(
-            apply_track_changes(self.editor.toPlainText(), accept=True)
-        )
+        self._apply_track_changes_undoable(accept=True)
         self.statusBar().showMessage("Accepted all \\added / \\deleted changes", 2500)
 
     def tex_reject_all_changes(self) -> None:
-        self.editor.setPlainText(
-            apply_track_changes(self.editor.toPlainText(), accept=False)
-        )
+        self._apply_track_changes_undoable(accept=False)
         self.statusBar().showMessage("Rejected all \\added / \\deleted changes", 2500)

@@ -90,7 +90,7 @@ class CommentStore:
     ) -> dict[str, Any]:
         thread: dict[str, Any] = {
             "id": uuid.uuid4().hex[:8],
-            "file": rel_file,
+            "file": str(rel_file).replace("\\", "/"),
             "line": max(1, int(line)),
             "quote": quote.strip()[:120],
             "resolved": False,
@@ -138,6 +138,26 @@ class CommentStore:
             self.save()
             return True
         return False
+
+    def transform_positions(self, rel_file: str, ops: list[list], doc_text: str = "") -> bool:
+        """Shift anchored comment (start, end, line) for *rel_file* across OT ops."""
+        from collab_ot import transform_span
+
+        norm_rel = str(rel_file).replace("\\", "/")
+        changed = False
+        for t in self.threads:
+            if str(t.get("file", "")).replace("\\", "/") != norm_rel:
+                continue
+            if "start" in t and "end" in t:
+                ns, ne = transform_span(int(t["start"]), int(t["end"]), ops)
+                if ns != t["start"] or ne != t["end"]:
+                    t["start"], t["end"] = ns, ne
+                    if doc_text:
+                        t["line"] = doc_text[:ns].count("\n") + 1
+                    changed = True
+        if changed:
+            self.save()
+        return changed
 
 
 class CommentsPanel(QWidget):

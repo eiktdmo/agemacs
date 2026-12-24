@@ -4,7 +4,7 @@ Release:        1%{?dist}
 Summary:        Scientific LaTeX, Typst, Markdown & Quantum Chemistry Companion Editor
 
 License:        MIT
-URL:            https://github.com/agyapps/agemacs
+URL:            https://github.com/eiktdmo/agemacs
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
 

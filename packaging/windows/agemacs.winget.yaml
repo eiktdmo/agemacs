@@ -2,10 +2,10 @@ PackageIdentifier: AgyApps.AgyEditor
 PackageVersion: 1.0.0
 PackageLocale: en-US
 Publisher: AgyApps
-PublisherUrl: https://github.com/agyapps/agemacs
-PublisherSupportUrl: https://github.com/agyapps/agemacs/issues
+PublisherUrl: https://github.com/eiktdmo/agemacs
+PublisherSupportUrl: https://github.com/eiktdmo/agemacs/issues
 PackageName: AgyEditor (agemacs)
-PackageUrl: https://github.com/agyapps/agemacs
+PackageUrl: https://github.com/eiktdmo/agemacs
 License: MIT
 ShortDescription: Scientific LaTeX, Typst, Markdown & Quantum Chemistry Companion Editor
 Description: >-
@@ -24,7 +24,7 @@ Tags:
 Installers:
   - Architecture: x64
     InstallerType: inno
-    InstallerUrl: https://github.com/agyapps/agemacs/releases/download/v1.0.0/AgyEditor-1.0.0-windows-x64-setup.exe
+    InstallerUrl: https://github.com/eiktdmo/agemacs/releases/download/v1.0.0/AgyEditor-1.0.0-windows-x64-setup.exe
     InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
     InstallerSwitches:
       Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART

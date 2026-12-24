@@ -62,7 +62,7 @@ def _search_with_ripgrep(
         cmd.append("--fixed-strings")
     for g in globs:
         cmd.extend(["--glob", g])
-    cmd.extend([query, str(root_path)])
+    cmd.extend(["--", query, str(root_path)])
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         hits: list[SearchHit] = []
@@ -279,6 +279,7 @@ def preview_replace_in_project(
         file_glob=file_glob,
     )
     previews: list[ReplacePreview] = []
+    repl_arg = replacement if use_regex else (lambda _m: replacement)
     for fpath in files:
         try:
             raw = fpath.read_text(encoding="utf-8")
@@ -287,7 +288,7 @@ def preview_replace_in_project(
         diffs: list[tuple[int, str, str]] = []
         total = 0
         for idx, line in enumerate(raw.splitlines(), start=1):
-            new_line, count = pattern.subn(replacement, line)
+            new_line, count = pattern.subn(repl_arg, line)
             if count > 0 and new_line != line:
                 total += count
                 diffs.append((idx, line, new_line))
@@ -344,6 +345,7 @@ def replace_in_project(
     errors: dict[str, str] = {}
     total_replacements = 0
 
+    repl_arg = replacement if use_regex else (lambda _m: replacement)
     for fpath in files:
         try:
             original = fpath.read_text(encoding="utf-8")
@@ -351,13 +353,13 @@ def replace_in_project(
             errors[str(fpath)] = str(exc)
             continue
 
-        new_text, count = pattern.subn(replacement, original)
+        new_text, count = pattern.subn(repl_arg, original)
         if count <= 0 or new_text == original:
             continue
 
         diffs: list[tuple[int, str, str]] = []
         for idx, line in enumerate(original.splitlines(), start=1):
-            new_line, lcnt = pattern.subn(replacement, line)
+            new_line, lcnt = pattern.subn(repl_arg, line)
             if lcnt > 0 and new_line != line:
                 diffs.append((idx, line, new_line))
 
@@ -416,14 +418,19 @@ if QDialog is not None:
             self._glob = file_glob
 
         def run(self) -> None:
-            hits, used_rg = search_project(
-                self._root,
-                self._query,
-                case_sensitive=self._case,
-                use_regex=self._regex,
-                file_glob=self._glob,
-                max_hits=1000,
-            )
+            self.error_message = ""
+            try:
+                hits, used_rg = search_project(
+                    self._root,
+                    self._query,
+                    case_sensitive=self._case,
+                    use_regex=self._regex,
+                    file_glob=self._glob,
+                    max_hits=1000,
+                )
+            except re.error as exc:
+                self.error_message = f"Invalid regex: {exc}"
+                hits, used_rg = [], False
             self.finished_hits.emit(hits, used_rg)
 
 
@@ -573,6 +580,10 @@ if QDialog is not None:
                 f_item.setExpanded(True)
                 self.results_tree.addTopLevelItem(f_item)
 
+            err_msg = getattr(self._worker, "error_message", "") if self._worker else ""
+            if err_msg:
+                self.status_lbl.setText(err_msg)
+                return
             backend_name = "ripgrep" if used_rg else ("agydesk/python" if shutil.which("agydesk") else "Python")
             self.status_lbl.setText(f"{len(hits)} match(es) across {len(grouped)} file(s) [{backend_name}]")
             if self.replace_edit.text():
@@ -600,13 +611,18 @@ if QDialog is not None:
             if not query or not files:
                 self.preview_box.clear()
                 return
-            previews = preview_replace_in_project(
-                files,
-                query,
-                repl,
-                case_sensitive=self.chk_case.isChecked(),
-                use_regex=self.chk_regex.isChecked(),
-            )
+            try:
+                previews = preview_replace_in_project(
+                    files,
+                    query,
+                    repl,
+                    case_sensitive=self.chk_case.isChecked(),
+                    use_regex=self.chk_regex.isChecked(),
+                )
+            except re.error as exc:
+                self.status_lbl.setText(f"Invalid regex: {exc}")
+                self.preview_box.clear()
+                return
             lines: list[str] = []
             for pv in previews:
                 lines.append(f"=== {pv.file_path} ({pv.match_count} replacement(s)) ===")
@@ -620,13 +636,17 @@ if QDialog is not None:
             repl = self.replace_edit.text()
             if not query or not files:
                 return
-            res = replace_in_project(
-                files,
-                query,
-                repl,
-                case_sensitive=self.chk_case.isChecked(),
-                use_regex=self.chk_regex.isChecked(),
-            )
+            try:
+                res = replace_in_project(
+                    files,
+                    query,
+                    repl,
+                    case_sensitive=self.chk_case.isChecked(),
+                    use_regex=self.chk_regex.isChecked(),
+                )
+            except re.error as exc:
+                self.status_lbl.setText(f"Invalid regex: {exc}")
+                return
             mod = res["modified_files"]
             errs = res["errors"]
             msg = f"Replaced {res['replacements']} occurrence(s) across {res['files_changed']} file(s)."

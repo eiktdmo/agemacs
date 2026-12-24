@@ -29,6 +29,77 @@ from PyQt6.QtWidgets import (
 from pdf_pane import _PdfPageLabel, has_pdf_backend
 
 
+def detect_bib_tool(target: Path, log_text: str = "", aux_dir: Path | None = None) -> str | None:
+    """Return 'biber', 'bibtex', or None based on .bcf / .aux files."""
+    base_dir = aux_dir if aux_dir is not None else target.parent
+    bcf_path = base_dir / f"{target.stem}.bcf"
+    if bcf_path.is_file() and find_tex_executable("biber"):
+        bbl_path = base_dir / f"{target.stem}.bbl"
+        if not bbl_path.exists():
+            return "biber"
+        try:
+            bbl_mtime = bbl_path.stat().st_mtime
+            if bcf_path.stat().st_mtime > bbl_mtime:
+                return "biber"
+            for bib_file in target.parent.glob("*.bib"):
+                if bib_file.stat().st_mtime > bbl_mtime:
+                    return "biber"
+        except OSError:
+            return "biber"
+        if any(
+            tok in log_text
+            for tok in (
+                "Please (re)run Biber",
+                "Citation `",
+                "Citation '",
+                "There were undefined citations",
+            )
+        ):
+            return "biber"
+        return None
+    if _needs_bibtex(target, log_text, aux_dir=aux_dir):
+        return "bibtex"
+    return None
+
+
+def needs_latex_rerun(log_text: str) -> bool:
+    """Return True if LaTeX output indicates another pass is needed for refs/TOC/labels."""
+    if not log_text:
+        return False
+    markers = (
+        "Rerun to get cross-references right",
+        "Rerun to get citations correct",
+        "Label(s) may have changed",
+        "Rerun to get outlines right",
+        "Table widths have changed. Rerun LaTeX",
+        "There were undefined references",
+    )
+    return any(m in log_text for m in markers)
+
+
+def parse_tex_log_diagnostics(log_text: str, base_dir: Path | None = None) -> dict:
+    """Parse -file-line-error, classic '! ... / l.<N>' errors, and warning counts from a TeX log."""
+    from latex_project import parse_tex_log_full
+
+    diags = parse_tex_log_full(log_text, base_dir=base_dir)
+    errors: list[dict] = []
+    seen: dict[tuple[str, str | None, int | None], int] = {}
+    warnings: list[str] = []
+    for d in diags:
+        if d.severity == "error":
+            fpath = d.file or None
+            key = (d.message, fpath, d.line)
+            if key in seen:
+                errors[seen[key]]["count"] += 1
+            else:
+                seen[key] = len(errors)
+                lbl = f"{Path(fpath).name}:{d.line}: {d.message}" if (fpath and d.line) else d.message
+                errors.append({"text": lbl, "file": fpath, "line": d.line, "count": 1})
+        else:
+            warnings.append(d.message)
+    return {"errors": errors, "warning_count": len(warnings), "warnings": warnings}
+
+
 def _needs_bibtex(target: Path, output: str = "", aux_dir: Path | None = None) -> bool:
     """Return True when the .tex target needs a bibtex pass to resolve citations."""
     base_dir = aux_dir if aux_dir is not None else target.parent
@@ -371,6 +442,12 @@ class TexToolsMixin:
     """Provides LaTeX compilation, SyncTeX, outline, equation/figure preview, and ref checking."""
 
     def _effective_tex_engine(self) -> str:
+        from latex_project import parse_tex_magic_comments
+
+        magic = parse_tex_magic_comments(self.editor.toPlainText())
+        m_eng = (magic.get("program") or magic.get("ts-program") or "").lower()
+        if m_eng in ("pdflatex", "xelatex", "lualatex"):
+            return m_eng
         cur = getattr(self, "current_file", None)
         if cur:
             from project_config import load_project_config
@@ -468,7 +545,16 @@ class TexToolsMixin:
             if doc_idx != -1
             else "\\documentclass{article}\n\\usepackage{amsmath,amssymb,graphicx}\n"
         )
+        from latex_project import build_latexmk_command, parse_tex_magic_comments
+        from project_config import load_project_config
         from qm_runner import build_clean_subprocess_env
+
+        magic = parse_tex_magic_comments(self.editor.toPlainText())
+        _, proj_cfg = load_project_config(target)
+        shell_escape = (magic.get("shell-escape", "").lower() in ("1", "true", "yes")) or bool(
+            proj_cfg.get("tex_shell_escape", False)
+        )
+        use_latexmk = bool(proj_cfg.get("tex_use_latexmk", False))
 
         env = build_clean_subprocess_env(engine_bin)
         if self.current_file:
@@ -503,6 +589,7 @@ class TexToolsMixin:
                     self_w.done.emit(1, str(exc))
 
         self._slide_worker = _RegionWorker(self)
+        self._slide_worker.finished.connect(self._slide_worker.deleteLater)
         self._slide_worker.done.connect(
             lambda rc, out: self._on_slide_compile_done(tmpdir, rc, out)
         )
@@ -541,7 +628,16 @@ class TexToolsMixin:
         frame_src = text[start : end + len("\\end{frame}")]
         doc_idx = text.find("\\begin{document}")
         preamble = text[:doc_idx] if doc_idx != -1 else "\\documentclass{beamer}\n"
+        from latex_project import build_latexmk_command, parse_tex_magic_comments
+        from project_config import load_project_config
         from qm_runner import build_clean_subprocess_env
+
+        magic = parse_tex_magic_comments(self.editor.toPlainText())
+        _, proj_cfg = load_project_config(target)
+        shell_escape = (magic.get("shell-escape", "").lower() in ("1", "true", "yes")) or bool(
+            proj_cfg.get("tex_shell_escape", False)
+        )
+        use_latexmk = bool(proj_cfg.get("tex_use_latexmk", False))
 
         env = build_clean_subprocess_env(engine_bin)
         if self.current_file:
@@ -576,6 +672,7 @@ class TexToolsMixin:
                     self_w.done.emit(1, str(exc))
 
         self._slide_worker = _SlideWorker(self)
+        self._slide_worker.finished.connect(self._slide_worker.deleteLater)
         self._slide_worker.done.connect(
             lambda rc, out: self._on_slide_compile_done(tmpdir, rc, out)
         )
@@ -674,7 +771,16 @@ class TexToolsMixin:
             else:
                 self._prompt_install_latex(engine)
             return
+        from latex_project import build_latexmk_command, parse_tex_magic_comments
+        from project_config import load_project_config
         from qm_runner import build_clean_subprocess_env
+
+        magic = parse_tex_magic_comments(self.editor.toPlainText())
+        _, proj_cfg = load_project_config(target)
+        shell_escape = (magic.get("shell-escape", "").lower() in ("1", "true", "yes")) or bool(
+            proj_cfg.get("tex_shell_escape", False)
+        )
+        use_latexmk = bool(proj_cfg.get("tex_use_latexmk", False))
 
         use_bdir = bool(
             hasattr(self, "_tex_use_build_dir") and self._tex_use_build_dir()
@@ -684,7 +790,8 @@ class TexToolsMixin:
             bdir.mkdir(exist_ok=True)
         out_args = ["-output-directory=.build"] if use_bdir else []
         aux_check_dir = bdir if use_bdir else target.parent
-        bib_target = f".build/{target.stem}" if use_bdir else target.stem
+        bib_cwd = str(bdir) if use_bdir else cwd
+        bib_target = target.stem
 
         env = build_clean_subprocess_env(engine_bin)
         if use_bdir:
@@ -706,10 +813,18 @@ class TexToolsMixin:
                     tex_cmd = [
                         engine_bin,
                         "-synctex=1",
+                        "-file-line-error",
                         "-interaction=nonstopmode",
+                        *(["-shell-escape"] if shell_escape else []),
                         *out_args,
                         target.name,
                     ]
+                    if use_latexmk:
+                        lmk_cmd = build_latexmk_command(
+                            engine, target, use_build_dir=use_bdir, shell_escape=shell_escape
+                        )
+                        if lmk_cmd:
+                            tex_cmd = lmk_cmd
                     res = subprocess.run(
                         tex_cmd,
                         cwd=cwd,
@@ -745,20 +860,22 @@ class TexToolsMixin:
                             **_win_no_window_kwargs(),
                         )
                         out = res.stdout + "\n" + res.stderr
-                    if (
-                        res.returncode == 0
-                        and not _from_auto
-                        and _needs_bibtex(target, out, aux_dir=aux_check_dir)
-                    ):
-                        bibtex_bin = find_tex_executable("bibtex") or "bibtex"
-                        for cmd in (
-                            [bibtex_bin, bib_target],
-                            tex_cmd,
-                            tex_cmd,
+                    bib_tool = detect_bib_tool(target, out, aux_dir=aux_check_dir) if (res.returncode == 0 and not _from_auto) else None
+                    if bib_tool:
+                        if bib_tool == "biber":
+                            biber_bin = find_tex_executable("biber") or "biber"
+                            bib_cmd = [biber_bin, *(["--input-directory", str(target.parent)] if use_bdir else []), target.stem]
+                        else:
+                            bibtex_bin = find_tex_executable("bibtex") or "bibtex"
+                            bib_cmd = [bibtex_bin, bib_target]
+                        for cmd, cmd_cwd in (
+                            (bib_cmd, bib_cwd),
+                            (tex_cmd, cwd),
+                            (tex_cmd, cwd),
                         ):
                             res = subprocess.run(
                                 cmd,
-                                cwd=cwd,
+                                cwd=cmd_cwd,
                                 env=env,
                                 capture_output=True,
                                 text=True,
@@ -767,8 +884,23 @@ class TexToolsMixin:
                                 **_win_no_window_kwargs(),
                             )
                             out = res.stdout + "\n" + res.stderr
-                            if res.returncode != 0 and cmd[0] == engine_bin:
+                            if res.returncode != 0:
                                 break
+                    max_reruns = 1 if _from_auto else 2
+                    for _ in range(max_reruns):
+                        if res.returncode != 0 or not needs_latex_rerun(out):
+                            break
+                        res = subprocess.run(
+                            tex_cmd,
+                            cwd=cwd,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            errors="replace",
+                            timeout=60,
+                            **_win_no_window_kwargs(),
+                        )
+                        out = res.stdout + "\n" + res.stderr
                     if res.returncode == 0 and use_bdir:
                         for sfx in (".pdf", ".synctex.gz"):
                             built = bdir / f"{target.stem}{sfx}"
@@ -779,6 +911,7 @@ class TexToolsMixin:
                     self_w.done.emit(1, str(exc))
 
         self._tex_worker = _Worker(self)
+        self._tex_worker.finished.connect(self._tex_worker.deleteLater)
         self._tex_worker.done.connect(
             lambda rc, out: self._on_tex_compile_done(
                 target, rc, out, _from_auto=_from_auto
@@ -790,7 +923,7 @@ class TexToolsMixin:
         self, target: Path, returncode: int, output: str, _from_auto: bool = False
     ) -> None:
         if returncode != 0:
-            self._populate_tex_errors(output)
+            self._populate_tex_errors(output, base_dir=target.parent)
             self.statusBar().showMessage(
                 "pdflatex failed (click an error below to jump)", 4000
             )
@@ -848,7 +981,7 @@ class TexToolsMixin:
         if getattr(self, "_tex_worker", None) and self._tex_worker.isRunning():
             self.statusBar().showMessage("Already compiling...", 2000)
             return
-        target = self.current_file
+        target = self._resolve_tex_root() or self.current_file
         cwd = str(target.parent)
         stem = target.stem
         engine = self._effective_tex_engine()
@@ -856,7 +989,16 @@ class TexToolsMixin:
         if not engine_bin:
             self._prompt_install_latex(engine)
             return
+        from latex_project import build_latexmk_command, parse_tex_magic_comments
+        from project_config import load_project_config
         from qm_runner import build_clean_subprocess_env
+
+        magic = parse_tex_magic_comments(self.editor.toPlainText())
+        _, proj_cfg = load_project_config(target)
+        shell_escape = (magic.get("shell-escape", "").lower() in ("1", "true", "yes")) or bool(
+            proj_cfg.get("tex_shell_escape", False)
+        )
+        use_latexmk = bool(proj_cfg.get("tex_use_latexmk", False))
 
         use_bdir = bool(
             hasattr(self, "_tex_use_build_dir") and self._tex_use_build_dir()
@@ -865,7 +1007,8 @@ class TexToolsMixin:
         if use_bdir:
             bdir.mkdir(exist_ok=True)
         out_args = ["-output-directory=.build"] if use_bdir else []
-        bib_target = f".build/{stem}" if use_bdir else stem
+        bib_cwd = str(bdir) if use_bdir else cwd
+        bib_target = stem
 
         env = build_clean_subprocess_env(engine_bin)
         if use_bdir:
@@ -876,8 +1019,9 @@ class TexToolsMixin:
                 str(target.parent) + os.pathsep + env.get("BSTINPUTS", "")
             )
         bibtex_bin = find_tex_executable("bibtex") or "bibtex"
+        biber_bin = find_tex_executable("biber")
         self.statusBar().showMessage(
-            f"Full build ({engine} + bibtex): {target.name}...", 0
+            f"Full build ({engine} + bib): {target.name}...", 0
         )
 
         class _FullBuildWorker(QThread):
@@ -888,20 +1032,45 @@ class TexToolsMixin:
                 tex_cmd = [
                     engine_bin,
                     "-synctex=1",
+                    "-file-line-error",
                     "-interaction=nonstopmode",
                     *out_args,
                     target.name,
                 ]
-                for cmd in (
-                    tex_cmd,
-                    [bibtex_bin, bib_target],
-                    tex_cmd,
-                    tex_cmd,
+                try:
+                    res = subprocess.run(
+                        tex_cmd,
+                        cwd=cwd,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        errors="replace",
+                        timeout=60,
+                        **_win_no_window_kwargs(),
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    self_w.done.emit(1, str(exc))
+                    return
+                full_out = res.stdout + "\n" + res.stderr
+                if res.returncode != 0:
+                    self_w.done.emit(res.returncode, full_out)
+                    return
+
+                bcf_path = (bdir if use_bdir else target.parent) / f"{stem}.bcf"
+                bib_cmd = (
+                    [biber_bin, bib_target]
+                    if (bcf_path.is_file() and biber_bin)
+                    else [bibtex_bin, bib_target]
+                )
+                for cmd, cmd_cwd in (
+                    (bib_cmd, bib_cwd),
+                    (tex_cmd, cwd),
+                    (tex_cmd, cwd),
                 ):
                     try:
                         res = subprocess.run(
                             cmd,
-                            cwd=cwd,
+                            cwd=cmd_cwd,
                             env=env,
                             capture_output=True,
                             text=True,
@@ -913,9 +1082,18 @@ class TexToolsMixin:
                         self_w.done.emit(1, str(exc))
                         return
                     full_out = res.stdout + "\n" + res.stderr
-                    if res.returncode != 0 and cmd[0] == engine_bin:
-                        self_w.done.emit(res.returncode, full_out)
-                        return
+                    if res.returncode != 0:
+                        if cmd[0] == engine_bin:
+                            self_w.done.emit(res.returncode, full_out)
+                            return
+                        aux_path = (bdir if use_bdir else target.parent) / f"{stem}.aux"
+                        try:
+                            aux_txt = aux_path.read_text(encoding="utf-8", errors="replace") if aux_path.is_file() else ""
+                        except OSError:
+                            aux_txt = ""
+                        if "\\bibdata" in aux_txt:
+                            self_w.done.emit(res.returncode, full_out)
+                            return
                 if use_bdir:
                     for sfx in (".pdf", ".synctex.gz"):
                         built = bdir / f"{stem}{sfx}"
@@ -924,6 +1102,7 @@ class TexToolsMixin:
                 self_w.done.emit(0, full_out)
 
         self._tex_worker = _FullBuildWorker(self)
+        self._tex_worker.finished.connect(self._tex_worker.deleteLater)
         self._tex_worker.done.connect(
             lambda rc, out: self._on_full_build_done(target, rc, out)
         )
@@ -931,7 +1110,7 @@ class TexToolsMixin:
 
     def _on_full_build_done(self, target: Path, returncode: int, output: str) -> None:
         if returncode != 0:
-            self._populate_tex_errors(output)
+            self._populate_tex_errors(output, base_dir=target.parent)
             self.statusBar().showMessage(
                 "Full build failed (click an error below)", 4000
             )
@@ -944,38 +1123,29 @@ class TexToolsMixin:
         if hasattr(self, "_maybe_auto_push_after_compile"):
             self._maybe_auto_push_after_compile()
 
-    def _populate_tex_errors(self, log_text: str) -> None:
+    def _populate_tex_errors(self, log_text: str, base_dir: Path | None = None) -> None:
         self.tex_log_list.clear()
-        lines = log_text.splitlines()
-        entries: list[tuple[str, int | None]] = []
-        counts: dict[str, int] = {}
-        for idx, line in enumerate(lines):
-            if line.startswith("!") or re.match(r"^l\.\d+", line):
-                clean = line.strip()
-                if not clean:
-                    continue
-                if clean in counts:
-                    counts[clean] += 1
-                    continue
-                counts[clean] = 1
-                m = re.match(r"^l\.(\d+)", clean)
-                line_num = int(m.group(1)) if m else None
-                entries.append((clean, line_num))
+        parsed = parse_tex_log_diagnostics(log_text, base_dir=base_dir)
+        entries = parsed["errors"]
         if not entries:
+            lines = log_text.splitlines()
             tail = next(
                 (ln.strip() for ln in reversed(lines) if ln.strip()),
                 "LaTeX compile error (check .log file)",
             )
-            entries.append((tail, None))
+            entries = [{"text": tail, "file": None, "line": None, "count": 1}]
         header = QListWidgetItem(
-            f"❌ LaTeX compile failed ({len(entries)} distinct error line(s)) — click an item with l.<line> to jump"
+            f"❌ LaTeX compile failed ({len(entries)} distinct error(s)) — click an item to jump"
         )
         header.setFlags(header.flags() & ~Qt.ItemFlag.ItemIsSelectable)
         self.tex_log_list.addItem(header)
-        for text, line_num in entries[:80]:
-            suffix = f"  (×{counts[text]})" if counts.get(text, 1) > 1 else ""
-            item = QListWidgetItem(text + suffix)
-            item.setData(Qt.ItemDataRole.UserRole, line_num)
+        for err in entries[:80]:
+            suffix = f"  (×{err['count']})" if err.get("count", 1) > 1 else ""
+            item = QListWidgetItem(err["text"] + suffix)
+            if err.get("file") and err.get("line"):
+                item.setData(Qt.ItemDataRole.UserRole, (err["file"], err["line"]))
+            else:
+                item.setData(Qt.ItemDataRole.UserRole, err.get("line"))
             self.tex_log_list.addItem(item)
         self.tex_log_list.scrollToTop()
         self.tex_log_list.show()
@@ -1037,7 +1207,8 @@ class TexToolsMixin:
             if cur and cur.suffix.lower() in (".tex", ".ltx") and key:
                 bib_files = sorted(cur.parent.glob("*.bib"))
                 m_bib = re.search(
-                    r"\\bibliography\{([^}]+)\}", self.editor.toPlainText()
+                    r"\\(?:bibliography|addbibresource)\{([^}]+)\}",
+                    self.editor.toPlainText(),
                 )
                 if m_bib:
                     first_name = m_bib.group(1).split(",")[0].strip()
@@ -1049,7 +1220,7 @@ class TexToolsMixin:
                 if bib_files:
                     target_bib = bib_files[0]
                     existing = target_bib.read_text(encoding="utf-8", errors="replace")
-                    if key not in existing:
+                    if not re.search(r"@\w+\s*\{\s*" + re.escape(key) + r"\s*,", existing):
                         sep = (
                             "\n\n" if existing and not existing.endswith("\n\n") else ""
                         )
@@ -1076,6 +1247,22 @@ class TexToolsMixin:
     def _refresh_outline(self) -> None:
         self.outline_list.clear()
         text = self.editor.toPlainText()
+        if (
+            self.current_file
+            and self.current_file.suffix.lower() == ".tex"
+            and re.search(r"\\(?:input|include|subfile)\{", text)
+        ):
+            from latex_project import build_tex_project_graph
+
+            root = self._resolve_tex_root() or self.current_file
+            graph = build_tex_project_graph(root)
+            if len(graph["files"]) > 1:
+                for fp, idx, kind, title in graph["outline"]:
+                    indent = "  " * {"section": 0, "subsection": 1, "subsubsection": 2, "label": 1}.get(kind, 0)
+                    item = QListWidgetItem(f"{indent}{kind}: {title} ({fp.name}:L{idx})")
+                    item.setData(Qt.ItemDataRole.UserRole, (str(fp), idx))
+                    self.outline_list.addItem(item)
+                return
         for idx, line in enumerate(text.splitlines(), start=1):
             m = re.search(
                 r"\\(section|subsection|subsubsection|label)\*?\{([^}]*)\}", line
@@ -1100,9 +1287,16 @@ class TexToolsMixin:
                 self.outline_list.addItem(item)
 
     def _on_outline_clicked(self, item: QListWidgetItem) -> None:
-        line_num = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(line_num, int):
-            self.editor.goto_line(line_num)
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(data, tuple) and len(data) == 2:
+            fp_str, ln = data
+            if self.current_file is None or str(self.current_file.resolve()) != str(Path(fp_str).resolve()):
+                self.open_file(fp_str, line=int(ln))
+            else:
+                self.editor.goto_line(int(ln))
+            self.editor.setFocus()
+        elif isinstance(data, int):
+            self.editor.goto_line(data)
             self.editor.setFocus()
 
     def _on_cursor_moved_for_sync(self) -> None:
@@ -1130,7 +1324,7 @@ class TexToolsMixin:
         if self._sync_guard or not self.pdf_preview.isVisible():
             return
         target = self._resolve_tex_root()
-        if not target or target.suffix.lower() != ".tex" or not shutil.which("synctex"):
+        if not target or target.suffix.lower() != ".tex" or not find_tex_executable("synctex"):
             return
         pdf_path = target.with_suffix(".pdf")
         if not pdf_path.exists():
@@ -1149,7 +1343,8 @@ class TexToolsMixin:
         ):
             return
         target = self._resolve_tex_root()
-        if not target or target.suffix.lower() != ".tex" or not shutil.which("synctex"):
+        synctex_bin = find_tex_executable("synctex")
+        if not target or target.suffix.lower() != ".tex" or not synctex_bin:
             return
         pdf_path = target.with_suffix(".pdf")
         if not pdf_path.exists() or self.pdf_layout.count() <= 1:
@@ -1174,7 +1369,7 @@ class TexToolsMixin:
         try:
             res = subprocess.run(
                 [
-                    "synctex",
+                    synctex_bin,
                     "edit",
                     "-o",
                     f"{best_page}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}",
@@ -1183,6 +1378,7 @@ class TexToolsMixin:
                 text=True,
                 errors="replace",
                 timeout=10,
+                **_win_no_window_kwargs(),
             )
         except (OSError, subprocess.TimeoutExpired):
             return
@@ -1202,7 +1398,8 @@ class TexToolsMixin:
         if not target or target.suffix.lower() != ".tex":
             return
         pdf_path = target.with_suffix(".pdf")
-        if not pdf_path.exists() or not shutil.which("synctex"):
+        synctex_bin = find_tex_executable("synctex")
+        if not pdf_path.exists() or not synctex_bin:
             self.statusBar().showMessage("Compile with SyncTeX first", 2500)
             return
         if line is None:
@@ -1210,7 +1407,7 @@ class TexToolsMixin:
         try:
             res = subprocess.run(
                 [
-                    "synctex",
+                    synctex_bin,
                     "view",
                     "-i",
                     f"{line}:{col}:{self.current_file.resolve()}",
@@ -1221,6 +1418,7 @@ class TexToolsMixin:
                 text=True,
                 errors="replace",
                 timeout=10,
+                **_win_no_window_kwargs(),
             )
         except (OSError, subprocess.TimeoutExpired):
             return
@@ -1231,6 +1429,7 @@ class TexToolsMixin:
             if w:
                 y_offset = 0
                 x_offset = 0
+                y_ratio = 0.5
                 m_y = re.search(r"y:([\d.]+)", res.stdout)
                 m_x = re.search(r"x:([\d.]+)", res.stdout)
                 if isinstance(w, _PdfPageLabel) and w.orig_h > 0 and w.orig_w > 0:
@@ -1309,7 +1508,8 @@ class TexToolsMixin:
         )
         if pdf_path is None or not pdf_path.exists():
             return None, None, None
-        if shutil.which("synctex"):
+        synctex_bin = find_tex_executable("synctex")
+        if synctex_bin:
             item = self.pdf_layout.itemAt(page_num)
             lbl = item.widget() if item else None
             if isinstance(lbl, _PdfPageLabel):
@@ -1318,7 +1518,7 @@ class TexToolsMixin:
                 try:
                     res = subprocess.run(
                         [
-                            "synctex",
+                            synctex_bin,
                             "edit",
                             "-o",
                             f"{page_num}:{x_pt:.1f}:{y_pt:.1f}:{pdf_path}",
@@ -1327,6 +1527,7 @@ class TexToolsMixin:
                         text=True,
                         errors="replace",
                         timeout=10,
+                        **_win_no_window_kwargs(),
                     )
                 except (OSError, subprocess.TimeoutExpired):
                     res = None

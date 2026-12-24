@@ -7,7 +7,9 @@ focus and project file sync (file_put/file_list/file_get). State is in memory.
 """
 import argparse
 import asyncio
+import hmac
 import json
+import os
 import time
 
 from collab_ot import OTDoc, text_hash
@@ -33,12 +35,14 @@ class Room:
         self.text_ts = 0
         self.files: dict[str, dict] = {}      # path -> {sha,size,n,by,ts}
         self.chunks: dict[str, str] = {}      # f"{sha}:{i}" -> base64 data
-        self.uploads: dict[str, int] = {}
+        self.uploads: dict[str, tuple[set[int], float]] = {}
+        self.chat_history: list[dict] = []
 
 
 class CollabServer:
-    def __init__(self) -> None:
+    def __init__(self, auth_token: str = "") -> None:
         self.rooms: dict[str, Room] = {}
+        self.auth_token = (auth_token or "").strip()
 
     @staticmethod
     async def _send(writer: asyncio.StreamWriter, obj: dict) -> None:
@@ -97,6 +101,9 @@ class CollabServer:
                     continue
                 mtype = msg.get("type")
                 if mtype == "join":
+                    if self.auth_token and not hmac.compare_digest(str(msg.get("token", "")).strip(), self.auth_token):
+                        await self._send(writer, {"type": "error", "message": "Unauthorized: invalid collab token"})
+                        break
                     name = str(msg.get("room", "default"))[:512] or "default"
                     room = self.rooms.setdefault(name, Room())
                     room.sessions[writer] = {
@@ -108,7 +115,9 @@ class CollabServer:
                     }
                     ot = bool(msg.get("ot"))
                     room.sessions[writer]["_ot"] = ot
-                    await self._send(writer, {"type": "hello", "proto": PROTO, "features": ["presence", "files", "focus", "ot"]})
+                    await self._send(writer, {"type": "hello", "proto": PROTO, "features": ["presence", "files", "focus", "chat", "ot", "delete", "ping"]})
+                    if room.chat_history:
+                        await self._send(writer, {"type": "chat_history", "messages": room.chat_history})
                     if room.doc.text is None and isinstance(msg.get("text"), str) and (msg["text"] or ot):
                         room.doc.text, room.text_ts = msg["text"], int(time.time() * 1000)
                         if not ot:
@@ -157,6 +166,38 @@ class CollabServer:
                     info["path"] = str(msg.get("path", ""))
                     info["line"], info["col"] = int(msg.get("line", 1)), int(msg.get("col", 1))
                     await self._presence(room)
+                elif mtype == "ping":
+                    await self._send(writer, {"type": "pong", "ts": int(time.time() * 1000)})
+                elif mtype == "sync_alert":
+                    await self._broadcast(room, writer, {
+                        "type": "sync_alert",
+                        "user": info.get("name", "") or str(msg.get("user", "collaborator")),
+                        "action": str(msg.get("action", "")),
+                        "files": list(msg.get("files") or [])[:200],
+                    })
+                elif mtype == "chat":
+                    text = str(msg.get("text", "")).strip()[:2000]
+                    if not text:
+                        continue
+                    entry = {
+                        "user": info.get("name", "") or str(msg.get("sender", "user"))[:64],
+                        "text": text,
+                        "ts": int(time.time() * 1000),
+                    }
+                    room.chat_history.append(entry)
+                    if len(room.chat_history) > 100:
+                        del room.chat_history[: len(room.chat_history) - 100]
+                    await self._broadcast(room, None, {"type": "chat", **entry})
+                elif mtype == "file_delete":
+                    path = _safe_path(msg.get("path"))
+                    if not path:
+                        continue
+                    old = room.files.pop(path, None)
+                    if old and old.get("sha") and not any(m["sha"] == old["sha"] for m in room.files.values()):
+                        for k in range(old.get("n", 0)):
+                            room.chunks.pop(f"{old['sha']}:{k}", None)
+                    await self._send(writer, {"type": "file_deleted", "path": path})
+                    await self._broadcast(room, writer, {"type": "file_deleted", "path": path, "by": info.get("name", "")})
                 elif mtype == "file_list":
                     await self._send(writer, {"type": "file_list", "files": room.files})
                 elif mtype == "file_put":
@@ -166,9 +207,19 @@ class CollabServer:
                     if not path or not sha or n < 1 or not 0 <= i < n or size > MAX_FILE_BYTES:
                         continue
                     room.chunks[f"{sha}:{i}"] = str(msg.get("data", ""))
+                    now = time.time()
+                    for uk in [k for k, (_, ts) in room.uploads.items() if now - ts > 600.0]:
+                        del room.uploads[uk]
                     key = f"{path}\n{sha}"
-                    room.uploads[key] = room.uploads.get(key, 0) + 1
-                    if room.uploads[key] < n:
+                    if key not in room.uploads:
+                        if len(room.uploads) >= 32:
+                            oldest = next(iter(room.uploads))
+                            del room.uploads[oldest]
+                        room.uploads[key] = (set(), now)
+                    seen, _ = room.uploads[key]
+                    room.uploads[key] = (seen, now)
+                    seen.add(i)
+                    if len(seen) < n:
                         continue
                     del room.uploads[key]
                     old = room.files.get(path)
@@ -197,8 +248,8 @@ class CollabServer:
             writer.close()
 
 
-async def run_server(host: str, port: int) -> None:
-    srv = CollabServer()
+async def run_server(host: str, port: int, auth_token: str = "") -> None:
+    srv = CollabServer(auth_token=auth_token)
     server = await asyncio.start_server(srv.handle_client, host, port, limit=64 * 1024 * 1024)
     print(f"agemacs Collab Server listening on {host}:{port}")
     async with server:
@@ -209,5 +260,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="agemacs Real-Time Collaboration Server")
     parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    parser.add_argument("--token", default=os.environ.get("AGEMACS_COLLAB_TOKEN", ""), help="Optional auth token")
     args = parser.parse_args()
-    asyncio.run(run_server(args.host, args.port))
+    asyncio.run(run_server(args.host, args.port, auth_token=args.token))

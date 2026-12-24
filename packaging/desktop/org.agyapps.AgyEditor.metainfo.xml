@@ -23,8 +23,8 @@
     </ul>
   </description>
   <launchable type="desktop-id">org.agyapps.AgyEditor.desktop</launchable>
-  <url type="homepage">https://github.com/agyapps/agemacs</url>
-  <url type="bugtracker">https://github.com/agyapps/agemacs/issues</url>
+  <url type="homepage">https://github.com/eiktdmo/agemacs</url>
+  <url type="bugtracker">https://github.com/eiktdmo/agemacs/issues</url>
   <provides>
     <binary>agemacs</binary>
   </provides>

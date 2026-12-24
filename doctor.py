@@ -16,6 +16,7 @@ def check_environment() -> list[tuple[str, bool, str]]:
     ]
     for mod, purpose in (
         ("PyQt6", "GUI framework"),
+        ("PyQt6.QtWebSockets", "Cloud WebSocket collaboration (sudo apt install python3-pyqt6.qtwebsockets)"),
         ("pyte", "Embedded VT100 terminal"),
         ("pypdfium2", "In-app PDF rendering"),
     ):

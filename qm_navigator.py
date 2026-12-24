@@ -443,15 +443,15 @@ _DOCTOR_RULES = (
         "fatal",
         "Internal coordinate singularity (near-180° angle)",
         "Switch optimization coordinates to Cartesian.",
-        ["%geom OptCoords Cartesian end", "! OptCart"],
+        ["! COPT", "%geom Coordsys Cartesian end"],
     ),
     (
         r"(?:Basis set linear dependency|Smallest eigenvalue of overlap matrix)",
         "Basis Set Linear Dependency",
         "fatal",
         "Near linear dependency in overlap matrix",
-        "Drop overly diffuse functions or tighten OverlapTol.",
-        ["%scf OverlapTol 1e-6 end"],
+        "Drop overly diffuse functions or tighten TolLinDep.",
+        ["%scf TolLinDep 1e-6 end"],
     ),
     (
         r"(?:OUT OF MEMORY|Insufficient memory|Allocation failed|bad_alloc)",
@@ -467,7 +467,7 @@ _DOCTOR_RULES = (
         "fatal",
         "Scratch disk storage exhausted",
         "Enable direct SCF integrals or free scratch disk space.",
-        ["%scf Direct end"],
+        ["! Direct", "%scf SCFMode Direct end"],
     ),
     (
         r"(?:Charge and multiplicity are not compatible|Incompatible charge and multiplicity)",
@@ -518,6 +518,26 @@ def diagnose_qm_output(text: str, imaginary_count: int = 0) -> list[dict]:
             "line": None,
         })
     return diags
+
+
+def patch_input_with_fix(inp_path: Path, fix_lines: list[str]) -> tuple[bool, str]:
+    """Append missing QC Doctor fix lines to *inp_path* before the coordinate block (or at end)."""
+    if not inp_path.is_file():
+        return False, f"Input file not found: {inp_path}"
+    text = inp_path.read_text(encoding="utf-8", errors="replace")
+    existing = {ln.strip() for ln in text.splitlines()}
+    to_add = [ln.strip() for ln in fix_lines if ln.strip() and ln.strip() not in existing]
+    if not to_add:
+        return False, "Fix lines already present in input file"
+    lines = text.splitlines()
+    ins_idx = len(lines)
+    for idx, ln in enumerate(lines):
+        if ln.strip().startswith("*"):
+            ins_idx = idx
+            break
+    new_lines = lines[:ins_idx] + to_add + lines[ins_idx:]
+    inp_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    return True, f"Patched {inp_path.name} with {len(to_add)} line(s)"
 
 
 def _detect_job_type(text: str, n_steps: int, has_freq: bool) -> str:
@@ -988,6 +1008,7 @@ class QMNavigatorPane(QWidget):
     open_sibling_requested = pyqtSignal(str)
     open_agymolden_requested = pyqtSignal()
     open_step_xyz_requested = pyqtSignal(str)
+    focus_agymolden_requested = pyqtSignal(dict)
     summary_requested = pyqtSignal()
     extract_xyz_requested = pyqtSignal()
 
@@ -1128,6 +1149,7 @@ class QMNavigatorPane(QWidget):
         self.mo_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.mo_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.mo_table.cellClicked.connect(self._on_mo_row_clicked)
+        self.mo_table.cellDoubleClicked.connect(lambda r, _c: self.focus_agymolden_requested.emit({"mo": r}))
         self.mo_table.currentCellChanged.connect(lambda r, _c, _pr, _pc: self._update_mo_buttons(r))
         mo_lay.addWidget(self.mo_table, 1)
 
@@ -1155,6 +1177,7 @@ class QMNavigatorPane(QWidget):
         self.vib_table.setHorizontalHeaderLabels(["Mode", "cm-1", "IR"])
         self.vib_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.vib_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.vib_table.cellDoubleClicked.connect(lambda r, _c: self.focus_agymolden_requested.emit({"mode": r}))
         self.vib_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.vib_table.verticalHeader().setVisible(False)
         self.vib_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -1216,10 +1239,38 @@ class QMNavigatorPane(QWidget):
         self.doctor_list.setWordWrap(True)
         self.doctor_list.itemClicked.connect(self._on_item_clicked)
         doc_lay.addWidget(self.doctor_list, 1)
+        self.btn_apply_doctor_fix = QPushButton("Apply Selected Fix to Input", doc_tab)
+        self.btn_apply_doctor_fix.setEnabled(False)
+        self.btn_apply_doctor_fix.clicked.connect(self._on_apply_doctor_fix)
+        doc_lay.addWidget(self.btn_apply_doctor_fix)
         self.tabs.addTab(doc_tab, "Doctor")
 
         self._verdict_kind = "neutral"
         self.apply_theme(None, light=False)
+
+    def _on_apply_doctor_fix(self) -> None:
+        it = self.doctor_list.currentItem()
+        d = it.data(Qt.ItemDataRole.UserRole + 1) if it else None
+        if not isinstance(d, dict) or not d.get("keywords"):
+            for i in range(self.doctor_list.count()):
+                cand = self.doctor_list.item(i).data(Qt.ItemDataRole.UserRole + 1)
+                if isinstance(cand, dict) and cand.get("keywords"):
+                    d = cand
+                    break
+        if not isinstance(d, dict) or not d.get("keywords"):
+            return
+        fp = getattr(self, "_file_path", None)
+        if fp is None:
+            return
+        inp_path = None
+        for ext in (".inp", ".gjf", ".com"):
+            cand_p = Path(fp).with_suffix(ext)
+            if cand_p.is_file():
+                inp_path = cand_p
+                break
+        if inp_path is None:
+            return
+        patch_input_with_fix(inp_path, list(d["keywords"]))
 
     def load_text(self, text: str, file_path: Path | None = None) -> dict:
         self._last_text = text
@@ -1294,6 +1345,7 @@ class QMNavigatorPane(QWidget):
             btn.setToolTip(f"{base_tip} (Line {ln})" if ln is not None else f"{base_tip} (Not found)")
 
         self._all_sections = info["sections"]
+        self._file_path = Path(file_path) if file_path else None
         self.filter_sections(self.filter_input.text())
         self._refresh_siblings(file_path)
 
@@ -1329,10 +1381,13 @@ class QMNavigatorPane(QWidget):
                 it = QListWidgetItem(txt)
                 if d.get("line"):
                     it.setData(Qt.ItemDataRole.UserRole, d["line"])
+                it.setData(Qt.ItemDataRole.UserRole + 1, d)
                 self.doctor_list.addItem(it)
+            self.btn_apply_doctor_fix.setEnabled(any(d.get("keywords") for d in diags))
         else:
             self.tabs.setTabText(doc_idx, "Doctor ✓")
             self.doctor_list.addItem(QListWidgetItem("No SCF, geometry, memory, or saddle issues detected."))
+            self.btn_apply_doctor_fix.setEnabled(False)
 
         if self._steps:
             self.tabs.setCurrentWidget(self._steps_tab)

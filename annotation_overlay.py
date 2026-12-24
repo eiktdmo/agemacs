@@ -21,6 +21,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 @dataclass
 class AnnotationStroke:
     """Single freehand stroke (pen, highlighter, or eraser)."""
+
     tool: str  # "pen" | "highlighter" | "eraser"
     color: QtGui.QColor
     base_width: float
@@ -53,8 +54,9 @@ class AnnotationOverlay(QtWidgets.QWidget):
         self._strokes: List[AnnotationStroke] = []
         self._redo_stack: List[AnnotationStroke] = []
         self._active_stroke: Optional[AnnotationStroke] = None
-        self._cache_img: Optional[QtGui.QImage] = None
-        self._cache_key: tuple = ()
+        self._stroke_cache: Optional[QtGui.QPixmap] = None
+        self._stroke_cache_dirty: bool = True
+        self._cached_stroke_count: int = -1
         self._tablet_down: bool = False
         self._shape_snap: bool = False
         self._eraser_mode: str = "stroke"  # "stroke" | "pixel"
@@ -132,7 +134,9 @@ class AnnotationOverlay(QtWidgets.QWidget):
 
         self.btn_eraser = QtWidgets.QPushButton("🧽 Stroke")
         self.btn_eraser.setCheckable(True)
-        self.btn_eraser.setToolTip("Eraser (click again or use dropdown to switch between Stroke and Pixel eraser)")
+        self.btn_eraser.setToolTip(
+            "Eraser (click again or use dropdown to switch between Stroke and Pixel eraser)"
+        )
         self.btn_eraser.clicked.connect(self._on_eraser_clicked)
         self._tool_group.addButton(self.btn_eraser)
         lay.addWidget(self.btn_eraser)
@@ -141,7 +145,9 @@ class AnnotationOverlay(QtWidgets.QWidget):
         self.combo_eraser_mode.addItem("Stroke", "stroke")
         self.combo_eraser_mode.addItem("Pixel", "pixel")
         self.combo_eraser_mode.setFixedWidth(68)
-        self.combo_eraser_mode.setToolTip("Eraser mode: Stroke (delete whole stroke) or Pixel (erase part of a stroke)")
+        self.combo_eraser_mode.setToolTip(
+            "Eraser mode: Stroke (delete whole stroke) or Pixel (erase part of a stroke)"
+        )
         self.combo_eraser_mode.currentIndexChanged.connect(self._on_eraser_mode_changed)
         lay.addWidget(self.combo_eraser_mode)
 
@@ -154,13 +160,17 @@ class AnnotationOverlay(QtWidgets.QWidget):
 
         self.btn_shapes = QtWidgets.QPushButton("✨ Shapes")
         self.btn_shapes.setCheckable(True)
-        self.btn_shapes.setToolTip("Xournal++ style shape recognizer: snaps freehand lines, rectangles, and circles")
+        self.btn_shapes.setToolTip(
+            "Xournal++ style shape recognizer: snaps freehand lines, rectangles, and circles"
+        )
         self.btn_shapes.toggled.connect(lambda on: setattr(self, "_shape_snap", bool(on)))
         lay.addWidget(self.btn_shapes)
 
         self.btn_arrow = QtWidgets.QPushButton("↗ Arrow")
         self.btn_arrow.setCheckable(True)
-        self.btn_arrow.setToolTip("Draw straight arrows (drag from tail to tip). Hold Space to use pen as mouse; Esc to close.")
+        self.btn_arrow.setToolTip(
+            "Draw straight arrows (drag from tail to tip). Hold Space to use pen as mouse; Esc to close."
+        )
         self.btn_arrow.clicked.connect(lambda: self.set_tool("arrow"))
         self._tool_group.addButton(self.btn_arrow)
         lay.addWidget(self.btn_arrow)
@@ -241,13 +251,17 @@ class AnnotationOverlay(QtWidgets.QWidget):
 
         self.btn_lock_text = QtWidgets.QPushButton("📌 Lock to Text")
         self.btn_lock_text.setCheckable(True)
-        self.btn_lock_text.setToolTip("Bind annotations to Output Viewer text scroll so drawings move with the lines")
+        self.btn_lock_text.setToolTip(
+            "Bind annotations to Output Viewer text scroll so drawings move with the lines"
+        )
         self.btn_lock_text.toggled.connect(self.set_lock_to_text)
         self.btn_lock_text.setVisible(False)
         lay.addWidget(self.btn_lock_text)
 
         self.btn_export_pdf = QtWidgets.QPushButton("📄 PDF")
-        self.btn_export_pdf.setToolTip("Export Output Viewer text + Lock-to-Text annotations as a multi-page PDF")
+        self.btn_export_pdf.setToolTip(
+            "Export Output Viewer text + Lock-to-Text annotations as a multi-page PDF"
+        )
         self.btn_export_pdf.clicked.connect(self.export_annotated_pdf)
         self.btn_export_pdf.setVisible(False)
         lay.addWidget(self.btn_export_pdf)
@@ -573,7 +587,9 @@ class AnnotationOverlay(QtWidgets.QWidget):
 
     def delete_selected_or_clear(self):
         if self._selected_indices:
-            self._strokes = [s for i, s in enumerate(self._strokes) if i not in self._selected_indices]
+            self._strokes = [
+                s for i, s in enumerate(self._strokes) if i not in self._selected_indices
+            ]
             self._selected_indices.clear()
             self._select_rect = None
             self.update()
@@ -651,7 +667,8 @@ class AnnotationOverlay(QtWidgets.QWidget):
             elif (
                 getattr(self, "_drawing_enabled", False)
                 and not getattr(self, "_temp_passthrough", False)
-                and etype in (
+                and etype
+                in (
                     QtCore.QEvent.Type.TabletPress,
                     QtCore.QEvent.Type.TabletMove,
                     QtCore.QEvent.Type.TabletRelease,
@@ -659,7 +676,11 @@ class AnnotationOverlay(QtWidgets.QWidget):
             ):
                 # Never steal stylus taps aimed at the floating mini-toolbar
                 tb = getattr(self, "toolbar", None)
-                if tb is not None and tb.isVisible() and tb.geometry().contains(event.position().toPoint()):
+                if (
+                    tb is not None
+                    and tb.isVisible()
+                    and tb.geometry().contains(event.position().toPoint())
+                ):
                     return False
                 self._handle_tablet_event(event)
                 return True
@@ -687,6 +708,7 @@ class AnnotationOverlay(QtWidgets.QWidget):
     def _recognize_shape(self, stroke: AnnotationStroke):
         """Snap a freehand stroke to a clean line, rectangle, or circle/ellipse if close."""
         import math
+
         pts = [p for p, _ in stroke.points]
         if len(pts) < 4:
             return
@@ -717,12 +739,19 @@ class AnnotationOverlay(QtWidgets.QWidget):
             cx, cy = 0.5 * (min_x + max_x), 0.5 * (min_y + max_y)
             rx, ry = 0.5 * w, 0.5 * h
             # 2. Ellipse / Circle check
-            ell_err = sum(abs(((p.x() - cx) / rx) ** 2 + ((p.y() - cy) / ry) ** 2 - 1.0) for p in pts) / len(pts)
+            ell_err = sum(
+                abs(((p.x() - cx) / rx) ** 2 + ((p.y() - cy) / ry) ** 2 - 1.0) for p in pts
+            ) / len(pts)
             if ell_err < 0.25:
                 n_seg = 48
                 stroke.points = [
-                    (QtCore.QPointF(cx + rx * math.cos(2 * math.pi * k / n_seg),
-                                    cy + ry * math.sin(2 * math.pi * k / n_seg)), avg_pr)
+                    (
+                        QtCore.QPointF(
+                            cx + rx * math.cos(2 * math.pi * k / n_seg),
+                            cy + ry * math.sin(2 * math.pi * k / n_seg),
+                        ),
+                        avg_pr,
+                    )
                     for k in range(n_seg + 1)
                 ]
                 return
@@ -734,16 +763,22 @@ class AnnotationOverlay(QtWidgets.QWidget):
                 ab_len = math.hypot(p_b.x() - p_a.x(), p_b.y() - p_a.y())
                 if ab_len > 15.0:
                     ux, uy = (p_b.x() - p_a.x()) / ab_len, (p_b.y() - p_a.y()) / ab_len
-                    p_c = max(pts, key=lambda p: abs((p.x() - p_a.x()) * uy - (p.y() - p_a.y()) * ux))
+                    p_c = max(
+                        pts, key=lambda p: abs((p.x() - p_a.x()) * uy - (p.y() - p_a.y()) * ux)
+                    )
                     # Check if all points lie close to one of the 3 edges (a-b, b-c, c-a)
                     edges = [(p_a, p_b), (p_b, p_c), (p_c, p_a)]
+
                     def _dist_seg(pt, s0, s1):
                         vx, vy = s1.x() - s0.x(), s1.y() - s0.y()
                         l2 = vx * vx + vy * vy
                         if l2 < 1e-6:
                             return math.hypot(pt.x() - s0.x(), pt.y() - s0.y())
-                        t = max(0.0, min(1.0, ((pt.x() - s0.x()) * vx + (pt.y() - s0.y()) * vy) / l2))
+                        t = max(
+                            0.0, min(1.0, ((pt.x() - s0.x()) * vx + (pt.y() - s0.y()) * vy) / l2)
+                        )
                         return math.hypot(pt.x() - (s0.x() + t * vx), pt.y() - (s0.y() + t * vy))
+
                     max_edge_err = max(min(_dist_seg(p, e0, e1) for e0, e1 in edges) for p in pts)
                     if max_edge_err < max(10.0, 0.08 * diag):
                         stroke.points = [(p_a, avg_pr), (p_b, avg_pr), (p_c, avg_pr), (p_a, avg_pr)]
@@ -764,7 +799,11 @@ class AnnotationOverlay(QtWidgets.QWidget):
             self._erase_at(pos)
             return
         if tool == "select":
-            if self._select_rect is not None and self._select_rect.contains(pos) and self._selected_indices:
+            if (
+                self._select_rect is not None
+                and self._select_rect.contains(pos)
+                and self._selected_indices
+            ):
                 self._moving_selection = True
                 self._move_last_pos = QtCore.QPointF(pos)
             else:
@@ -806,7 +845,6 @@ class AnnotationOverlay(QtWidgets.QWidget):
                 if self._select_rect is not None:
                     self._select_rect.translate(dx, dy)
                 self._move_last_pos = QtCore.QPointF(pos)
-                self._cache_img = None
                 self.update()
             elif self._select_origin is not None:
                 self._select_rect = QtCore.QRectF(self._select_origin, pos).normalized()
@@ -828,24 +866,34 @@ class AnnotationOverlay(QtWidgets.QWidget):
             prev = pts[-1][0]
             if (cur_pos.x() - prev.x()) ** 2 + (cur_pos.y() - prev.y()) ** 2 < 0.75:
                 return
+        prev_pt = pts[-1][0] if pts else cur_pos
         pts.append((QtCore.QPointF(cur_pos), max(0.05, min(1.0, float(pressure)))))
-        if len(pts) >= 2:
-            p0 = self._to_screen_pos(pts[-2][0]) if self._active_stroke.doc_locked else pts[-2][0]
-            p1 = self._to_screen_pos(pts[-1][0]) if self._active_stroke.doc_locked else pts[-1][0]
-            pad = int(self._active_stroke.base_width * 4 + 16)
-            if self._active_stroke.tool == "eraser" and self._cache_img is not None:
-                bp = QtGui.QPainter(self._cache_img)
-                bp.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
-                bp.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Clear)
-                w = max(8.0, self._active_stroke.base_width * 3.5)
-                pen = QtGui.QPen(QtCore.Qt.GlobalColor.transparent, w, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap, QtCore.Qt.PenJoinStyle.RoundJoin)
-                bp.setPen(pen)
-                bp.drawLine(p0, p1)
-                bp.end()
-            dirty = QtCore.QRectF(p0, p1).normalized().toAlignedRect().adjusted(-pad, -pad, pad, pad)
-            self.update(dirty)
-        else:
-            self.update()
+        if (
+            self._active_stroke.tool == "pen"
+            and not self._active_stroke.doc_locked
+            and self._stroke_cache is not None
+            and len(pts) >= 2
+        ):
+            bp = QtGui.QPainter(self._stroke_cache)
+            bp.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+            p_prev, pr_prev = pts[-2]
+            p_cur, pr_cur = pts[-1]
+            w = max(1.0, self._active_stroke.base_width * (0.4 + 0.9 * ((pr_prev + pr_cur) * 0.5)))
+            pen = QtGui.QPen(
+                self._active_stroke.color,
+                w,
+                QtCore.Qt.PenStyle.SolidLine,
+                QtCore.Qt.PenCapStyle.RoundCap,
+                QtCore.Qt.PenJoinStyle.RoundJoin,
+            )
+            bp.setPen(pen)
+            bp.drawLine(p_prev, p_cur)
+            bp.end()
+        pad = int(self._base_width * 2.5 + 16)
+        p1 = self._to_screen_pos(prev_pt) if self._active_stroke.doc_locked else prev_pt
+        p2 = self._to_screen_pos(cur_pos) if self._active_stroke.doc_locked else cur_pos
+        dirty = QtCore.QRectF(p1, p2).normalized().adjusted(-pad, -pad, pad, pad).toAlignedRect()
+        self.update(dirty)
 
     def _end_stroke(self):
         if self._tool == "select":
@@ -861,13 +909,22 @@ class AnnotationOverlay(QtWidgets.QWidget):
                         continue
                     xs = [p.x() for p in pts]
                     ys = [p.y() for p in pts]
-                    s_box = QtCore.QRectF(min(xs) - 4, min(ys) - 4, max(8.0, max(xs) - min(xs) + 8), max(8.0, max(ys) - min(ys) + 8))
+                    s_box = QtCore.QRectF(
+                        min(xs) - 4,
+                        min(ys) - 4,
+                        max(8.0, max(xs) - min(xs) + 8),
+                        max(8.0, max(ys) - min(ys) + 8),
+                    )
                     if sel_r.intersects(s_box):
                         self._selected_indices.add(i)
                 self._select_origin = None
             self.update()
             return
-        if self._active_stroke is not None and self._shape_snap and self._active_stroke.tool in ("pen", "highlighter"):
+        if (
+            self._active_stroke is not None
+            and self._shape_snap
+            and self._active_stroke.tool in ("pen", "highlighter")
+        ):
             self._recognize_shape(self._active_stroke)
         self._active_stroke = None
         self.update()
@@ -879,7 +936,9 @@ class AnnotationOverlay(QtWidgets.QWidget):
             # Temporarily make overlay transparent to find the real scrollable widget underneath
             self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             target = QtWidgets.QApplication.widgetAt(global_pos)
-            self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, not self._drawing_enabled)
+            self.setAttribute(
+                QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, not self._drawing_enabled
+            )
             if target is not None and target is not self:
                 local_pos = QtCore.QPointF(target.mapFromGlobal(global_pos))
                 forwarded = QtGui.QWheelEvent(
@@ -905,9 +964,7 @@ class AnnotationOverlay(QtWidgets.QWidget):
             if event.pointerType() == QtGui.QPointingDevice.PointerType.Eraser:
                 return True
         btns = event.buttons() | event.button()
-        return bool(
-            btns & (QtCore.Qt.MouseButton.RightButton | QtCore.Qt.MouseButton.MiddleButton)
-        )
+        return bool(btns & QtCore.Qt.MouseButton.RightButton)
 
     def _handle_tablet_event(self, event: QtGui.QTabletEvent):
         etype = event.type()
@@ -920,7 +977,8 @@ class AnnotationOverlay(QtWidgets.QWidget):
         raw_pressure = float(event.pressure())
         is_eraser = self._is_stylus_eraser_event(event)
         has_contact = raw_pressure > 0.0 or bool(
-            event.buttons() & (
+            event.buttons()
+            & (
                 QtCore.Qt.MouseButton.LeftButton
                 | QtCore.Qt.MouseButton.RightButton
                 | QtCore.Qt.MouseButton.MiddleButton
@@ -974,10 +1032,16 @@ class AnnotationOverlay(QtWidgets.QWidget):
         )
 
     def mousePressEvent(self, event: QtGui.QMouseEvent):
-        if not self._drawing_enabled or self._temp_passthrough or self._is_qt_synthesized_duplicate(event):
+        if (
+            not self._drawing_enabled
+            or self._temp_passthrough
+            or self._is_qt_synthesized_duplicate(event)
+        ):
             event.ignore()
             return
-        if self.toolbar.isVisible() and self.toolbar.geometry().contains(event.position().toPoint()):
+        if self.toolbar.isVisible() and self.toolbar.geometry().contains(
+            event.position().toPoint()
+        ):
             event.ignore()
             return
         is_eraser = self._is_stylus_eraser_event(event)
@@ -992,7 +1056,11 @@ class AnnotationOverlay(QtWidgets.QWidget):
             event.ignore()
 
     def mouseMoveEvent(self, event: QtGui.QMouseEvent):
-        if not self._drawing_enabled or self._temp_passthrough or self._is_qt_synthesized_duplicate(event):
+        if (
+            not self._drawing_enabled
+            or self._temp_passthrough
+            or self._is_qt_synthesized_duplicate(event)
+        ):
             event.ignore()
             return
         is_eraser = self._is_stylus_eraser_event(event)
@@ -1006,7 +1074,11 @@ class AnnotationOverlay(QtWidgets.QWidget):
             event.ignore()
 
     def mouseReleaseEvent(self, event: QtGui.QMouseEvent):
-        if not self._drawing_enabled or self._temp_passthrough or self._is_qt_synthesized_duplicate(event):
+        if (
+            not self._drawing_enabled
+            or self._temp_passthrough
+            or self._is_qt_synthesized_duplicate(event)
+        ):
             event.ignore()
             return
         if event.button() in (
@@ -1023,10 +1095,19 @@ class AnnotationOverlay(QtWidgets.QWidget):
     # ------------------------------------------------------------------
     # Painting
     # ------------------------------------------------------------------
-    def _paint_strokes(self, painter: QtGui.QPainter, only_doc_locked: bool = False, raw_doc_coords: bool = False):
-        if not self._strokes:
+    def _paint_strokes(
+        self,
+        painter: QtGui.QPainter,
+        only_doc_locked: bool = False,
+        raw_doc_coords: bool = False,
+        strokes: Optional[List[AnnotationStroke]] = None,
+    ):
+        target_strokes = self._strokes if strokes is None else strokes
+        if not target_strokes:
             return
-        for stroke in self._strokes:
+        clip_rect = painter.clipBoundingRect()
+        has_clip = not clip_rect.isEmpty()
+        for stroke in target_strokes:
             if only_doc_locked and not stroke.doc_locked:
                 continue
             if stroke.doc_locked and not raw_doc_coords:
@@ -1035,18 +1116,29 @@ class AnnotationOverlay(QtWidgets.QWidget):
                 pts = stroke.points
             if not pts:
                 continue
+            if has_clip:
+                xs = [p.x() for p, _ in pts]
+                ys = [p.y() for p, _ in pts]
+                pad = max(20.0, stroke.base_width * 4.5)
+                s_rect = QtCore.QRectF(min(xs) - pad, min(ys) - pad, (max(xs) - min(xs)) + 2 * pad, (max(ys) - min(ys)) + 2 * pad)
+                if not s_rect.intersects(clip_rect):
+                    continue
 
             if stroke.tool == "eraser":
                 painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Clear)
                 col = QtGui.QColor(0, 0, 0, 255)
                 width_mult = 4.0
             elif stroke.tool == "highlighter":
-                painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
+                painter.setCompositionMode(
+                    QtGui.QPainter.CompositionMode.CompositionMode_SourceOver
+                )
                 col = QtGui.QColor(stroke.color)
                 col.setAlpha(55)
                 width_mult = 3.5
             else:
-                painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
+                painter.setCompositionMode(
+                    QtGui.QPainter.CompositionMode.CompositionMode_SourceOver
+                )
                 col = QtGui.QColor(stroke.color)
                 col.setAlpha(245)
                 width_mult = 1.0
@@ -1054,7 +1146,9 @@ class AnnotationOverlay(QtWidgets.QWidget):
             if len(pts) == 1:
                 p0, pr0 = pts[0]
                 w = max(1.0, stroke.base_width * width_mult * (0.35 + 1.15 * pr0))
-                pen = QtGui.QPen(col, w, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap)
+                pen = QtGui.QPen(
+                    col, w, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap
+                )
                 painter.setPen(pen)
                 painter.drawPoint(p0)
                 continue
@@ -1062,11 +1156,13 @@ class AnnotationOverlay(QtWidgets.QWidget):
             # Draw arrow: crisp straight shaft + filled triangular arrowhead
             if stroke.tool == "arrow" and len(pts) >= 2:
                 import math
+
                 p0 = pts[0][0]
                 p1 = pts[-1][0]
                 w = max(1.8, stroke.base_width)
                 pen = QtGui.QPen(
-                    col, w,
+                    col,
+                    w,
                     QtCore.Qt.PenStyle.SolidLine,
                     QtCore.Qt.PenCapStyle.RoundCap,
                     QtCore.Qt.PenJoinStyle.RoundJoin,
@@ -1100,7 +1196,8 @@ class AnnotationOverlay(QtWidgets.QWidget):
                     path.lineTo(pt)
                 w = max(6.0, stroke.base_width * width_mult)
                 pen = QtGui.QPen(
-                    col, w,
+                    col,
+                    w,
                     QtCore.Qt.PenStyle.SolidLine,
                     QtCore.Qt.PenCapStyle.RoundCap,
                     QtCore.Qt.PenJoinStyle.RoundJoin,
@@ -1115,7 +1212,8 @@ class AnnotationOverlay(QtWidgets.QWidget):
                 pr = 0.5 * (pr0 + pr1)
                 w = max(1.0, stroke.base_width * width_mult * (0.35 + 1.15 * pr))
                 pen = QtGui.QPen(
-                    col, w,
+                    col,
+                    w,
                     QtCore.Qt.PenStyle.SolidLine,
                     QtCore.Qt.PenCapStyle.RoundCap,
                     QtCore.Qt.PenJoinStyle.RoundJoin,
@@ -1125,65 +1223,52 @@ class AnnotationOverlay(QtWidgets.QWidget):
 
         painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceOver)
 
-    def _paint_single_stroke(self, painter: QtGui.QPainter, stroke: AnnotationStroke, raw_doc_coords: bool = False):
-        saved = self._strokes
-        self._strokes = [stroke]
-        try:
-            self._paint_strokes(painter, raw_doc_coords=raw_doc_coords)
-        finally:
-            self._strokes = saved
-
     def paintEvent(self, event: QtGui.QPaintEvent):
         if not self._strokes and self._select_rect is None and not self._selected_indices:
             return
         painter = QtGui.QPainter(self)
+        if not event.rect().isEmpty():
+            painter.setClipRect(event.rect())
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, True)
         if self._strokes:
+            # Cache committed strokes in a HiDPI QImage so active pen movement never
+            # re-allocates or repaints the entire canvas on every stylus/mouse event.
+            active = self._active_stroke
+            has_active = active is not None and self._strokes[-1] is active
+            committed = self._strokes[:-1] if has_active else self._strokes
             dpr = max(1.0, float(self.devicePixelRatioF()))
             w_px = max(1, int(round(self.width() * dpr)))
             h_px = max(1, int(round(self.height() * dpr)))
-            has_active = (
-                self._active_stroke is not None
-                and self._strokes
-                and self._strokes[-1] is self._active_stroke
-            )
-            static_strokes = self._strokes[:-1] if has_active else self._strokes
-            ed = self._find_text_editor() if any(s.doc_locked for s in static_strokes) else None
-            scroll_y = ed.verticalScrollBar().value() if ed is not None else 0
-            key = (
-                len(static_strokes),
-                w_px,
-                h_px,
-                round(dpr, 2),
-                scroll_y,
-                id(static_strokes[-1]) if static_strokes else 0,
-                len(static_strokes[-1].points) if static_strokes else 0,
-            )
-            if self._cache_img is None or self._cache_key != key:
-                buf = QtGui.QImage(w_px, h_px, QtGui.QImage.Format.Format_ARGB32_Premultiplied)
-                buf.setDevicePixelRatio(dpr)
-                buf.fill(QtCore.Qt.GlobalColor.transparent)
-                if static_strokes:
+            if committed:
+                if (
+                    self._stroke_cache_dirty
+                    or self._stroke_cache is None
+                    or self._stroke_cache.width() != w_px
+                    or self._stroke_cache.height() != h_px
+                    or self._cached_stroke_count != len(committed)
+                ):
+                    buf = QtGui.QImage(
+                        w_px, h_px, QtGui.QImage.Format.Format_ARGB32_Premultiplied
+                    )
+                    buf.setDevicePixelRatio(dpr)
+                    buf.fill(QtCore.Qt.GlobalColor.transparent)
                     bp = QtGui.QPainter(buf)
                     bp.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
-                    saved = self._strokes
-                    self._strokes = static_strokes
-                    try:
-                        self._paint_strokes(bp)
-                    finally:
-                        self._strokes = saved
+                    self._paint_strokes(bp, strokes=committed)
                     bp.end()
-                self._cache_img = buf
-                self._cache_key = key
-
-            clip = event.rect()
-            src_rect = QtCore.QRectF(
-                clip.x() * dpr, clip.y() * dpr, clip.width() * dpr, clip.height() * dpr
-            )
-            painter.drawImage(QtCore.QRectF(clip), self._cache_img, src_rect)
-            if has_active and self._active_stroke.tool != "eraser":
-                self._paint_single_stroke(painter, self._active_stroke)
+                    self._stroke_cache = QtGui.QPixmap.fromImage(buf)
+                    self._stroke_cache_dirty = False
+                    self._cached_stroke_count = len(committed)
+                r = event.rect()
+                if not r.isEmpty():
+                    src = QtCore.QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr)
+                    painter.drawPixmap(QtCore.QRectF(r), self._stroke_cache, src)
+                else:
+                    painter.drawPixmap(0, 0, self._stroke_cache)
+            if has_active and active is not None:
+                if not (active.tool == "pen" and not active.doc_locked and self._stroke_cache is not None):
+                    self._paint_strokes(painter, strokes=[active])
 
         # Highlight selected strokes with a clear dashed bounding box
         if self._selected_indices and self._drawing_enabled:
@@ -1196,12 +1281,20 @@ class AnnotationOverlay(QtWidgets.QWidget):
             xs = [p.x() for p in sel_pts]
             ys = [p.y() for p in sel_pts]
             if xs and ys:
-                sel_box = QtCore.QRectF(min(xs) - 6, min(ys) - 6, (max(xs) - min(xs)) + 12, (max(ys) - min(ys)) + 12)
-                painter.setPen(QtGui.QPen(QtGui.QColor("#38bdf8"), 1.8, QtCore.Qt.PenStyle.DashLine))
+                sel_box = QtCore.QRectF(
+                    min(xs) - 6, min(ys) - 6, (max(xs) - min(xs)) + 12, (max(ys) - min(ys)) + 12
+                )
+                painter.setPen(
+                    QtGui.QPen(QtGui.QColor("#38bdf8"), 1.8, QtCore.Qt.PenStyle.DashLine)
+                )
                 painter.setBrush(QtGui.QColor(56, 189, 248, 22))
                 painter.drawRect(sel_box)
 
-        if self._select_rect is not None and self._drawing_enabled and self._select_origin is not None:
+        if (
+            self._select_rect is not None
+            and self._drawing_enabled
+            and self._select_origin is not None
+        ):
             pen_sel = QtGui.QPen(QtGui.QColor("#38bdf8"), 1.5, QtCore.Qt.PenStyle.DashLine)
             painter.setPen(pen_sel)
             painter.setBrush(QtGui.QColor(56, 189, 248, 28))
@@ -1214,7 +1307,11 @@ def get_or_create_overlay(window: QtWidgets.QWidget) -> AnnotationOverlay:
     existing = getattr(window, "annotation_overlay", None)
     if isinstance(existing, AnnotationOverlay):
         return existing
-    target = window.centralWidget() if isinstance(window, QtWidgets.QMainWindow) and window.centralWidget() is not None else window
+    target = (
+        window.centralWidget()
+        if isinstance(window, QtWidgets.QMainWindow) and window.centralWidget() is not None
+        else window
+    )
     overlay = AnnotationOverlay(target)
     setattr(window, "annotation_overlay", overlay)
     return overlay
@@ -1255,7 +1352,11 @@ class GlobalAnnotationShortcutFilter(QtCore.QObject):
             key = event.key()
             mods = event.modifiers()
             if key == QtCore.Qt.Key.Key_F8 and mods == QtCore.Qt.KeyboardModifier.NoModifier:
-                win = obj.window() if isinstance(obj, QtWidgets.QWidget) else QtWidgets.QApplication.activeWindow()
+                win = (
+                    obj.window()
+                    if isinstance(obj, QtWidgets.QWidget)
+                    else QtWidgets.QApplication.activeWindow()
+                )
                 if isinstance(win, QtWidgets.QWidget):
                     overlay = get_or_create_overlay(win)
                     overlay.set_drawing_enabled(not overlay.is_drawing_enabled())
@@ -1281,7 +1382,9 @@ class GlobalAnnotationShortcutFilter(QtCore.QObject):
         return super().eventFilter(obj, event)
 
 
-def install_global_annotation_shortcut(app: Optional[QtWidgets.QApplication] = None) -> Optional[GlobalAnnotationShortcutFilter]:
+def install_global_annotation_shortcut(
+    app: Optional[QtWidgets.QApplication] = None,
+) -> Optional[GlobalAnnotationShortcutFilter]:
     """Install the app-wide F8 annotation toggle once per QApplication."""
     app = app or QtWidgets.QApplication.instance()
     if app is None:
@@ -1293,4 +1396,3 @@ def install_global_annotation_shortcut(app: Optional[QtWidgets.QApplication] = N
     app.installEventFilter(flt)
     setattr(app, "_agymol_annotation_filter", flt)
     return flt
-

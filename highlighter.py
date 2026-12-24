@@ -1,4 +1,3 @@
-# Test comment
 import difflib
 import gzip
 import re
@@ -325,7 +324,6 @@ class AgyHighlighter(QSyntaxHighlighter):
             self.rules.append((QRegularExpression(r"%[^\n]*"), comment_fmt))
 
         elif ext == ".typ":
-            bold_fmt = _fmt(pal["fg"] if "fg" in pal else "#ffffff", bold=True) if "fg" in pal else _fmt("#c586c0", bold=True)
             italic_fmt = _fmt(pal["accent"], italic=True)
             self.rules.append((QRegularExpression(r"^\s*=+[^\n]*"), keyword_fmt))
             self.rules.append((QRegularExpression(r"\*[^*\n]+\*"), accent_fmt))

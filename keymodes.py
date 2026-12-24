@@ -7,6 +7,15 @@ from PyQt6.QtGui import QKeyEvent, QTextCursor
 from PyQt6.QtWidgets import QApplication
 
 
+_MODIFIER_KEYS = (
+    Qt.Key.Key_Shift,
+    Qt.Key.Key_Control,
+    Qt.Key.Key_Alt,
+    Qt.Key.Key_Meta,
+    Qt.Key.Key_AltGr,
+)
+
+
 class KeyModesMixin:
     """Provides Emacs (including rectangle ops) and Vim keybinding handlers."""
 
@@ -27,6 +36,7 @@ class KeyModesMixin:
         # Cancel prefix or mark with Ctrl+G
         if ctrl and key == Qt.Key.Key_G:
             self._prefix_state = ""
+            self._universal_arg = None
             self._mark_pos = None
             cursor = self.textCursor()
             cursor.clearSelection()
@@ -35,6 +45,25 @@ class KeyModesMixin:
             return True
 
         # Handle active prefix states
+        if self._prefix_state:
+            if key in _MODIFIER_KEYS:
+                return True
+        if self._prefix_state == "C-u":
+            if ctrl and key == Qt.Key.Key_U:
+                self._universal_arg = (self._universal_arg or 4) * 4
+                self.status_message.emit(f"C-u {self._universal_arg} -", 2000)
+                return True
+            if not ctrl and not alt and event.text().isdigit():
+                d = int(event.text())
+                if getattr(self, "_u_digits", False):
+                    self._universal_arg = (self._universal_arg or 0) * 10 + d
+                else:
+                    self._universal_arg = d
+                    self._u_digits = True
+                self.status_message.emit(f"C-u {self._universal_arg} -", 2000)
+                return True
+            self._prefix_state = ""
+            self._u_digits = False
         if self._prefix_state == "C-x":
             self._prefix_state = ""
             if ctrl and key == Qt.Key.Key_S:
@@ -48,6 +77,15 @@ class KeyModesMixin:
                 return True
             if ctrl and key == Qt.Key.Key_F:
                 self.open_requested.emit()
+                return True
+            if ctrl and key == Qt.Key.Key_X:
+                self._exchange_point_and_mark()
+                return True
+            if not ctrl and not alt and key == Qt.Key.Key_B:
+                self.switch_buffer_requested.emit()
+                return True
+            if not ctrl and not alt and key == Qt.Key.Key_K:
+                self.kill_buffer_requested.emit()
                 return True
             if not ctrl and not alt and key == Qt.Key.Key_R:
                 self._prefix_state = "C-x r"
@@ -94,6 +132,19 @@ class KeyModesMixin:
             if not ctrl and not alt and key == Qt.Key.Key_G:
                 self.goto_line_requested.emit()
                 return True
+            if not ctrl and not alt and key == Qt.Key.Key_N:
+                self.next_error_requested.emit()
+                return True
+            if not ctrl and not alt and key == Qt.Key.Key_P:
+                self.prev_error_requested.emit()
+                return True
+            return True
+
+        if self._prefix_state == "M-s":
+            self._prefix_state = ""
+            if not ctrl and not alt and key == Qt.Key.Key_O:
+                self.occur_requested.emit()
+                return True
             return True
 
         if self._prefix_state == "C-x r":
@@ -110,11 +161,26 @@ class KeyModesMixin:
             self.status_message.emit("Unknown C-x r command (use k, w, M-w, or y)", 2500)
             return True
 
-        # Start C-x prefix
+        # Start C-x / C-u prefix
         if ctrl and key == Qt.Key.Key_X:
             self._prefix_state = "C-x"
             self.status_message.emit("C-x -", 3000)
             return True
+        if ctrl and key == Qt.Key.Key_U:
+            self._prefix_state = "C-u"
+            self._universal_arg = 4
+            self._u_digits = False
+            self.status_message.emit("C-u 4 -", 2000)
+            return True
+
+        rep = getattr(self, "_universal_arg", None)
+        if rep is not None and key not in _MODIFIER_KEYS:
+            self._universal_arg = None
+            if not ctrl and not alt and event.text() and event.text().isprintable():
+                self.textCursor().insertText(event.text() * max(1, rep))
+                return True
+        else:
+            rep = 1
 
         # Set mark: Ctrl+Space
         if ctrl and key == Qt.Key.Key_Space:
@@ -132,24 +198,30 @@ class KeyModesMixin:
 
         # Character / Line motion: Ctrl+F, Ctrl+B, Ctrl+N, Ctrl+P
         if ctrl and key == Qt.Key.Key_F:
-            self._move_emacs(QTextCursor.MoveOperation.Right)
+            for _ in range(max(1, rep)):
+                self._move_emacs(QTextCursor.MoveOperation.Right)
             return True
         if ctrl and key == Qt.Key.Key_B:
-            self._move_emacs(QTextCursor.MoveOperation.Left)
+            for _ in range(max(1, rep)):
+                self._move_emacs(QTextCursor.MoveOperation.Left)
             return True
         if ctrl and key == Qt.Key.Key_N:
-            self._move_emacs(QTextCursor.MoveOperation.Down)
+            for _ in range(max(1, rep)):
+                self._move_emacs(QTextCursor.MoveOperation.Down)
             return True
         if ctrl and key == Qt.Key.Key_P:
-            self._move_emacs(QTextCursor.MoveOperation.Up)
+            for _ in range(max(1, rep)):
+                self._move_emacs(QTextCursor.MoveOperation.Up)
             return True
 
         # Word motion: Alt+F / Alt+B
         if alt and key == Qt.Key.Key_F:
-            self._move_emacs(QTextCursor.MoveOperation.NextWord)
+            for _ in range(max(1, rep)):
+                self._move_emacs(QTextCursor.MoveOperation.NextWord)
             return True
         if alt and key == Qt.Key.Key_B:
-            self._move_emacs(QTextCursor.MoveOperation.PreviousWord)
+            for _ in range(max(1, rep)):
+                self._move_emacs(QTextCursor.MoveOperation.PreviousWord)
             return True
 
         # Buffer start / end: Alt+< / Alt+>
@@ -231,10 +303,26 @@ class KeyModesMixin:
             self.toggle_comment()
             return True
 
-        # Go to line prefix: Alt+G
+        # Go to line prefix: Alt+G, Search prefix: Alt+S
         if alt and key == Qt.Key.Key_G:
             self._prefix_state = "M-g"
             self.status_message.emit("M-g -", 2000)
+            return True
+        if alt and key == Qt.Key.Key_S:
+            self._prefix_state = "M-s"
+            self.status_message.emit("M-s -", 2000)
+            return True
+        if alt and key == Qt.Key.Key_Q:
+            self._fill_paragraph()
+            return True
+        if alt and key == Qt.Key.Key_U:
+            self._transform_word("upper")
+            return True
+        if alt and key == Qt.Key.Key_L:
+            self._transform_word("lower")
+            return True
+        if alt and key == Qt.Key.Key_C:
+            self._transform_word("cap")
             return True
 
         # Undo: Ctrl+/ or Ctrl+_
@@ -344,12 +432,19 @@ class KeyModesMixin:
         self._mark_pos = None
 
     def _yank(self) -> None:
-        text = self._kill_ring[-1] if self._kill_ring else QApplication.clipboard().text()
+        clip_txt = QApplication.clipboard().text()
+        last_seen = getattr(type(self), "_last_clipboard_seen", "")
+        if clip_txt and clip_txt != last_seen:
+            text = clip_txt
+            type(self)._last_clipboard_seen = clip_txt
+        else:
+            text = self._kill_ring[-1] if self._kill_ring else clip_txt
         if text:
             c = self.textCursor()
             start = c.position()
             c.insertText(text)
             self._last_yank_range = (start, c.position())
+            self._last_yank_rev = self.document().revision()
             self._kill_ring_idx = len(self._kill_ring) - 1
             self._mark_pos = None
 
@@ -357,14 +452,24 @@ class KeyModesMixin:
         if not self._kill_ring or self._last_yank_range is None:
             self.status_message.emit("No previous yank to cycle", 2000)
             return
-        self._kill_ring_idx = (self._kill_ring_idx - 1) % len(self._kill_ring)
-        new_text = self._kill_ring[self._kill_ring_idx]
         start, end = self._last_yank_range
         c = self.textCursor()
+        if (
+            self.document().revision() != getattr(self, "_last_yank_rev", -1)
+            or c.position() != end
+            or start < 0
+            or end > self.document().characterCount()
+        ):
+            self._last_yank_range = None
+            self.status_message.emit("No previous yank to cycle", 2000)
+            return
+        self._kill_ring_idx = (self._kill_ring_idx - 1) % len(self._kill_ring)
+        new_text = self._kill_ring[self._kill_ring_idx]
         c.setPosition(start)
         c.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         c.insertText(new_text)
         self._last_yank_range = (start, c.position())
+        self._last_yank_rev = self.document().revision()
         self.setTextCursor(c)
 
     def _kill_word(self, forward: bool) -> None:
@@ -377,7 +482,26 @@ class KeyModesMixin:
             c.removeSelectedText()
             self.setTextCursor(c)
 
+    def _comment_token(self) -> str:
+        fp = getattr(self, "_file_path", None)
+        ext = fp.suffix.lower() if fp is not None else ""
+        if getattr(self, "_is_tex", False) or ext in {".tex", ".ltx", ".sty", ".cls", ".bib", ".m"}:
+            return "%"
+        if getattr(self, "_is_typst", False) or ext in {
+            ".typ", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp",
+            ".js", ".ts", ".jsx", ".tsx", ".java", ".go", ".cs", ".swift", ".kt",
+        }:
+            return "//"
+        if ext in {".el", ".lisp", ".scm", ".clj"}:
+            return ";"
+        if ext in {".f90", ".f95", ".f03", ".f08"}:
+            return "!"
+        if ext in {".sql", ".lua", ".hs"}:
+            return "--"
+        return "#"
+
     def toggle_comment(self) -> None:
+        tok = self._comment_token()
         c = self.textCursor()
         start_pos = min(c.position(), c.anchor())
         end_pos = max(c.position(), c.anchor())
@@ -388,7 +512,7 @@ class KeyModesMixin:
         all_commented = True
         for b_num in range(start_block, end_block + 1):
             txt = self.document().findBlockByNumber(b_num).text().lstrip()
-            if txt and not txt.startswith("#"):
+            if txt and not txt.startswith(tok):
                 all_commented = False
                 break
 
@@ -396,15 +520,82 @@ class KeyModesMixin:
             block = self.document().findBlockByNumber(b_num)
             bc = QTextCursor(block)
             if all_commented:
-                idx = block.text().find("#")
+                idx = block.text().find(tok)
                 if idx != -1:
                     bc.setPosition(block.position() + idx)
-                    remove_len = 2 if block.text()[idx : idx + 2] == "# " else 1
+                    tlen = len(tok)
+                    remove_len = tlen + 1 if block.text()[idx : idx + tlen + 1] == f"{tok} " else tlen
                     bc.setPosition(block.position() + idx + remove_len, QTextCursor.MoveMode.KeepAnchor)
                     bc.removeSelectedText()
             else:
-                bc.insertText("# ")
+                bc.insertText(f"{tok} ")
         c.endEditBlock()
+
+    def _exchange_point_and_mark(self) -> None:
+        if self._mark_pos is None:
+            self.status_message.emit("No mark set", 1500)
+            return
+        cur = self.textCursor().position()
+        target = max(0, min(self._mark_pos, self.document().characterCount() - 1))
+        self._mark_pos = cur
+        c = self.textCursor()
+        c.setPosition(target)
+        self.setTextCursor(c)
+
+    def _transform_word(self, mode: str) -> None:
+        c = self.textCursor()
+        c.movePosition(QTextCursor.MoveOperation.NextWord, QTextCursor.MoveMode.KeepAnchor)
+        w = c.selectedText()
+        if not w:
+            return
+        if mode == "upper":
+            nw = w.upper()
+        elif mode == "lower":
+            nw = w.lower()
+        else:
+            nw = w.capitalize()
+        c.insertText(nw)
+        self.setTextCursor(c)
+
+    def _fill_paragraph(self, width: int = 80) -> None:
+        import textwrap
+
+        c = self.textCursor()
+        doc = self.document()
+        cur_bn = c.blockNumber()
+        total = doc.blockCount()
+        start_bn = cur_bn
+        while start_bn > 0 and doc.findBlockByNumber(start_bn - 1).text().strip():
+            start_bn -= 1
+        end_bn = cur_bn
+        while end_bn + 1 < total and doc.findBlockByNumber(end_bn + 1).text().strip():
+            end_bn += 1
+        lines = [doc.findBlockByNumber(i).text() for i in range(start_bn, end_bn + 1)]
+        if not any(ln.strip() for ln in lines):
+            return
+        first_s = lines[0].lstrip()
+        tok = self._comment_token() if hasattr(self, "_comment_token") else "#"
+        prefix = f"{tok} " if first_s.startswith(tok) else ""
+        if prefix:
+            cleaned = [ln.lstrip()[len(tok):].lstrip() if ln.lstrip().startswith(tok) else ln.strip() for ln in lines]
+        else:
+            cleaned = [ln.strip() for ln in lines]
+        body = " ".join(x for x in cleaned if x)
+        wrapped = textwrap.fill(
+            body,
+            width=max(20, width - len(prefix)),
+            initial_indent=prefix,
+            subsequent_indent=prefix,
+        )
+        b0 = doc.findBlockByNumber(start_bn)
+        b1 = doc.findBlockByNumber(end_bn)
+        ec = QTextCursor(b0)
+        ec.setPosition(b0.position())
+        ec.setPosition(b1.position() + len(b1.text()), QTextCursor.MoveMode.KeepAnchor)
+        ec.beginEditBlock()
+        ec.insertText(wrapped)
+        ec.endEditBlock()
+        self.setTextCursor(ec)
 
     def _transpose_chars(self) -> None:
         c = self.textCursor()
@@ -572,6 +763,8 @@ class KeyModesMixin:
                                 tc.setPosition(blk.position() + min(col, len(blk.text())))
                                 tc.insertText(inserted)
                         c.endEditBlock()
+
+            c.endEditBlock()
             self._vim_state = "NORMAL"
             self._vim_pending = ""
             self._vim_cmd = ""
@@ -741,16 +934,18 @@ class KeyModesMixin:
 
         # NORMAL mode pending two-key commands (dd, yy, gg, gcc, q<reg>, @<reg>, C-w w)
         if self._vim_pending:
+            if key in _MODIFIER_KEYS:
+                return True
             pending = self._vim_pending
             self._vim_pending = ""
             if pending == "C-w" and text == "w":
                 self.next_pane_requested.emit()
                 return True
             if pending == "C-w" and text == "v":
-                self.split_right_requested.emit()
+                self.split_v_requested.emit()
                 return True
             if pending == "C-w" and text == "s":
-                self.split_below_requested.emit()
+                self.split_h_requested.emit()
                 return True
             if pending == "C-w" and text in ("c", "q"):
                 self.close_current_pane_requested.emit()
@@ -796,7 +991,7 @@ class KeyModesMixin:
                     while pos < n and line_txt[pos].isspace():
                         pos += 1
                     c.setPosition(c.block().position() + pos, QTextCursor.MoveMode.KeepAnchor)
-                self._vim_reg = c.selectedText()
+                self._vim_register = c.selectedText().replace("\u2029", "\n")
                 self._vim_reg_is_line = False
                 c.removeSelectedText()
                 self.setTextCursor(c)
@@ -910,14 +1105,6 @@ class KeyModesMixin:
             return True
 
         # Visual modes
-        if text == "D":
-            c = self.textCursor()
-            c.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
-            self._vim_reg = c.selectedText()
-            self._vim_reg_is_line = False
-            c.removeSelectedText()
-            self.setTextCursor(c)
-            return True
         if text == "v":
             self._vim_state = "VISUAL"
             self.status_message.emit("-- VISUAL --", 2000)

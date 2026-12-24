@@ -57,10 +57,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from chem_tools import ChemToolsMixin
+from chem_tools import ChemToolsMixin, _terminate_process_tree
 from codeeditor import CodeEditor, THEMES
 from collab_client import CollabClient
 from collab_dialogs import CollabDialogsMixin
+from collab_runtime import CollabRuntimeMixin
+from companion_bridge import CompanionBridgeMixin
 from command_palette import CommandPaletteDialog, extract_document_symbols
 from editor_widgets import EditorPane, FindBar, Minibuffer
 from highlighter import AgyHighlighter
@@ -96,11 +98,13 @@ def _is_ctrl_enter_event(event, platform_name: str | None = None) -> bool:
 class MainWindow(
     QMainWindow,
     ChemToolsMixin,
+    CompanionBridgeMixin,
     LivePreviewMixin,
     TexToolsMixin,
     TexProMixin,
     ThemeManagerMixin,
     CollabDialogsMixin,
+    CollabRuntimeMixin,
 ):
     _offline_presence_ready = pyqtSignal(str, list)
     """Main application window for AgyEditor."""
@@ -158,6 +162,7 @@ class MainWindow(
         self.qm_nav.open_sibling_requested.connect(lambda p: self.open_file(p))
         self.qm_nav.open_agymolden_requested.connect(self.open_calculation_in_agymolden)
         self.qm_nav.open_step_xyz_requested.connect(self._open_xyz_text_in_agymolden)
+        self.qm_nav.focus_agymolden_requested.connect(self.focus_in_agymolden)
         self.qm_nav.summary_requested.connect(self.chem_output_summary)
         self.qm_nav.extract_xyz_requested.connect(self.chem_extract_geometry)
         self.qm_nav.hide()
@@ -413,44 +418,12 @@ class MainWindow(
             if p.exists():
                 self.open_file(str(p), line=getattr(self, "_session_line", None))
 
-    def _start_companion_ipc(self) -> None:
-        """Listen for companion IPC messages (e.g. from AgyMolden) to open files in this window."""
-        server_name = "agemacs_companion_ipc"
-        QLocalServer.removeServer(server_name)
-        self._companion_server = QLocalServer(self)
-        self._companion_server.newConnection.connect(self._on_companion_connection)
-        self._companion_server.listen(server_name)
+        try:
+            from emacs_ext import load_user_init
 
-    def _on_companion_connection(self) -> None:
-        while self._companion_server.hasPendingConnections():
-            sock = self._companion_server.nextPendingConnection()
-            if sock is None:
-                continue
-            sock.waitForReadyRead(1000)
-            raw = bytes(sock.readAll()).decode("utf-8", errors="ignore").strip()
-            sock.disconnectFromServer()
-            if not raw:
-                continue
-            try:
-                msg = json.loads(raw)
-            except Exception:
-                msg = {"action": "open", "files": [raw]}
-            if msg.get("action") == "open":
-                files = msg.get("files") or ([msg["file"]] if msg.get("file") else [])
-                target_line = msg.get("line")
-                opened = []
-                for idx, f in enumerate(files):
-                    p = Path(f)
-                    if p.is_file():
-                        self.open_file(str(p), line=target_line if idx == 0 else None)
-                        opened.append(p.name)
-                if opened:
-                    self.statusBar().showMessage(
-                        f"Opened from companion: {', '.join(opened)}", 3000
-                    )
-                self.showNormal()
-                self.raise_()
-                self.activateWindow()
+            load_user_init(self)
+        except Exception:
+            pass
 
     def _setup_menus(self) -> None:
         menu_bar = self.menuBar()
@@ -467,6 +440,10 @@ class MainWindow(
         self.act_open.setShortcut(QKeySequence("Ctrl+O"))
         self.act_open.triggered.connect(self.open_file_dialog)
         file_menu.addAction(self.act_open)
+
+        act_open_ssh = QAction("Open Remote File via &SSH (/ssh:...)...", self)
+        act_open_ssh.triggered.connect(self.open_remote_ssh_dialog)
+        file_menu.addAction(act_open_ssh)
 
         self.act_quick_open = QAction("&Quick Open / Find File...", self)
         self.act_quick_open.setShortcut(QKeySequence("Ctrl+P"))
@@ -722,6 +699,10 @@ class MainWindow(
             scale_menu.addAction(act_sc)
             self._ui_scale_actions[pct] = act_sc
 
+        act_split_sync = QAction("Split &Synchronized View of Buffer", self)
+        act_split_sync.triggered.connect(lambda: self.clone_buffer_in_split())
+        view_menu.addAction(act_split_sync)
+
         act_keybindings = QAction("&Keybindings Map...", self)
         act_keybindings.triggered.connect(self.open_keybindings_dialog)
         view_menu.addAction(act_keybindings)
@@ -847,6 +828,9 @@ class MainWindow(
         act_snap_cmp = QAction("&Compare with Snapshot (latexdiff / diff)...", self)
         act_snap_cmp.triggered.connect(self.compare_tex_snapshot)
         snap_menu.addAction(act_snap_cmp)
+        act_snap_pdf = QAction("Compile &latexdiff PDF vs Snapshot...", self)
+        act_snap_pdf.triggered.connect(self.compile_latexdiff_pdf)
+        snap_menu.addAction(act_snap_pdf)
         snap_menu.addSeparator()
         act_tc_add = QAction("Mark Selection as \\&added{...}", self)
         act_tc_add.triggered.connect(self.tex_track_insert)
@@ -860,6 +844,9 @@ class MainWindow(
         act_tc_rej = QAction("&Reject All Tracked Changes", self)
         act_tc_rej.triggered.connect(self.tex_reject_all_changes)
         snap_menu.addAction(act_tc_rej)
+        act_tc_rev = QAction("Re&view Tracked Changes (Step-by-Step)...", self)
+        act_tc_rev.triggered.connect(self.tex_review_track_changes)
+        snap_menu.addAction(act_tc_rev)
 
         act_build_dir = QAction("Use Isolated .&build/ Output Directory", self)
         act_build_dir.setCheckable(True)
@@ -1063,6 +1050,19 @@ class MainWindow(
         self.act_typst_auto_watch.setShortcut(QKeySequence("Ctrl+Alt+Shift+T"))
         self.act_typst_auto_watch.toggled.connect(self.toggle_typst_auto_watch)
         lsp_typst_menu.addAction(self.act_typst_auto_watch)
+
+        act_edit_init = QAction("Edit User Init Script (&init.py)", self)
+        act_edit_init.triggered.connect(self.edit_user_init_script)
+        tools_menu.addAction(act_edit_init)
+        act_reload_init = QAction("&Reload init.py", self)
+        act_reload_init.triggered.connect(self.reload_user_init_script)
+        tools_menu.addAction(act_reload_init)
+        act_occur = QAction("&Occur — Filter Lines (M-s o)...", self)
+        act_occur.triggered.connect(self.show_occur_dialog)
+        tools_menu.addAction(act_occur)
+        act_next_err = QAction("Next &Error / Diagnostic (M-g n)", self)
+        act_next_err.triggered.connect(self.next_error)
+        tools_menu.addAction(act_next_err)
 
         tools_menu.addSeparator()
 
@@ -2157,7 +2157,7 @@ class MainWindow(
         self.agymolden_button.setFlat(True)
         self.agymolden_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.agymolden_button.setToolTip(
-            "Open current calculation/structure in AgyMolden (Ctrl+Shift+M)"
+            "Open current calculation/structure in AgyMolden"
         )
         self.agymolden_button.clicked.connect(
             lambda: self.open_calculation_in_agymolden() or self.open_in_agymolden()
@@ -2269,6 +2269,18 @@ class MainWindow(
         )
         ed.replace_requested.connect(lambda: self.find_bar.open_and_focus(replace=True))
         ed.goto_line_requested.connect(self.goto_line_dialog)
+        if hasattr(ed, "switch_buffer_requested"):
+            ed.switch_buffer_requested.connect(self.switch_buffer_dialog)
+        if hasattr(ed, "kill_buffer_requested"):
+            ed.kill_buffer_requested.connect(
+                lambda: self.close_tab(self._active_pane().tab_bar.currentIndex())
+            )
+        if hasattr(ed, "next_error_requested"):
+            ed.next_error_requested.connect(self.next_error)
+        if hasattr(ed, "prev_error_requested"):
+            ed.prev_error_requested.connect(self.prev_error)
+        if hasattr(ed, "occur_requested"):
+            ed.occur_requested.connect(self.show_occur_dialog)
         ed.split_h_requested.connect(lambda: self.split_pane(Qt.Orientation.Vertical))
         ed.split_v_requested.connect(lambda: self.split_pane(Qt.Orientation.Horizontal))
         ed.next_pane_requested.connect(self.focus_next_pane)
@@ -2616,6 +2628,104 @@ class MainWindow(
                 sizes.append(0)
         self.splitter.setSizes(sizes)
 
+    def clone_buffer_in_split(self, orientation: Qt.Orientation = Qt.Orientation.Horizontal) -> None:
+        """Open a synchronized second view sharing the active editor's QTextDocument."""
+        src_ed = self.editor
+        src_doc = src_ed.document()
+        src_fp = getattr(src_ed, "_file_path", None)
+        self.split_pane(orientation)
+        new_ed = self.editor
+        if new_ed is not src_ed:
+            new_ed.setDocument(src_doc)
+            new_ed._file_path = src_fp
+            new_ed._is_tex = getattr(src_ed, "_is_tex", False)
+            new_ed._is_typst = getattr(src_ed, "_is_typst", False)
+            if hasattr(new_ed, "highlighter") and src_fp is not None:
+                new_ed.highlighter.set_extension(src_fp.suffix)
+            self.statusBar().showMessage("Opened synchronized buffer view", 2500)
+
+    def show_occur_dialog(self) -> None:
+        from emacs_ext import OccurDialog
+
+        dlg = OccurDialog(self.editor, self)
+        self._occur_dialog = dlg
+        dlg.show()
+
+    def _step_error(self, delta: int) -> None:
+        if hasattr(self, "tex_log_list") and self.tex_log_list.count() > 0:
+            cur = self.tex_log_list.currentRow()
+            nxt = (cur + delta) % self.tex_log_list.count() if cur >= 0 else 0
+            self.tex_log_list.setCurrentRow(nxt)
+            it = self.tex_log_list.item(nxt)
+            if it is not None:
+                self._jump_to_tex_error(it)
+            return
+        diags = getattr(self.editor, "_lsp_diagnostics", None) or []
+        if diags:
+            idx = (getattr(self, "_last_diag_idx", -1) + delta) % len(diags)
+            self._last_diag_idx = idx
+            d = diags[idx]
+            ln = int(d.get("line", 1))
+            self.editor.goto_line(ln)
+            self.statusBar().showMessage(str(d.get("message", ""))[:120], 4000)
+            return
+        self.statusBar().showMessage("No errors or diagnostics to jump to", 2000)
+
+    def next_error(self) -> None:
+        self._step_error(1)
+
+    def prev_error(self) -> None:
+        self._step_error(-1)
+
+    def open_remote_ssh_dialog(self) -> None:
+        from remote_tramp import list_tramp_suggestions, parse_tramp_path, upsert_shared_remote_from_tramp
+
+        suggestions = list_tramp_suggestions()
+        if suggestions:
+            raw, ok = QInputDialog.getItem(
+                self,
+                "Open Remote File via SSH",
+                "Select a shared cluster/host or enter /ssh:user@host:/path:",
+                suggestions,
+                0,
+                True,
+            )
+        else:
+            raw, ok = QInputDialog.getText(
+                self,
+                "Open Remote File via SSH",
+                "Enter /ssh:user@host:/path/to/file:",
+                text="/ssh:",
+            )
+        if ok and raw.strip():
+            spec = parse_tramp_path(raw.strip())
+            if spec is not None:
+                try:
+                    upsert_shared_remote_from_tramp(spec)
+                except Exception:
+                    pass
+            self.open_file(raw.strip())
+
+    def edit_user_init_script(self) -> None:
+        from emacs_ext import default_init_path
+
+        p = default_init_path()
+        if not p.exists():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(
+                '"""User init.py for agemacs."""\n'
+                "# Example:\n"
+                "# agemacs.register_command('Say Hello', lambda: agemacs.status('Hello from init.py!'))\n",
+                encoding="utf-8",
+            )
+        self.open_file(str(p))
+
+    def reload_user_init_script(self) -> None:
+        from emacs_ext import load_user_init
+
+        _ok, msg = load_user_init(self)
+        self.statusBar().showMessage(msg, 3500)
+
     def split_pane(self, orientation: Qt.Orientation) -> None:
         cur_ed = (
             self.editor
@@ -2917,6 +3027,23 @@ class MainWindow(
             else (fw if fw in self.panes else self.panes[-1])
         )
         cur_pane = self._pane_for_editor(cur_ed)
+        if cur_pane is not None:
+            dirty_in_pane = [
+                ed for ed in cur_pane.editors() if ed.document().isModified()
+            ]
+            if dirty_in_pane:
+                names = ", ".join(
+                    (ed._file_path.name if getattr(ed, "_file_path", None) else "Untitled")
+                    for ed in dirty_in_pane[:5]
+                )
+                reply = QMessageBox.question(
+                    self,
+                    "Unsaved Changes",
+                    f"Close pane and discard unsaved changes in: {names}?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return
         self.panes.remove(cur_ed)
         if cur_pane is not None:
             cur_pane.setParent(None)
@@ -3046,7 +3173,13 @@ class MainWindow(
             return
         if not self.editor.document().isModified():
             return
-        self.tex_compile_and_view(_from_auto=True)
+        self._suppress_save_auto_compile = True
+        try:
+            saved = self.save_file()
+        finally:
+            self._suppress_save_auto_compile = False
+        if saved:
+            self.tex_compile_and_view(_from_auto=True)
 
     def _on_auto_compile_toggled(self, checked: bool) -> None:
         checked = bool(checked)
@@ -3380,17 +3513,31 @@ class MainWindow(
                 return True
             mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
             key = event.key()
-            if mods == Qt.KeyboardModifier.ControlModifier and key in (
-                Qt.Key.Key_Left,
-                Qt.Key.Key_Right,
-                Qt.Key.Key_Up,
-                Qt.Key.Key_Down,
-                Qt.Key.Key_Tab,
+            in_terminal = False
+            w_cur = obj if isinstance(obj, QWidget) else None
+            while w_cur is not None:
+                if w_cur.__class__.__name__ in ("TerminalPane", "_PtyConsole"):
+                    in_terminal = True
+                    break
+                w_cur = w_cur.parentWidget()
+            allow_ctrl_arrow = (
+                is_own_window
+                and not in_terminal
+                and not isinstance(obj, QLineEdit)
+                and not (isinstance(obj, CodeEditor) and obj.mode == "standard")
+            )
+            if mods == Qt.KeyboardModifier.ControlModifier and (
+                key == Qt.Key.Key_Tab
+                or (
+                    allow_ctrl_arrow
+                    and key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down)
+                )
             ):
                 event.accept()
                 return True
             if isinstance(obj, CodeEditor):
                 if obj.mode == "emacs":
+                    mods_no_shift = mods & ~Qt.KeyboardModifier.ShiftModifier
                     if mods == Qt.KeyboardModifier.ControlModifier and key in (
                         Qt.Key.Key_A,
                         Qt.Key.Key_B,
@@ -3399,6 +3546,7 @@ class MainWindow(
                         Qt.Key.Key_F,
                         Qt.Key.Key_G,
                         Qt.Key.Key_H,
+                        Qt.Key.Key_J,
                         Qt.Key.Key_K,
                         Qt.Key.Key_L,
                         Qt.Key.Key_N,
@@ -3407,6 +3555,7 @@ class MainWindow(
                         Qt.Key.Key_R,
                         Qt.Key.Key_S,
                         Qt.Key.Key_T,
+                        Qt.Key.Key_U,
                         Qt.Key.Key_V,
                         Qt.Key.Key_W,
                         Qt.Key.Key_X,
@@ -3417,7 +3566,10 @@ class MainWindow(
                     ):
                         event.accept()
                         return True
-                    if mods == Qt.KeyboardModifier.AltModifier and key in (
+                    if mods_no_shift == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_Underscore:
+                        event.accept()
+                        return True
+                    if mods_no_shift == Qt.KeyboardModifier.AltModifier and key in (
                         Qt.Key.Key_B,
                         Qt.Key.Key_D,
                         Qt.Key.Key_F,
@@ -3427,9 +3579,11 @@ class MainWindow(
                         Qt.Key.Key_G,
                         Qt.Key.Key_Q,
                         Qt.Key.Key_M,
+                        Qt.Key.Key_S,
                         Qt.Key.Key_U,
                         Qt.Key.Key_L,
                         Qt.Key.Key_C,
+                        Qt.Key.Key_Semicolon,
                         Qt.Key.Key_Less,
                         Qt.Key.Key_Greater,
                         Qt.Key.Key_Percent,
@@ -3477,18 +3631,32 @@ class MainWindow(
                     self.focus_next_pane()
                     return True
             if mods == Qt.KeyboardModifier.ControlModifier:
-                if key == Qt.Key.Key_Left:
-                    self.resize_active_pane(40, Qt.Orientation.Horizontal)
-                    return True
-                if key == Qt.Key.Key_Right:
-                    self.resize_active_pane(-40, Qt.Orientation.Horizontal)
-                    return True
-                if key == Qt.Key.Key_Up:
-                    self.resize_active_pane(40, Qt.Orientation.Vertical)
-                    return True
-                if key == Qt.Key.Key_Down:
-                    self.resize_active_pane(-40, Qt.Orientation.Vertical)
-                    return True
+                in_term_kp = False
+                w_kp = obj if isinstance(obj, QWidget) else None
+                while w_kp is not None:
+                    if w_kp.__class__.__name__ in ("TerminalPane", "_PtyConsole"):
+                        in_term_kp = True
+                        break
+                    w_kp = w_kp.parentWidget()
+                allow_kp_arrow = (
+                    is_own_window
+                    and not in_term_kp
+                    and not isinstance(obj, QLineEdit)
+                    and not (isinstance(obj, CodeEditor) and obj.mode == "standard")
+                )
+                if allow_kp_arrow:
+                    if key == Qt.Key.Key_Left:
+                        self.resize_active_pane(40, Qt.Orientation.Horizontal)
+                        return True
+                    if key == Qt.Key.Key_Right:
+                        self.resize_active_pane(-40, Qt.Orientation.Horizontal)
+                        return True
+                    if key == Qt.Key.Key_Up:
+                        self.resize_active_pane(40, Qt.Orientation.Vertical)
+                        return True
+                    if key == Qt.Key.Key_Down:
+                        self.resize_active_pane(-40, Qt.Orientation.Vertical)
+                        return True
                 if key == Qt.Key.Key_Tab:
                     self.next_tab()
                     return True
@@ -3583,6 +3751,10 @@ class MainWindow(
             seen.add(id(act))
             label = act.text().replace("&", "").strip()
             commands.append((label, act.shortcut().toString(), "Menu", act.trigger))
+        api = getattr(self, "_user_api", None)
+        if api is not None:
+            for cmd in api.commands:
+                commands.append(cmd)
         dlg = CommandPaletteDialog(
             commands,
             self,
@@ -3614,6 +3786,10 @@ class MainWindow(
         if not commands:
             self.statusBar().showMessage("No symbols or headings found in buffer", 2500)
             return
+        api = getattr(self, "_user_api", None)
+        if api is not None:
+            for cmd in api.commands:
+                commands.append(cmd)
         dlg = CommandPaletteDialog(
             commands,
             self,
@@ -5054,6 +5230,20 @@ class MainWindow(
             self.open_file(path)
 
     def open_file(self, path: str, line: int | None = None) -> None:
+        from remote_tramp import is_tramp_path, parse_tramp_path, fetch_remote_file
+
+        tramp_spec = None
+        if is_tramp_path(str(path)):
+            tramp_spec = parse_tramp_path(str(path))
+            if tramp_spec is None:
+                QMessageBox.warning(self, "SSH / Tramp", f"Invalid /ssh: path:\n{path}")
+                return
+            ok_fetch, local_p, msg_fetch = fetch_remote_file(tramp_spec)
+            if not ok_fetch or local_p is None:
+                QMessageBox.warning(self, "SSH / Tramp Fetch Failed", msg_fetch)
+                return
+            path = str(local_p)
+            self.statusBar().showMessage(msg_fetch, 3500)
         p = Path(path)
         pane = self._active_pane()
         resolved = p.resolve() if p.exists() else p
@@ -5074,7 +5264,7 @@ class MainWindow(
                 return
 
         try:
-            text = p.read_text(encoding="utf-8") if p.exists() else ""
+            text = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
         except OSError as exc:
             QMessageBox.critical(self, "Error", f"Could not open file:\n{exc}")
             return
@@ -5105,6 +5295,9 @@ class MainWindow(
 
         self.editor.setPlainText(text)
         self.current_file = p
+        self.editor._tramp_spec = tramp_spec
+        if getattr(self, "_user_api", None) is not None:
+            self._user_api.run_hook("open", p)
         large_file = p.exists() and p.stat().st_size > 5 * 1024 * 1024
         if hasattr(self.editor, "highlighter"):
             if large_file:
@@ -5261,7 +5454,11 @@ class MainWindow(
         self.statusBar().showMessage(f"Reloaded {self.current_file.name} from disk", 3000)
 
     def _reload_from_disk(self, p: Path) -> None:
-        new_text = p.read_text(encoding="utf-8")
+        try:
+            new_text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            self.statusBar().showMessage(f"Could not reload {p.name}: {exc}", 3000)
+            return
         pos = self.editor.textCursor().position()
         vpos = self.editor.verticalScrollBar().value()
         self.editor.setPlainText(new_text)
@@ -5300,7 +5497,7 @@ class MainWindow(
         if not other:
             return
         try:
-            other_lines = Path(other).read_text(encoding="utf-8").splitlines()
+            other_lines = Path(other).read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError as exc:
             QMessageBox.critical(self, "Error", f"Could not read file:\n{exc}")
             return
@@ -5353,7 +5550,26 @@ class MainWindow(
                 return True
         self._saving_self = True
         try:
-            self.current_file.write_text(self.editor.toPlainText(), encoding="utf-8")
+            st_mode = self.current_file.stat().st_mode if self.current_file.exists() else None
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".agemacs_save_", dir=str(self.current_file.parent)
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                    handle.write(self.editor.toPlainText())
+                if st_mode is not None:
+                    try:
+                        os.chmod(tmp_path, st_mode)
+                    except OSError:
+                        pass
+                os.replace(tmp_path, self.current_file)
+            except Exception:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
         except OSError as exc:
             self._saving_self = False
             QMessageBox.critical(self, "Error", f"Could not save file:\n{exc}")
@@ -5363,11 +5579,22 @@ class MainWindow(
         self.editor.document().setModified(False)
         self._update_title()
         self.statusBar().showMessage(f"Saved {self.current_file.name}", 2500)
+        tramp_spec = getattr(self.editor, "_tramp_spec", None)
+        if tramp_spec is not None:
+            from remote_tramp import push_remote_file
+
+            ok_push, msg_push = push_remote_file(tramp_spec, self.current_file)
+            self.statusBar().showMessage(msg_push if ok_push else f"SSH push failed: {msg_push}", 4000)
+        if getattr(self, "_user_api", None) is not None:
+            self._user_api.run_hook("save", self.current_file)
+        if getattr(self, "_live_agymol_link", False) and self.current_file.suffix.lower() in (".xyz", ".inp", ".gjf", ".com"):
+            self.send_agymolden_ipc({"action": "open", "file": str(self.current_file.resolve())})
         rel = self._project_rel(self.current_file)
         if rel:
             self.project_sync.upload_now(rel)
         if (
             self.act_auto_compile.isChecked()
+            and not getattr(self, "_suppress_save_auto_compile", False)
             and self.current_file.suffix.lower() == ".tex"
         ):
             self.tex_compile_and_view(_from_auto=True)
@@ -5403,6 +5630,14 @@ class MainWindow(
         if ok:
             self._sync_typst_watch_for_file(self.current_file)
             self._lsp_open_buffer(self.editor, self.current_file)
+            if self.collab.is_connected():
+                self._save_collab_prefs(
+                    getattr(self, "_last_collab_host", ""),
+                    self.collab.room,
+                    self.collab.username,
+                    has_token=bool(getattr(self.collab, "auth_token", "")),
+                )
+                self._update_shared_doc_banner()
         return ok
 
     def _run_in_terminal_or_open(
@@ -5424,6 +5659,7 @@ class MainWindow(
             resolved = path.resolve()
         except OSError:
             resolved = path
+        from collab_credentials import load_collab_token
         from collab_project import find_project_root, load_state
 
         root = find_project_root(resolved)
@@ -5435,23 +5671,37 @@ class MainWindow(
                 rel = resolved.relative_to(root.resolve()).as_posix()
             except ValueError:
                 rel = resolved.name
+            room = f"{proj_id}/{rel}"
+            tok = load_collab_token(server, scope=room) or load_collab_token(server, scope=proj_id)
             return {
                 "kind": "project",
                 "root": root,
                 "project": proj_id,
                 "server": server,
-                "room": f"{proj_id}/{rel}",
+                "room": room,
+                "user": str(state.get("user") or ""),
+                "token": tok,
+                "has_token": bool(tok),
                 "state": state,
             }
         links = getattr(self, "_collab_file_links", {})
         link = links.get(str(resolved)) or links.get(str(path))
         if isinstance(link, dict) and (link.get("server") or link.get("room")):
+            from collab_credentials import normalize_server_origin
+
+            raw_server = str(link.get("server") or "")
+            server = normalize_server_origin(raw_server) or raw_server
+            room = str(link.get("room") or "")
+            tok = load_collab_token(server, scope=room)
             return {
                 "kind": "file",
                 "root": resolved.parent,
-                "project": link.get("project") or link.get("room") or resolved.name,
-                "server": link.get("server", ""),
-                "room": link.get("room", ""),
+                "project": link.get("project") or room or resolved.name,
+                "server": server,
+                "room": room,
+                "user": str(link.get("user") or ""),
+                "token": tok,
+                "has_token": bool(tok),
                 "state": {},
             }
         return None
@@ -5607,7 +5857,8 @@ class MainWindow(
         if not server:
             self.collab_one_click_join()
             return
-        user = self._collab_user()
+        user = info.get("user") or self._collab_user()
+        tok = info.get("token") or ""
         if info["kind"] == "project":
             self._collab_project = {
                 "id": info["project"],
@@ -5615,12 +5866,27 @@ class MainWindow(
                 "server": server,
                 "invite_base": server,
             }
-            self.project_sync.start(server, info["project"], info["root"], user)
-            self._connect_collab_with(server, info["room"], user)
+            self.project_sync.start(server, info["project"], info["root"], user, token=tok)
+            rel = self._project_rel(self.current_file)
+            if rel:
+                self._collab_followed_rel = rel
+                self.collab.path = rel
+                self.project_sync.live_paths.add(rel)
+            target = f"{server.rstrip('/')}/{info['room']}" if CollabClient.is_ws_target(server) else server
+            self._active_collab_invite = target if CollabClient.is_ws_target(server) else f"{server.rstrip('/')}/{info['room']}"
+            self._connect_collab_with(target, info["room"], user, token=tok)
         else:
-            self._connect_collab_with(
-                server, info["room"] or self.current_file.name, user
-            )
+            room = info["room"] or (self.current_file.name if self.current_file else "paper")
+            if CollabClient.is_ws_target(server):
+                from urllib.parse import urlparse
+
+                parsed_srv = urlparse(server)
+                target = server if parsed_srv.path.strip("/") else f"{server.rstrip('/')}/{room.lstrip('/')}"
+            else:
+                target = server
+            self._active_collab_invite = target if CollabClient.is_ws_target(server) else f"{server.rstrip('/')}/{room.lstrip('/')}"
+            self._connect_collab_with(target, room, user, token=tok)
+        self._sync_collab_menu_state()
         self._update_shared_doc_banner()
 
     def toggle_live_region_compile(self, checked: bool) -> None:
@@ -5683,972 +5949,13 @@ class MainWindow(
             ".dtx",
         ):
             if self.editor.document().isModified():
-                self.save_file()
-            self.tex_compile_and_view(_from_auto=True)
-
-    def toggle_auto_push_on_compile(self, checked: bool, remember: bool = True) -> None:
-        self._auto_push_on_compile = bool(checked)
-        if hasattr(self, "act_auto_push_compile"):
-            self.act_auto_push_compile.setChecked(self._auto_push_on_compile)
-        if remember:
-            self._save_pref("auto_push_on_compile", self._auto_push_on_compile)
-        self.statusBar().showMessage(
-            f"Auto-push shared project on compile {'enabled' if self._auto_push_on_compile else 'disabled'}",
-            2500,
-        )
-
-    def _maybe_auto_push_after_compile(self) -> None:
-        """If enabled, push changed files in a shared project after a clean LaTeX compile."""
-        if not getattr(self, "_auto_push_on_compile", True):
-            return
-        info = self._shared_info_for_path(self.current_file)
-        if info is None or info["kind"] != "project":
-            return
-        if not self._unpushed_local_changes():
-            return
-        if self.project_sync.is_active():
-            self.project_sync.push_local_changes()
-            self._update_shared_doc_banner()
-            self.statusBar().showMessage(
-                "Compiled & auto-pushed changes to shared project", 4000
-            )
-        else:
-            self.collab_push_current_shared()
-
-    def collab_push_current_shared(self) -> None:
-        """Save and push local changes for the current shared project to prevent conflicts."""
-        if self.current_file is not None and not self.save_file():
-            return
-        proj = getattr(self, "_collab_project", None)
-        if proj and proj.get("root"):
-            from collab_project import load_state
-
-            st = load_state(proj["root"])
-            if st.get("mode") == "review" and st.get("owner") and self._collab_user() != st.get("owner"):
-                self.collab_submit_push_request()
-                return
-        if self.project_sync.is_active():
-            self.project_sync.push_local_changes()
-            self._update_shared_doc_banner()
-            self.statusBar().showMessage("Pushed local changes to shared project", 4000)
-            return
-        info = self._shared_info_for_path(self.current_file)
-        if info is not None:
-            self.collab_join_current_shared()
-
-            def _finish_push() -> None:
-                if self.project_sync.is_active():
-                    self.project_sync.push_local_changes()
-                    self._update_shared_doc_banner()
-
-            QTimer.singleShot(1200, _finish_push)
-            self.statusBar().showMessage(
-                "Joining shared project to push local changes...", 4000
-            )
-
-    def _save_collab_prefs(self, host_port: str, room: str, user: str) -> None:
-        self._last_collab_host = host_port
-        self._last_collab_room = room
-        self._last_collab_user = user
-        if self.current_file is not None:
-            try:
-                key = str(self.current_file.resolve())
-            except OSError:
-                key = str(self.current_file)
-            links = getattr(self, "_collab_file_links", {})
-            links[key] = {
-                "server": host_port,
-                "room": room,
-                "project": (self._collab_project or {}).get("id", "")
-                if getattr(self, "_collab_project", None)
-                else "",
-            }
-            self._collab_file_links = links
-        try:
-            p = self._prefs_path()
-            data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-            data["collab_host"] = host_port
-            data["collab_room"] = room
-            data["collab_user"] = user
-            if getattr(self, "_collab_file_links", None):
-                data["collab_file_links"] = self._collab_file_links
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        except (OSError, json.JSONDecodeError):
-            pass
-
-    def _on_collab_status_changed(self, msg: str) -> None:
-        self.statusBar().showMessage(msg, 4000)
-        if not hasattr(self, "collab_button"):
-            return
-        if self.collab.is_connected():
-            setup_term = getattr(self, "_collab_setup_term", None)
-            if setup_term is not None:
+                self._suppress_save_auto_compile = True
                 try:
-                    setup_term._close_self()
-                except RuntimeError:
-                    pass
-                self._collab_setup_term = None
-            host_port = getattr(self, "_last_collab_host", "127.0.0.1:8765")
-            self.collab_button.setText(f"Collab: {self.collab.room} @ {host_port}")
-            self.collab_button.setStyleSheet("color: #2ea043; font-weight: bold;")
-            self.collab_button.setToolTip(
-                f"Connected as {self.collab.username}\nServer: {host_port}\nRoom: {self.collab.room}\nClick to view/copy connection info"
-            )
-            QTimer.singleShot(150, self._send_collab_cursor)
-        else:
-            self.collab_button.setText("Collab: Off")
-            self.collab_button.setStyleSheet("")
-            if hasattr(self, "presence_bar") and not getattr(self, "_following", False):
-                self._doc_users = []
-                self.presence_bar.set_users([])
-            self.collab_button.setToolTip(
-                "Click for Collab connection info or Quick Connect"
-            )
-            if hasattr(self, "editor"):
-                self.editor.clear_remote_cursors()
-        self._sync_collab_menu_state()
-        self._update_shared_doc_banner()
-
-    def _sync_collab_menu_state(self) -> None:
-        if not hasattr(self, "act_collab_disc"):
-            return
-        connected = self.collab.is_connected() or self.project_sync.is_active()
-        lan_running = bool(
-            getattr(self, "_collab_proc", None) and self._collab_proc.poll() is None
-        )
-        invite = getattr(self, "_active_collab_invite", "").strip()
-        relay = getattr(self, "_collab_relay_url", "").strip()
-        last_room = getattr(self, "_last_collab_room", "").strip()
-        self.act_collab_copy_invite.setEnabled(bool(invite) and connected)
-        self.act_collab_disc.setEnabled(connected)
-        self.act_collab_stop.setEnabled(lan_running)
-        self.act_collab_relay.setText(
-            "Cloud Sharing &Setup (Configured)..."
-            if relay
-            else "Cloud Sharing &Setup (LAN only)..."
-        )
-        self.act_collab_quick.setText(
-            f"&Reconnect Last Session ({last_room})"
-            if last_room
-            else "&Reconnect Last Session"
-        )
-
-    def collab_copy_invite(self) -> None:
-        from PyQt6.QtWidgets import QApplication
-
-        invite = getattr(self, "_active_collab_invite", "").strip()
-        if invite:
-            QApplication.clipboard().setText(invite)
-            self.statusBar().showMessage(f"Invite link copied: {invite}", 3500)
-        else:
-            self.statusBar().showMessage("No active invite link to copy", 2500)
-
-    def _on_local_contents_change(self, pos: int, removed: int, added: int) -> None:
-        if self._applying_remote:
-            return
-        if not self.collab.is_connected():
-            return
-        mode = self.collab.mode
-        if mode == "pending" or (mode == "ot" and (not self.collab.ot.ready or getattr(self, "_collab_reconciling", False))):
-            # Not synced yet: the join merge picks this edit up from the buffer.
-            self._collab_pending_edit = True
-            return
-        added_text = self.editor.toPlainText()[pos : pos + added] if added > 0 else ""
-        c = self.editor.textCursor()
-        if mode == "ot":
-            from collab_ot import from_delta
-            self.collab.send_ops(from_delta(pos, removed, added_text), c.blockNumber() + 1, c.positionInBlock() + 1)
-        else:
-            self.collab.send_delta(pos, removed, added_text, c.blockNumber() + 1, c.positionInBlock() + 1)
-            self._collab_shared = self.editor.toPlainText()
-        self._collab_base_timer.start()
-
-    def _on_collab_remote_ops(self, ops: list, sender: str, line: int, col: int) -> None:
-        """Someone else's edits, already shifted past ours (collab_ot)."""
-        if getattr(self, "_collab_reconciling", False):
-            return  # the join merge in progress folds them in from the server text
-        from PyQt6.QtGui import QTextCursor
-        self._applying_remote = True
-        try:
-            doc = self.editor.document()
-            cur = QTextCursor(doc)
-            for kind, pos, arg in ops:
-                end = doc.characterCount() - 1
-                cur.setPosition(max(0, min(pos, end)))
-                if kind == "d":
-                    cur.setPosition(max(0, min(pos + arg, end)), QTextCursor.MoveMode.KeepAnchor)
-                    cur.removeSelectedText()
-                else:
-                    cur.insertText(arg)
-        finally:
-            self._applying_remote = False
-        self._collab_base_timer.start()
-        self.editor.set_remote_cursor(sender, line, col)
-        self._note_remote_peer(sender, line, col)
-        self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
-
-    def _on_collab_legacy_mode(self) -> None:
-        """The server does not number edits; send what was typed before we knew that."""
-        if getattr(self, "_collab_pending_edit", False):
-            self._collab_pending_edit = False
-            if self.collab.synced or self.editor.toPlainText() != getattr(self, "_collab_shared", None):
-                self._send_collab_update()
-
-    # ---- base text: what this editor and the shared room last agreed on (per server + room).
-    # Saved to disk so a later Join/Push can tell who changed what and merge without asking.
-    def _collab_base_file(self) -> Path | None:
-        key = getattr(self.collab, "target_key", "")
-        if not key:
-            return None
-        import hashlib
-        return self._prefs_path().parent / "collab_base" / (hashlib.sha1(key.encode("utf-8")).hexdigest()[:24] + ".txt")
-
-    def _collab_agreed_text(self) -> str | None:
-        if self.collab.mode == "ot":
-            return self.collab.ot.shadow
-        if self.collab.mode == "legacy":
-            # Without numbered edits nothing we send is confirmed: only text the server itself
-            # sent counts (a slightly old base just merges the same change on both sides).
-            return getattr(self, "_collab_server_text", None)
-        return None
-
-    def _save_collab_base(self) -> None:
-        self._collab_base_timer.stop()
-        f, text = self._collab_base_file(), self._collab_agreed_text()
-        if f is None or text is None:
-            return
-        try:
-            f.parent.mkdir(parents=True, exist_ok=True)
-            tmp = f.with_suffix(".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, f)
-        except OSError:
-            pass
-
-    def _load_collab_base(self) -> str | None:
-        f = self._collab_base_file()
-        try:
-            return f.read_text(encoding="utf-8") if f is not None and f.is_file() else None
-        except OSError:
-            return None
-
-    def _project_base_guess(self, local: str, room_text: str) -> str | None:
-        """No saved base yet: in a shared project, the last synced file version tells
-        which side is unchanged."""
-        rel = self._project_rel(self.current_file)
-        if not rel:
-            return None
-        sha = (self.project_sync.state.get("base") or {}).get(rel)
-        if not sha:
-            return None
-        import hashlib
-
-        def h(t: str) -> str:
-            return hashlib.sha256(t.encode("utf-8")).hexdigest()
-
-        if h(room_text) == sha:
-            return room_text
-        if h(local) == sha:
-            return local
-        return None
-
-    def _on_collab_remote_delta(
-        self, pos: int, removed: int, added: str, sender: str, line: int, col: int
-    ) -> None:
-        self._applying_remote = True
-        try:
-            doc = self.editor.document()
-            c = self.editor.textCursor()
-            cur_pos = c.position()
-            edit_c = self.editor.textCursor()
-            safe_pos = max(0, min(pos, doc.characterCount() - 1))
-            edit_c.setPosition(safe_pos)
-            if removed > 0:
-                edit_c.setPosition(
-                    min(safe_pos + removed, doc.characterCount() - 1),
-                    edit_c.MoveMode.KeepAnchor,
-                )
-            edit_c.insertText(added)
-            if cur_pos > safe_pos:
-                cur_pos = max(safe_pos, cur_pos + len(added) - removed)
-            c.setPosition(min(cur_pos, doc.characterCount() - 1))
-            self.editor.setTextCursor(c)
-        finally:
-            self._applying_remote = False
-        self._collab_shared = self.editor.toPlainText()
-        self.editor.set_remote_cursor(sender, line, col)
-        self._note_remote_peer(sender, line, col)
-        self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
-
-    def _schedule_collab_cursor(self) -> None:
-        if not self._applying_remote and self.collab.is_connected():
-            self._collab_cursor_timer.start()
-
-    def _send_collab_cursor(self) -> None:
-        if self.collab.is_connected():
-            c = self.editor.textCursor()
-            self.collab.send_cursor(c.blockNumber() + 1, c.positionInBlock() + 1)
-            rel = self._project_rel(self.current_file)
-            if rel:
-                self.project_sync.send_focus(
-                    rel, c.blockNumber() + 1, c.positionInBlock() + 1
-                )
-
-    def _on_collab_remote_cursor(self, sender: str, line: int, col: int) -> None:
-        self.editor.set_remote_cursor(sender, line, col)
-        self._note_remote_peer(sender, line, col)
-
-    def _schedule_collab_update(self) -> None:
-        if not self._applying_remote:
-            self._collab_timer.start()
-
-    def _send_collab_update(self) -> None:
-        """Make the shared room hold exactly this editor's text."""
-        c = self.editor.textCursor()
-        text = self.editor.toPlainText()
-        if self.collab.ot_active:
-            from collab_ot import diff_ops
-            ops = diff_ops(self.collab.ot.local_view(), text)
-            if ops:
-                self.collab.send_ops(ops, c.blockNumber() + 1, c.positionInBlock() + 1)
-        else:
-            self.collab.send_update(text, c.blockNumber() + 1, c.positionInBlock() + 1)
-        self._collab_shared = text
-
-    def _on_collab_remote_update(self, text: str, sender: str, line: int, col: int) -> None:
-        if sender == "server":
-            # Joining (Join, Push, following a project file) or re-syncing after a hiccup.
-            self._collab_server_text = text
-            if text == self.editor.toPlainText():
-                self._collab_shared = text
-                self._save_collab_base()
-                return
-            self._collab_reconcile(text)
-            return
-        # A whole-text update from an older agemacs peer.
-        local = self.editor.toPlainText()
-        if text != local:
-            from textmerge import merge3
-            shared = getattr(self, "_collab_shared", None)
-            merged = text
-            if local.strip() and shared is not None and local != shared:
-                # This buffer holds text the room never received: keep it alongside theirs.
-                merged, conflict = merge3(shared, local, text)
-                if conflict:
-                    self._collab_backup(local, "mine")
-            self._set_buffer_quietly(merged)
-            self._collab_shared = text
-            self._collab_server_text = text
-            if merged != text:
-                self._send_collab_update()
-            self._collab_base_timer.start()
-        self.editor.set_remote_cursor(sender, line, col)
-        self._note_remote_peer(sender, line, col)
-        self.statusBar().showMessage(f"Collab: {sender} @ Ln {line}, Col {col}", 2500)
-
-    def _set_buffer_quietly(self, text: str) -> None:
-        """Turn the buffer into text with minimal edits, without sending them anywhere."""
-        if text == self.editor.toPlainText():
-            return
-        self._applying_remote = True
-        try:
-            self._apply_text_edits(text)
-        finally:
-            self._applying_remote = False
-
-    def _collab_reconcile(self, room_text: str) -> None:
-        """The room holds different text than this editor: merge, Overleaf-like.
-
-        Against the base (what both sides last agreed on): if only one side changed, that side
-        wins with no question; if both changed different lines, both changes are kept. Only
-        when both changed the same lines is the user asked."""
-        from textmerge import merge3
-        local = self.editor.toPlainText()
-        ot = self.collab.mode == "ot"
-        base = None
-        if ot and self.collab.last_sync_resync and self.collab.sync_base is not None:
-            base = self.collab.sync_base
-        if base is None:
-            base = self._load_collab_base()
-        if base is None:
-            base = self._project_base_guess(local, room_text)
-        msg = ""
-        self._collab_reconciling = True
-        try:
-            if not local.strip():
-                merged, msg = room_text, "Collab: loaded the shared version"
-            elif base is not None:
-                merged, conflict = merge3(base, local, room_text)
-                if not conflict:
-                    if merged == local:
-                        msg = "Collab: your changes were sent to the shared document"
-                    elif merged == room_text:
-                        msg = "Collab: updated to the shared version (you had no unsent changes)"
-                    else:
-                        msg = "Collab: your changes and the shared changes were merged"
-                else:
-                    choice = self._ask_collab_conflict(room_text, can_merge=True)
-                    if choice == "mine":
-                        merged = local
-                    elif choice == "shared":
-                        merged = room_text
-                    msg = self._collab_conflict_backup(choice, local, room_text)
-            elif self._project_disk_is_newer(room_text):
-                merged, msg = local, "Collab: room updated from the newer shared file"
-            else:
-                choice = self._ask_collab_conflict(room_text, can_merge=False)
-                merged = local if choice == "mine" else room_text
-                msg = self._collab_conflict_backup(choice, local, room_text)
-            server_now = self.collab.ot.shadow if ot else room_text
-            if ot and server_now is not None and server_now != room_text:
-                merged = merge3(room_text, merged, server_now)[0]  # edits that arrived meanwhile
-            self._set_buffer_quietly(merged)
-            self._collab_shared = merged
-            if merged != server_now:
-                self._send_collab_update()
-        finally:
-            self._collab_reconciling = False
-        self._save_collab_base()
-        self.statusBar().showMessage(msg, 8000)
-
-    def _collab_conflict_backup(self, choice: str, local: str, room_text: str) -> str:
-        if choice == "mine":
-            saved, msg = self._collab_backup(room_text, "shared"), "Collab: your version was sent to everyone"
-        elif choice == "shared":
-            saved, msg = self._collab_backup(local, "mine"), "Collab: using the shared version"
-        else:
-            saved, msg = self._collab_backup(local, "mine"), "Collab: merged; on lines you both changed the shared text was kept"
-        if saved is not None:
-            msg += f"; the replaced version is saved as {saved.name}"
-        return msg
-
-    def _ask_collab_conflict(self, room_text: str, can_merge: bool) -> str:
-        """Both sides changed the same lines (can_merge) or there is no base to compare with.
-        Returns "merge", "mine" or "shared"."""
-        import time as _time
-        room_ms = int(getattr(self.collab, "last_sync_ts", 0) or 0)
-        local_ms = 0
-        if self.editor.document().isModified():
-            local_ms = int(_time.time() * 1000)
-        elif self.current_file is not None:
-            try:
-                local_ms = int(self.current_file.stat().st_mtime * 1000)
-            except OSError:
-                local_ms = 0
-        mine_newer = local_ms >= room_ms
-
-        def when(ms: int) -> str:
-            return _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(ms / 1000)) if ms else "unknown"
-
-        name = self.current_file.name if self.current_file else "this document"
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Different Version in Shared Session")
-        if can_merge:
-            box.setText(
-                f"You and a collaborator changed the same lines of {name} while you were not joined.\n\n"
-                "Merge keeps every change that does not overlap; on the overlapping lines the shared "
-                "text is kept. Whatever is replaced is saved as a backup copy next to the file."
-            )
-        else:
-            box.setText(
-                f"The shared session has a different version of {name} than yours.\n\n"
-                f"Yours: last changed {when(local_ms)}\n"
-                f"Shared session: last changed {when(room_ms)}\n\n"
-                f"The {'yours' if mine_newer else 'shared'} version is newer. "
-                "Whichever version you do not keep is saved as a backup copy next to the file."
-            )
-        merge_btn = box.addButton("Merge Both", QMessageBox.ButtonRole.AcceptRole) if can_merge else None
-        keep_btn = box.addButton("Keep Mine (send to everyone)", QMessageBox.ButtonRole.AcceptRole)
-        use_btn = box.addButton("Use Shared Version", QMessageBox.ButtonRole.DestructiveRole)
-        box.setDefaultButton(merge_btn or (keep_btn if mine_newer else use_btn))
-        box.exec()
-        clicked = box.clickedButton() or box.defaultButton()
-        box.deleteLater()
-        if merge_btn is not None and clicked is merge_btn:
-            return "merge"
-        return "shared" if clicked is use_btn else "mine"
-
-    def _apply_collab_text(self, text: str) -> None:
-        old_text = self.editor.toPlainText()
-        self._applying_remote = True
-        try:
-            c = self.editor.textCursor()
-            pos = c.position()
-            self.editor.setPlainText(text)
-            c.setPosition(min(pos, len(text)))
-            self.editor.setTextCursor(c)
-        finally:
-            self._applying_remote = False
-        if old_text and old_text != text:
-            added, removed = self.editor.show_inline_diff(old_text, text)
-            self.statusBar().showMessage(
-                f"Updated from collaborator (+{added} / -{removed} lines) — Tools -> Clear Diff Highlights to dismiss",
-                5000,
-            )
-
-    def collab_submit_push_request(self) -> dict | None:
-        """Create a push request (PR) for the current file without overwriting main."""
-        from collab_pr import create_push_request
-        from collab_project import find_project_root
-
-        if self.current_file is None:
-            self.statusBar().showMessage("Save or open a file in a project first", 3000)
-            return None
-        proj = getattr(self, "_collab_project", None)
-        root = Path(proj["root"]) if (proj and proj.get("root")) else (find_project_root(self.current_file) or self.current_file.parent)
-        rel = self.current_file.resolve().relative_to(root.resolve()).as_posix()
-        summary, ok = QInputDialog.getText(self, "Send Push Request", "Short summary of your changes:", text="Proposed changes")
-        if not ok:
-            return None
-        base_text = getattr(self, "_collab_shared", None)
-        if base_text is None:
-            base_text = self.current_file.read_text(encoding="utf-8", errors="replace") if self.current_file.exists() else ""
-        proposed_text = self.editor.toPlainText()
-        author = self._collab_user("guest")
-        pr = create_push_request(root, rel, author, base_text, proposed_text, summary)
-        if self.project_sync.is_active():
-            self.project_sync.push_local_changes()
-        self.statusBar().showMessage(f"Sent Push Request ({pr['id']}) for {rel}", 4500)
-        return pr
-
-    def open_review_pr_dialog(self) -> QDialog:
-        """Open a non-modal dialog for the owner to review, preview, approve, or reject push requests."""
-        from collab_pr import approve_push_request, list_push_requests, reject_push_request
-        from collab_project import find_project_root
-        from PyQt6.QtWidgets import QListWidget, QListWidgetItem, QPlainTextEdit
-
-        proj = getattr(self, "_collab_project", None)
-        cur = getattr(self, "current_file", None)
-        root = Path(proj["root"]) if (proj and proj.get("root")) else (find_project_root(cur) if cur else Path.cwd())
-        if root is None and cur is not None:
-            root = cur.parent
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"Review Push Requests — {root.name}")
-        dlg.setModal(False)
-        dlg.resize(620, 420)
-        lay = QVBoxLayout(dlg)
-
-        lst = QListWidget(dlg)
-        diff_view = QPlainTextEdit(dlg)
-        diff_view.setReadOnly(True)
-        lay.addWidget(QLabel("Pending Push Requests:", dlg))
-        lay.addWidget(lst, 1)
-        lay.addWidget(QLabel("Unified Diff:", dlg))
-        lay.addWidget(diff_view, 2)
-
-        def _reload() -> None:
-            lst.clear()
-            diff_view.clear()
-            for pr in list_push_requests(root, "pending"):
-                it = QListWidgetItem(f"{pr['rel_path']} — {pr['author']}: {pr['summary']} ({pr['id']})")
-                it.setData(Qt.ItemDataRole.UserRole, pr)
-                lst.addItem(it)
-            if lst.count() > 0:
-                lst.setCurrentRow(0)
-
-        def _on_sel() -> None:
-            it = lst.currentItem()
-            pr = it.data(Qt.ItemDataRole.UserRole) if it else None
-            diff_view.setPlainText(pr.get("diff", "(no diff)") if pr else "")
-
-        lst.currentItemChanged.connect(lambda *_: _on_sel())
-
-        row_btns = QHBoxLayout()
-        btn_preview = QPushButton("Preview Diff in File", dlg)
-        btn_approve = QPushButton("Approve & Merge", dlg)
-        btn_reject = QPushButton("Reject", dlg)
-        btn_close = QPushButton("Close", dlg)
-        row_btns.addWidget(btn_preview)
-        row_btns.addWidget(btn_approve)
-        row_btns.addWidget(btn_reject)
-        row_btns.addStretch(1)
-        row_btns.addWidget(btn_close)
-        lay.addLayout(row_btns)
-
-        def _current_pr() -> dict | None:
-            it = lst.currentItem()
-            return it.data(Qt.ItemDataRole.UserRole) if it else None
-
-        def _preview() -> None:
-            pr = _current_pr()
-            if not pr:
-                return
-            target = (root / pr["rel_path"]).resolve()
-            if target.exists():
-                self.open_file(str(target))
-            self.editor.show_inline_diff(pr.get("base_text", ""), pr.get("proposed_text", ""))
-
-        def _approve() -> None:
-            pr = _current_pr()
-            if not pr:
-                return
-            ok, msg, target = approve_push_request(root, pr["id"], self._collab_user("owner"))
-            self.statusBar().showMessage(msg, 4500)
-            if ok and target is not None and self.current_file and self.current_file.resolve() == target.resolve():
-                old_t = self.editor.toPlainText()
-                new_t = target.read_text(encoding="utf-8", errors="replace")
-                self.editor.setPlainText(new_t)
-                self.editor.show_inline_diff(old_t, new_t)
-            if ok and self.project_sync.is_active():
-                self.project_sync.push_local_changes()
-            _reload()
-
-        def _reject() -> None:
-            pr = _current_pr()
-            if not pr:
-                return
-            _, msg = reject_push_request(root, pr["id"], self._collab_user("owner"))
-            self.statusBar().showMessage(msg, 3500)
-            _reload()
-
-        btn_preview.clicked.connect(_preview)
-        btn_approve.clicked.connect(_approve)
-        btn_reject.clicked.connect(_reject)
-        btn_close.clicked.connect(dlg.close)
-
-        _reload()
-        self._pr_review_dlg = dlg
-        dlg.show()
-        return dlg
-
-    def _collab_backup(self, text: str, label: str) -> Path | None:
-        """Save text that is about to be replaced, next to the document (never shared)."""
-        import time as _time
-
-        stamp = _time.strftime("%Y%m%d-%H%M%S")
-        f = self.current_file
-        if f is not None:
-            dest = f.with_name(f"{f.stem}.agemacs-conflict-{label}-{stamp}{f.suffix}")
-        else:
-            dest = Path.home() / f"agemacs-unsaved.agemacs-conflict-{label}-{stamp}.txt"
-        try:
-            dest.write_text(text, encoding="utf-8")
-        except OSError:
-            return None
-        return dest
-
-    # ------------------------------------------------ project collab helpers
-    def _project_rel(self, path) -> str | None:
-        proj = getattr(self, "_collab_project", None)
-        if not proj or path is None or not self.project_sync.is_active():
-            return None
-        try:
-            return (
-                Path(path)
-                .resolve()
-                .relative_to(Path(proj["root"]).resolve())
-                .as_posix()
-            )
-        except ValueError:
-            return None
-
-    def _project_disk_is_newer(self, server_text: str) -> bool:
-        """True when the room's stored text predates the latest shared version of this file."""
-        rel = self._project_rel(self.current_file)
-        if not rel or self.editor.document().isModified():
-            return False
-        meta = self.project_sync.remote.get(rel) or {}
-        if not meta.get("ts") or meta.get("ts", 0) <= self.collab.last_sync_ts:
-            return False
-        import hashlib
-
-        try:
-            disk = self.current_file.read_bytes()
-        except OSError:
-            return False
-        return (
-            hashlib.sha256(disk).hexdigest() == meta.get("sha")
-            and disk.decode("utf-8", "replace") != server_text
-        )
-
-    def _collab_follow_current_file(self) -> None:
-        """In a shared project, keep the live document room on the file being edited."""
-        if getattr(self, "_following", False):
-            return
-        rel = self._project_rel(self.current_file)
-        if not rel or rel == self._collab_followed_rel and self.collab.is_connected():
-            return
-        from collab_project import TEXT_EXT
-
-        if Path(rel).suffix.lower() not in TEXT_EXT:
-            return
-        self._following = True
-        try:
-            proj = self._collab_project
-            self._collab_followed_rel = rel
-            self.project_sync.live_paths.add(rel)
-            room = f"{proj['id']}/{rel}"
-            server = proj["server"]
-            self.collab.path = rel
-            self._save_collab_base()
-            self._collab_pending_edit = False
-            self._collab_server_text = None
-            self.editor.clear_remote_cursors()
-            if CollabClient.is_ws_target(server):
-                self.collab.connect_to_target(
-                    f"{server}/{room}",
-                    room,
-                    self._collab_user(),
-                    self.editor.toPlainText(),
-                )
-            else:
-                host, _, port = server.partition(":")
-                self.collab.connect_to_room(
-                    host,
-                    int(port) if port.isdigit() else 8765,
-                    room,
-                    self._collab_user(),
-                    self.editor.toPlainText(),
-                )
-            self.project_sync.send_focus(rel, 1, 1)
-        finally:
-            self._following = False
-
-    def _on_project_file_updated(self, rel: str) -> None:
-        proj = getattr(self, "_collab_project", None)
-        if not proj:
-            return
-        path = Path(proj["root"]) / rel
-        for pane in self._all_editor_panes():
-            for i in range(pane.stack.count()):
-                ed = pane.stack.widget(i)
-                fp = getattr(ed, "_file_path", None)
-                if (
-                    fp
-                    and Path(fp).resolve() == path.resolve()
-                    and not ed.document().isModified()
-                    and rel not in self.project_sync.live_paths
-                ):
-                    try:
-                        ed.setPlainText(path.read_text(encoding="utf-8"))
-                        ed.document().setModified(False)
-                    except (OSError, UnicodeDecodeError):
-                        pass
-        self.statusBar().showMessage(f"Collab: received {rel}", 3000)
-
-    def _visible_collaborators(self, users: list) -> list:
-        own = {self.collab.cid, self.project_sync.client.cid}
-        seen, out = set(), []
-        for u in users:
-            if u.get("cid") in own or (
-                not u.get("cid") and u.get("name") == self.collab.username
-            ):
-                continue
-            key = u.get("cid") or u.get("name")
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(u)
-        return out
-
-    def _unpushed_local_changes(self) -> list[str]:
-        """Return list of locally modified/unpushed files in the active shared project."""
-        from collab_project import unpushed_files
-
-        info = self._shared_info_for_path(self.current_file)
-        dirty: list[str] = []
-        if info is not None and info["kind"] == "project":
-            dirty = unpushed_files(info["root"], info["state"])
-        if (
-            hasattr(self, "editor")
-            and self.editor.document().isModified()
-            and self.current_file is not None
-        ):
-            name = self.current_file.name
-            if name not in dirty:
-                dirty.append(name)
-        return dirty
-
-    def _on_project_presence(self, users: list) -> None:
-        self._proj_users = self._visible_collaborators(users)
-        self._refresh_presence()
-        cur_names = {
-            str(u.get("name", "")).strip() for u in self._proj_users if u.get("name")
-        }
-        prev = getattr(self, "_known_project_users", set())
-        new_names = sorted(n for n in (cur_names - prev) if n)
-        self._known_project_users = cur_names
-        if new_names:
-            dirty = self._unpushed_local_changes()
-            if dirty:
-                # Notify ALL collaborators in the room to hold off until we push
-                self.project_sync.send_sync_alert("hold", dirty)
-                who = ", ".join(new_names)
-                files_str = ", ".join(dirty[:5])
-                self.statusBar().showMessage(
-                    f"⚠ {who} joined while you have unpushed changes ({files_str}) — push now to sync!",
-                    8000,
-                )
-                if not getattr(self, "_suppress_sync_dialogs", False):
-                    box = QMessageBox(self)
-                    box.setIcon(QMessageBox.Icon.Warning)
-                    box.setWindowTitle("Push Local Changes Before Collaborator Edits")
-                    box.setText(
-                        f"<b>{who}</b> just joined the shared project while you have unpushed local changes "
-                        f"in: <b>{files_str}</b>."
-                    )
-                    box.setInformativeText(
-                        "An alert has been sent to all collaborators asking them to wait until synchronization finishes.\n\n"
-                        "Click 'Push Now' to upload your changes immediately and avoid version conflicts."
-                    )
-                    btn_push = box.addButton(
-                        "↑ Push Now", QMessageBox.ButtonRole.AcceptRole
-                    )
-                    box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
-                    box.exec()
-                    if box.clickedButton() is btn_push:
-                        self.collab_push_current_shared()
-
-    def _on_project_sync_alert(self, msg: dict) -> None:
-        """Handle broadcast sync_alert messages from collaborators (hold / synced)."""
-        sender = str(msg.get("user") or "A collaborator")
-        my_name = (
-            getattr(self.project_sync.client, "username", "") or self._collab_user()
-        )
-        if sender == my_name:
-            return
-        action = str(msg.get("action") or "")
-        files = [str(f) for f in (msg.get("files") or []) if f]
-        files_str = ", ".join(files[:5]) if files else "the shared project"
-        if action == "hold":
-            self.statusBar().showMessage(
-                f"⚠ WAIT: {sender} has unpushed changes in {files_str} — wait for sync before editing!",
-                10000,
-            )
-            if not getattr(self, "_suppress_sync_dialogs", False):
-                QMessageBox.warning(
-                    self,
-                    "Wait for Synchronization",
-                    f"<b>{sender}</b> has unpushed local changes in <b>{files_str}</b>.\n\n"
-                    "Please wait until synchronization completes before editing to avoid version conflicts.",
-                )
-        elif action == "synced":
-            self.statusBar().showMessage(
-                f"✓ {sender} finished pushing changes ({files_str}) — safe to edit!",
-                6000,
-            )
-
-    def _refresh_presence(self) -> None:
-        """Project-room users plus doc-room-only users (e.g. older agemacs clients)."""
-        proj = list(
-            getattr(self, "_proj_users", []) if self.project_sync.is_active() else []
-        )
-        keys = {u.get("cid") or u.get("name") for u in proj} | {
-            u.get("name") for u in proj
-        }
-        for u in getattr(self, "_doc_users", []):
-            if (u.get("cid") or u.get("name")) not in keys and u.get(
-                "name"
-            ) not in keys:
-                proj.append(u)
-        self._collab_users = proj
-        self.presence_bar.set_users(proj)
-
-    def _note_remote_peer(self, sender: str, line: int, col: int) -> None:
-        """Ensure any active remote sender appears as a clickable collaborator button at the bottom."""
-        if not sender or sender == "server":
-            return
-        users = list(getattr(self, "_doc_users", []))
-        rel = self.collab.path or self.collab.room
-        for u in users:
-            if u.get("name") == sender:
-                u["line"] = line
-                u["col"] = col
-                if rel and not u.get("path"):
-                    u["path"] = rel
-                break
-        else:
-            users.append(
-                {"cid": "", "name": sender, "path": rel, "line": line, "col": col}
-            )
-            self.statusBar().showMessage(f"Collab: {sender} connected", 3000)
-        self._doc_users = users
-        self._refresh_presence()
-
-    def _on_collab_message(self, msg: dict) -> None:
-        if msg.get("type") != "presence":
-            return
-        prev_names = {
-            str(u.get("name")) for u in getattr(self, "_doc_users", []) if u.get("name")
-        }
-        users = self._visible_collaborators(
-            [u for u in msg.get("users", []) if isinstance(u, dict)]
-        )
-        names = {u.get("name") for u in users}
-        for gone in [n for n in list(self.editor._remote_cursors) if n not in names]:
-            self.editor._remote_cursors.pop(gone, None)
-        self.editor.viewport().update()
-        rel = self.collab.path or self.collab.room
-        for u in users:
-            u["path"] = rel  # doc-room users are always in this document
-        self._doc_users = users
-        self._refresh_presence()
-        follow_name = getattr(self, "_follow_collaborator_name", "")
-        if follow_name:
-            for u in getattr(self, "_doc_users", []) + getattr(self, "_proj_users", []):
-                if str(u.get("name", "")) == follow_name:
-                    self._follow_collaborator_step(u)
-                    break
-        joined = [
-            str(u.get("name"))
-            for u in users
-            if u.get("name") and str(u.get("name")) not in prev_names
-        ]
-        if joined:
-            self.statusBar().showMessage(f"Collab: {', '.join(joined)} connected", 3000)
-
-    def _follow_collaborator_step(self, user: dict) -> tuple[int, int]:
-        name = str(user.get("name", ""))
-        line, col = int(user.get("line") or 1), int(user.get("col") or 1)
-        proj = getattr(self, "_collab_project", None)
-        rel = str(user.get("path") or "")
-        cur_rel = (
-            self._project_rel(self.current_file) if proj else (self.collab.path or "")
-        )
-        if proj and rel and rel != cur_rel:
-            target = Path(proj["root"]) / rel
-            if target.exists():
-                self.open_file(str(target), line=line)
-                return line, col
-        live = self.editor._remote_cursors.get(name)
-        if live:
-            line, col = live
-        doc = self.editor.document()
-        block = doc.findBlockByNumber(max(0, min(line - 1, doc.blockCount() - 1)))
-        c = self.editor.textCursor()
-        c.setPosition(block.position() + max(0, min(col - 1, block.length() - 1)))
-        self.editor.setTextCursor(c)
-        self.editor.centerCursor()
-        return line, col
-
-    def _jump_to_collaborator(self, user: dict) -> None:
-        name = str(user.get("name", ""))
-        if getattr(self, "_follow_collaborator_name", "") == name and name:
-            self._follow_collaborator_name = ""
-            self.statusBar().showMessage(f"Stopped following {name}", 3000)
-            return
-        self._follow_collaborator_name = name
-        line, col = self._follow_collaborator_step(user)
-        self.editor.setFocus()
-        self.statusBar().showMessage(
-            f"Following {name} (Ln {line}, Col {col}) — click again to stop", 3000
-        )
-
-    def collab_disconnect_all(self) -> None:
-        self.project_sync.stop()
-        self._collab_project = None
-        self._collab_followed_rel = ""
-        self._follow_collaborator_name = ""
-        self._active_collab_invite = ""
-        self._save_collab_base()
-        self.collab.disconnect_room()
-        self._doc_users, self._proj_users = [], []
-        self.presence_bar.set_users([])
-        self._sync_collab_menu_state()
-        self._update_shared_doc_banner()
+                    if not self.save_file():
+                        return
+                finally:
+                    self._suppress_save_auto_compile = False
+            self.tex_compile_and_view(_from_auto=True)
 
     def open_project_settings_dialog(self) -> QDialog:
         """Open a non-modal dialog to edit per-project `.agemacs.json` settings."""
@@ -6766,6 +6073,10 @@ class MainWindow(
             data["collab_room"] = str(self._last_collab_room)
         if getattr(self, "_last_collab_user", ""):
             data["collab_user"] = str(self._last_collab_user)
+        if getattr(self, "_collab_relay_url", ""):
+            data["collab_relay_url"] = str(self._collab_relay_url)
+        if getattr(self, "_collab_file_links", None):
+            data["collab_file_links"] = dict(self._collab_file_links)
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -6799,6 +6110,10 @@ class MainWindow(
             self._collab_relay_url = CollabClient.normalize_target(
                 str(data["collab_relay_url"])
             )
+        else:
+            _q_relay = str(QSettings("AgyEditor", "agemacs").value("collab/relay_url", "", type=str) or "").strip()
+            if _q_relay:
+                self._collab_relay_url = CollabClient.normalize_target(_q_relay)
         if data.get("mode") in ("standard", "emacs", "vim"):
             self.editor.set_mode(data["mode"])
         if data.get("ui_scale"):
@@ -6876,12 +6191,17 @@ class MainWindow(
             self._last_collab_user = data["collab_user"].strip()
         if isinstance(data.get("collab_file_links"), dict):
             self._collab_file_links = dict(data["collab_file_links"])
-        if isinstance(data.get("known_shared_projects"), list):
-            self._known_shared_projects = [
-                str(x) for x in data["known_shared_projects"]
-            ]
-        else:
-            self._known_shared_projects = []
+        q_known = (
+            self._load_known_shared_projects()
+            if hasattr(self, "_load_known_shared_projects")
+            else []
+        )
+        p_known = (
+            [str(x) for x in data["known_shared_projects"]]
+            if isinstance(data.get("known_shared_projects"), list)
+            else []
+        )
+        self._known_shared_projects = list(dict.fromkeys([*p_known, *q_known]))
         self._recent_files = data.get("recent_files", [])
         self._refresh_recent_menu()
         self._sync_collab_menu_state()
@@ -6922,6 +6242,7 @@ class MainWindow(
 
     def _discover_shared_projects(self) -> list[dict]:
         """Discover all local shared project folders from saved list, recent files, and collab links."""
+        from collab_credentials import load_collab_token, normalize_server_origin
         from collab_project import find_project_root, load_state, unpushed_files
 
         candidates: list[Path] = []
@@ -6933,7 +6254,14 @@ class MainWindow(
                 )
             except OSError:
                 pass
-        for r in getattr(self, "_known_shared_projects", []):
+        cur_known = list(getattr(self, "_known_shared_projects", []))
+        q_known = (
+            self._load_known_shared_projects()
+            if hasattr(self, "_load_known_shared_projects")
+            else []
+        )
+        self._known_shared_projects = list(dict.fromkeys([*cur_known, *q_known]))
+        for r in self._known_shared_projects:
             candidates.append(Path(r))
         for rf in getattr(self, "_recent_files", []):
             candidates.append(Path(rf))
@@ -6970,64 +6298,189 @@ class MainWindow(
                 if matches:
                     main_file = matches[0]
                     break
+            room = f"{proj_id}/{main_file.name}" if main_file else proj_id
+            tok = load_collab_token(server, scope=room) or load_collab_token(server, scope=proj_id)
             projects.append(
                 {
+                    "kind": "project",
                     "project": proj_id,
                     "root": root,
                     "server": server,
+                    "room": room,
+                    "user": str(st.get("user") or ""),
+                    "has_token": bool(tok),
                     "dirty": dirty,
                     "main_file": main_file,
                 }
             )
+
+        for f_str, link in getattr(self, "_collab_file_links", {}).items():
+            if not isinstance(link, dict):
+                continue
+            fp = Path(f_str)
+            try:
+                fp_res = fp.resolve()
+            except OSError:
+                fp_res = fp
+            if any(str(fp_res).startswith(sr + os.sep) or str(fp_res) == sr for sr in seen_roots):
+                continue
+            raw_srv = str(link.get("server") or "")
+            srv = normalize_server_origin(raw_srv) or raw_srv
+            rm = str(link.get("room") or fp.name)
+            tok = load_collab_token(srv, scope=rm)
+            projects.append(
+                {
+                    "kind": "file",
+                    "project": str(link.get("project") or rm or fp.name),
+                    "root": fp.parent,
+                    "server": srv,
+                    "room": rm,
+                    "user": str(link.get("user") or ""),
+                    "has_token": bool(tok),
+                    "dirty": [],
+                    "main_file": fp,
+                }
+            )
         return projects
+
+    def _update_shared_entry_credentials(self, info: dict, user: str, token: str) -> None:
+        """Update remembered display name and access token for a shared document or project."""
+        from collab_credentials import delete_collab_token, save_collab_token
+        from collab_project import load_state, save_state
+
+        srv = str(info.get("server") or "")
+        rm = str(info.get("room") or "")
+        proj_id = str(info.get("project") or "")
+        clean_user = (user or "").strip()
+        clean_tok = (token or "").strip()
+        scope = rm or proj_id
+        if srv:
+            if clean_tok:
+                save_collab_token(srv, clean_tok, scope=scope)
+                if info.get("kind") == "project" and proj_id and proj_id != scope:
+                    save_collab_token(srv, clean_tok, scope=proj_id)
+            else:
+                delete_collab_token(srv, scope=scope)
+                if info.get("kind") == "project" and proj_id and proj_id != scope:
+                    delete_collab_token(srv, scope=proj_id)
+        if info.get("kind") == "project" and info.get("root"):
+            root = Path(info["root"])
+            if (root / ".agemacs-collab.json").is_file():
+                st = load_state(root)
+                st["user"] = clean_user
+                save_state(root, st)
+        elif info.get("main_file") or getattr(self, "current_file", None):
+            fp = Path(info.get("main_file") or self.current_file)
+            links = getattr(self, "_collab_file_links", {})
+            for k in (str(fp.resolve()), str(fp)):
+                if k in links and isinstance(links[k], dict):
+                    links[k]["user"] = clean_user
+                    links[k]["has_token"] = bool(clean_tok)
+                    links[k]["server"] = srv
+        if hasattr(self, "save_preferences"):
+            self.save_preferences()
+        self._update_shared_doc_banner()
+
+    def _forget_shared_entry(self, info: dict) -> None:
+        """Forget a remembered shared document/project and remove its scoped credential."""
+        from collab_credentials import delete_collab_token
+
+        srv = str(info.get("server") or "")
+        rm = str(info.get("room") or "")
+        proj_id = str(info.get("project") or "")
+        if srv:
+            if rm:
+                delete_collab_token(srv, scope=rm)
+            if proj_id:
+                delete_collab_token(srv, scope=proj_id)
+        if info.get("kind") == "project" and info.get("root"):
+            root_str = str(info["root"])
+            try:
+                root_res = str(Path(info["root"]).resolve())
+            except OSError:
+                root_res = root_str
+            known = [
+                p
+                for p in getattr(self, "_known_shared_projects", [])
+                if str(p) not in (root_str, root_res)
+            ]
+            self._known_shared_projects = known
+            if hasattr(self, "_save_known_shared_projects"):
+                self._save_known_shared_projects(known)
+        elif info.get("main_file") or getattr(self, "current_file", None):
+            fp = Path(info.get("main_file") or self.current_file)
+            links = getattr(self, "_collab_file_links", {})
+            for k in (str(fp), str(fp.resolve())):
+                links.pop(k, None)
+        if hasattr(self, "save_preferences"):
+            self.save_preferences()
+        self._update_shared_doc_banner()
 
     def show_shared_projects_dialog(self) -> None:
         """Show a non-modal list of all discovered local shared projects."""
         from PyQt6.QtWidgets import (
+            QCheckBox,
             QDialog,
+            QDialogButtonBox,
             QHBoxLayout,
             QLabel,
+            QLineEdit,
             QListWidget,
             QListWidgetItem,
             QPushButton,
             QVBoxLayout,
         )
+        from collab_credentials import load_collab_token, normalize_server_origin
         from collab_project import format_project_invite
 
-        projects = self._discover_shared_projects()
         dlg = QDialog(self)
-        dlg.setWindowTitle("My Shared Projects")
-        dlg.resize(600, 360)
+        dlg.setWindowTitle("My Shared Documents & Projects")
+        dlg.resize(650, 400)
         lay = QVBoxLayout(dlg)
         lay.addWidget(
             QLabel(
-                "Shared projects found on this computer (double-click to open & join live):"
+                "Remembered shared documents and projects (double-click to open & join live):"
             )
         )
 
         lw = QListWidget(dlg)
-        for item in projects:
-            status = f"⚠ {len(item['dirty'])} unpushed" if item["dirty"] else "Synced"
-            url_str = (
-                format_project_invite(item["server"], item["project"])
-                if item.get("server")
-                else "(no server URL)"
-            )
-            lbl = f"☁  {item['project']}   [{status}]\n     URL:    {url_str}\n     Folder: {item['root']}"
-            li = QListWidgetItem(lbl)
-            li.setData(Qt.ItemDataRole.UserRole, item)
-            lw.addItem(li)
-        if not projects:
-            li = QListWidgetItem(
-                "No shared projects found yet. Use Tools → Share Document / Project... or Join Shared Session..."
-            )
-            li.setFlags(Qt.ItemFlag.NoItemFlags)
-            lw.addItem(li)
         lay.addWidget(lw, 1)
+
+        def _entry_url(item: dict) -> str:
+            srv = str(item.get("server") or "")
+            if not srv:
+                return ""
+            if item.get("kind") == "file":
+                origin = normalize_server_origin(srv) or srv.rstrip("/")
+                rm = str(item.get("room") or "").lstrip("/")
+                return f"{origin}/{rm}" if rm else origin
+            return format_project_invite(srv, item["project"])
 
         def _selected():
             cur = lw.currentItem()
             return cur.data(Qt.ItemDataRole.UserRole) if cur else None
+
+        def _populate() -> None:
+            lw.clear()
+            projects = self._discover_shared_projects()
+            for item in projects:
+                status = f"⚠ {len(item['dirty'])} unpushed" if item["dirty"] else "Synced"
+                cred_badge = " | 🔑 Credentials saved" if item.get("has_token") else ""
+                user_badge = f" | User: {item['user']}" if item.get("user") else ""
+                url_str = _entry_url(item) or "(no server URL)"
+                loc_str = str(item.get("main_file") or item["root"])
+                lbl = f"☁  {item['project']}   [{status}{cred_badge}{user_badge}]\n     URL:    {url_str}\n     Path:   {loc_str}"
+                li = QListWidgetItem(lbl)
+                li.setData(Qt.ItemDataRole.UserRole, item)
+                lw.addItem(li)
+            if not projects:
+                li = QListWidgetItem(
+                    "No shared projects found yet. Use Tools → Share Document / Project... or Join Shared Session..."
+                )
+                li.setFlags(Qt.ItemFlag.NoItemFlags)
+                lw.addItem(li)
+            for b in action_buttons:
+                b.setEnabled(bool(projects))
 
         def _open_selected(join_live: bool = False) -> None:
             info = _selected()
@@ -7038,17 +6491,68 @@ class MainWindow(
                 self.open_file(str(target))
                 if join_live:
                     self.collab_join_current_shared()
+            elif join_live:
+                url_str = _entry_url(info)
+                if url_str:
+                    tok = load_collab_token(info["server"], scope=info["room"]) or load_collab_token(
+                        info["server"], scope=info["project"]
+                    )
+                    self.join_invite(url_str, user=info.get("user") or None, token=tok)
             dlg.close()
 
         def _copy_invite() -> None:
             info = _selected()
-            if not info or not info.get("server"):
+            if not info:
                 return
-            inv = format_project_invite(info["server"], info["project"])
+            inv = _entry_url(info)
+            if not inv:
+                return
             QApplication.clipboard().setText(inv)
             self.statusBar().showMessage(
                 f"Copied invite link for {info['project']}", 3500
             )
+
+        def _edit_credentials() -> None:
+            info = _selected()
+            if not info:
+                return
+            cdlg = QDialog(dlg)
+            cdlg.setWindowTitle(f"Credentials — {info['project']}")
+            clay = QVBoxLayout(cdlg)
+            clay.addWidget(QLabel("Display Name:", cdlg))
+            ed_user = QLineEdit(info.get("user") or self._collab_user(), cdlg)
+            clay.addWidget(ed_user)
+            clay.addWidget(QLabel("Access Token / Password (leave blank to clear):", cdlg))
+            cur_tok = load_collab_token(info["server"], scope=info["room"]) or load_collab_token(
+                info["server"], scope=info["project"]
+            )
+            ed_tok = QLineEdit(cur_tok, cdlg)
+            ed_tok.setEchoMode(QLineEdit.EchoMode.Password)
+            clay.addWidget(ed_tok)
+            chk_show = QCheckBox("Show token", cdlg)
+            chk_show.toggled.connect(
+                lambda on: ed_tok.setEchoMode(
+                    QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password
+                )
+            )
+            clay.addWidget(chk_show)
+            cbtns = QDialogButtonBox(
+                QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
+                cdlg,
+            )
+            cbtns.accepted.connect(cdlg.accept)
+            cbtns.rejected.connect(cdlg.reject)
+            clay.addWidget(cbtns)
+            if cdlg.exec() == QDialog.DialogCode.Accepted:
+                self._update_shared_entry_credentials(info, ed_user.text(), ed_tok.text())
+                _populate()
+
+        def _forget_selected() -> None:
+            info = _selected()
+            if not info:
+                return
+            self._forget_shared_entry(info)
+            _populate()
 
         lw.itemDoubleClicked.connect(lambda _it: _open_selected(join_live=True))
 
@@ -7059,14 +6563,19 @@ class MainWindow(
         b_join.clicked.connect(lambda: _open_selected(join_live=True))
         b_inv = QPushButton("Copy Invite", dlg)
         b_inv.clicked.connect(_copy_invite)
+        b_cred = QPushButton("🔑 Credentials...", dlg)
+        b_cred.clicked.connect(_edit_credentials)
+        b_forget = QPushButton("Forget", dlg)
+        b_forget.clicked.connect(_forget_selected)
         b_close = QPushButton("Close", dlg)
         b_close.clicked.connect(dlg.close)
-        for b in (b_open, b_join, b_inv):
-            b.setEnabled(bool(projects))
+        action_buttons = [b_open, b_join, b_inv, b_cred, b_forget]
+        for b in action_buttons:
             btns.addWidget(b)
         btns.addStretch()
         btns.addWidget(b_close)
         lay.addLayout(btns)
+        _populate()
         dlg.show()
 
     def _ensure_chat_dock(self):
@@ -7138,8 +6647,10 @@ class MainWindow(
         import threading
         from collab_project import fetch_offline_presence
 
+        tok = str(info.get("token") or "")
+
         def _worker() -> None:
-            users = fetch_offline_presence(server, proj, timeout=3.0)
+            users = fetch_offline_presence(server, proj, timeout=3.0, token=tok)
             names = sorted(
                 {str(u.get("name", "")).strip() for u in users if u.get("name")}
             )
@@ -7169,7 +6680,7 @@ class MainWindow(
         dock = QDockWidget("Comments", self)
         panel = CommentsPanel(dock)
         panel.set_author_provider(
-            lambda: getattr(self, "_collab_username", "") or os.getenv("USER", "User")
+            lambda: self._collab_user()
         )
         panel.jump_requested.connect(self._jump_to_comment)
         panel.threads_changed.connect(self._refresh_comment_highlights)
@@ -7185,9 +6696,13 @@ class MainWindow(
     ) -> None:
         root = self._comments_root()
         if root and rel_file:
-            target = (root / rel_file).resolve()
+            root_res = root.resolve()
+            target = (root_res / rel_file).resolve()
+            if not target.is_relative_to(root_res):
+                self.statusBar().showMessage("Blocked unsafe comment file path", 3000)
+                return
             if target.exists() and target != getattr(self, "current_file", None):
-                self.load_file(target)
+                self.open_file(str(target))
         if hasattr(self, "editor"):
             cursor = self.editor.textCursor()
             max_pos = max(0, self.editor.document().characterCount() - 1)
@@ -7282,7 +6797,7 @@ class MainWindow(
             )
         except ValueError:
             rel_file = Path(self.current_file).name
-        author = getattr(self, "_collab_username", "") or os.getenv("USER", "User")
+        author = self._collab_user()
         self._comments_panel.store.add_thread(
             rel_file, line_num, author, text.strip(), quote=quote, start=start, end=end
         )
@@ -7292,12 +6807,27 @@ class MainWindow(
         dock.raise_()
 
     def _confirm_discard(self) -> bool:
-        if not self.editor.document().isModified():
+        dirty: list[str] = []
+        seen: set[int] = set()
+        editors = (
+            [ed for pane in self._all_editor_panes() for ed in pane.editors()]
+            if hasattr(self, "editor_splitter")
+            else [self.editor]
+        )
+        for ed in editors:
+            if id(ed) in seen:
+                continue
+            seen.add(id(ed))
+            if ed.document().isModified():
+                fp = getattr(ed, "_file_path", None)
+                dirty.append(fp.name if fp is not None else "Untitled")
+        if not dirty:
             return True
+        preview = ", ".join(dirty[:6]) + (f" (+{len(dirty) - 6} more)" if len(dirty) > 6 else "")
         reply = QMessageBox.question(
             self,
             "Unsaved Changes",
-            "You have unsaved changes. Discard them?",
+            f"You have unsaved changes in: {preview}.\n\nDiscard them?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         return reply == QMessageBox.StandardButton.Yes
@@ -7319,6 +6849,47 @@ class MainWindow(
     def closeEvent(self, event) -> None:
         if self._confirm_discard():
             self.collab_stop_server()
+            _terminate_process_tree(getattr(self, "_qm_process", None))
+            if getattr(self, "_qm_out_fh", None) is not None:
+                try:
+                    self._qm_out_fh.close()
+                except Exception:
+                    pass
+            if getattr(self, "_companion_server", None) is not None:
+                try:
+                    self._companion_server.close()
+                except Exception:
+                    pass
+            for term in self.findChildren(TerminalPane):
+                try:
+                    term._close_self()
+                except Exception:
+                    pass
+            if hasattr(self, "pdf_preview") and hasattr(self.pdf_preview, "stop_workers"):
+                try:
+                    self.pdf_preview.stop_workers()
+                except Exception:
+                    pass
+            workers_to_stop = [
+                getattr(self, "_tex_worker", None),
+                getattr(self, "_slide_worker", None),
+                getattr(self, "_lt_worker", None),
+                getattr(getattr(self, "pdf_preview", None), "_worker", None),
+            ]
+            for ed in self.findChildren(CodeEditor):
+                workers_to_stop.append(getattr(ed, "_git_gutter_worker", None))
+            seen_w: set[int] = set()
+            for w in workers_to_stop:
+                if w is None or id(w) in seen_w:
+                    continue
+                seen_w.add(id(w))
+                try:
+                    if w.isRunning():
+                        w.requestInterruption()
+                        w.quit()
+                        w.wait(1000)
+                except RuntimeError:
+                    pass
             if hasattr(self, "_typst_watcher"):
                 self._typst_watcher.stop()
             self._stop_all_lsp_clients()
@@ -7347,6 +6918,10 @@ class MainWindow(
                 data["collab_room"] = str(self._last_collab_room)
             if getattr(self, "_last_collab_user", ""):
                 data["collab_user"] = str(self._last_collab_user)
+            if getattr(self, "_collab_relay_url", ""):
+                data["collab_relay_url"] = str(self._collab_relay_url)
+            if getattr(self, "_collab_file_links", None):
+                data["collab_file_links"] = dict(self._collab_file_links)
             if self.current_file:
                 data["last_file"] = str(self.current_file)
                 data["last_line"] = self.editor.textCursor().blockNumber() + 1

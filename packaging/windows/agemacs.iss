@@ -10,7 +10,7 @@
 #define MyAppShortName "agemacs"
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "AgyApps"
-#define MyAppURL "https://github.com/agyapps/agemacs"
+#define MyAppURL "https://github.com/eiktdmo/agemacs"
 #define MyAppExeName "agemacs.bat"
 
 [Setup]

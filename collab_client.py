@@ -1,7 +1,7 @@
 import json
 import uuid
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
-from PyQt6.QtNetwork import QAbstractSocket, QTcpSocket
+from PyQt6.QtNetwork import QAbstractSocket, QNetworkRequest, QTcpSocket
 try:
     from PyQt6.QtWebSockets import QWebSocket
 except ImportError:
@@ -44,6 +44,7 @@ class CollabClient(QObject):
         self._buffer = b""
         self.room = "default"
         self.username = "user"
+        self.auth_token = ""
         self._initial_text = ""
         self.cid = uuid.uuid4().hex[:12]  # distinguishes two users with the same name
         self.path = ""                    # project-relative path of the shared document
@@ -63,12 +64,22 @@ class CollabClient(QObject):
         self._hello_timer.setSingleShot(True)
         self._hello_timer.setInterval(2000)
         self._hello_timer.timeout.connect(self._no_hello)
+        self.auto_reconnect = True
+        self._reconnect_attempts = 0
+        self._max_reconnect_attempts = 6
+        self._last_connect_args: tuple | None = None
+        self._reconnect_timer = QTimer(self)
+        self._reconnect_timer.setSingleShot(True)
+        self._reconnect_timer.timeout.connect(self._attempt_reconnect)
+        self._ping_timer = QTimer(self)
+        self._ping_timer.setInterval(30000)
+        self._ping_timer.timeout.connect(self._send_ping)
 
     def is_connected(self) -> bool:
         if self._closing:  # leaving: nothing sent from now on could still arrive
             return False
         if self._use_ws:
-            return self.ws.state() == QAbstractSocket.SocketState.ConnectedState
+            return self.ws is not None and self.ws.state() == QAbstractSocket.SocketState.ConnectedState
         return self.socket.state() == QTcpSocket.SocketState.ConnectedState
 
     @staticmethod
@@ -103,10 +114,17 @@ class CollabClient(QObject):
             self.mode = "legacy"
             self.legacy_mode.emit()
 
-    def connect_to_target(self, target: str, room: str, username: str, initial_text: str) -> None:
+    def connect_to_target(self, target: str, room: str, username: str, initial_text: str, token: str = "") -> None:
+        self._last_connect_args = ("target", target, room, username, initial_text, token)
+        self.auth_token = (token or "").strip()
         raw = self.normalize_target(target)
         self._reset_session()
         if self.is_ws_target(raw):
+            if self.ws is None:
+                self.status_changed.emit(
+                    "Collab error: PyQt6.QtWebSockets not installed (run: sudo apt install python3-pyqt6.qtwebsockets)"
+                )
+                return
             if raw.lower().startswith("https://"):
                 raw = "wss://" + raw[8:]
             elif raw.lower().startswith("http://"):
@@ -118,32 +136,43 @@ class CollabClient(QObject):
             self._initial_text = initial_text
             self.socket.abort()
             self.ws.abort()
-            self.ws.open(QUrl(raw))
+            if self.auth_token:
+                req = QNetworkRequest(QUrl(raw))
+                req.setRawHeader(b"Authorization", f"Bearer {self.auth_token}".encode("utf-8"))
+                self.ws.open(req)
+            else:
+                self.ws.open(QUrl(raw))
             self.status_changed.emit(f"Collab: Connecting to {raw}...")
             return
         host, _, port_s = raw.partition(":")
         port = int(port_s) if port_s.isdigit() else 8765
-        self.connect_to_room(host, port, room, username, initial_text)
+        self.connect_to_room(host, port, room, username, initial_text, token=self.auth_token)
 
-    def connect_to_room(self, host: str, port: int, room: str, username: str, initial_text: str) -> None:
+    def connect_to_room(self, host: str, port: int, room: str, username: str, initial_text: str, token: str = "") -> None:
+        self._last_connect_args = ("room", host, port, room, username, initial_text, token)
+        self.auth_token = (token or "").strip()
         self._use_ws = False
         self._reset_session()
         self.room = room
         self.target_key = f"{host.lower()}:{port}|{room}"
         self.username = username
         self._initial_text = initial_text
-        self.ws.abort()
         self.socket.abort()
+        if self.ws is not None:
+            self.ws.abort()
         self.socket.connectToHost(host, port)
         self.status_changed.emit(f"Collab: Connecting to {host}:{port}...")
 
     def disconnect_room(self) -> None:
         self._closing = True
         self._hello_timer.stop()
+        self._ping_timer.stop()
+        self._reconnect_timer.stop()
         if self._use_ws:
-            self.ws.close()
-            # Relays that never answer the close handshake would leave the socket half open.
-            QTimer.singleShot(1500, lambda: self.ws.abort() if self._closing else None)
+            if self.ws is not None:
+                self.ws.close()
+                # Relays that never answer the close handshake would leave the socket half open.
+                QTimer.singleShot(1500, lambda: self.ws.abort() if (self._closing and self.ws is not None) else None)
         else:
             self.socket.disconnectFromHost()
 
@@ -157,7 +186,8 @@ class CollabClient(QObject):
             return
         payload = json.dumps(obj)
         if self._use_ws:
-            self.ws.sendTextMessage(payload)
+            if self.ws is not None:
+                self.ws.sendTextMessage(payload)
         else:
             self.socket.write((payload + "\n").encode("utf-8"))
 
@@ -180,6 +210,8 @@ class CollabClient(QObject):
     def send_ops(self, ops: list, line: int, col: int) -> None:
         """Our edits (numbered mode). Sent at once, or after the previous batch is confirmed."""
         self._line, self._col = line, col
+        if self._resync_asked:
+            return
         batch = self.ot.local(ops)
         if batch:
             self._send_json({"type": "ops", "room": self.room, "sender": self.username, "rev": self.ot.rev,
@@ -209,17 +241,51 @@ class CollabClient(QObject):
             "col": col,
         })
 
+    def _send_ping(self) -> None:
+        if self.is_connected():
+            self._send_json({"type": "ping"})
+
+    def _attempt_reconnect(self) -> None:
+        if self._closing or not self._last_connect_args or self.is_connected():
+            return
+        self._reconnect_attempts += 1
+        kind = self._last_connect_args[0]
+        live_shadow = self.ot.shadow if self.ot.ready else None
+        if kind == "target":
+            _, target, room, username, initial_text, token = self._last_connect_args
+            self.connect_to_target(
+                target, room, username, live_shadow if live_shadow is not None else initial_text, token=token
+            )
+        else:
+            _, host, port, room, username, initial_text, token = self._last_connect_args
+            self.connect_to_room(
+                host, port, room, username, live_shadow if live_shadow is not None else initial_text, token=token
+            )
+
     def _on_disconnected(self) -> None:
+        self._ping_timer.stop()
         self.status_changed.emit("Collab: Disconnected")
+        if (
+            not self._closing
+            and self.auto_reconnect
+            and self._last_connect_args is not None
+            and self._reconnect_attempts < self._max_reconnect_attempts
+        ):
+            delay_ms = min(30000, 2000 * (2 ** self._reconnect_attempts))
+            self._reconnect_timer.start(delay_ms)
+            self.status_changed.emit(f"Collab: Reconnecting in {delay_ms // 1000}s...")
 
     def _on_socket_error(self, _err) -> None:
         self.status_changed.emit(f"Collab error: {self.socket.errorString()}")
 
     def _on_ws_error(self, _err) -> None:
-        self.status_changed.emit(f"Collab error: {self.ws.errorString()}")
+        if self.ws is not None:
+            self.status_changed.emit(f"Collab error: {self.ws.errorString()}")
 
     def _on_connected(self) -> None:
-        self._send_json({
+        self._reconnect_timer.stop()
+        self._ping_timer.start()
+        join_msg = {
             "type": "join",
             "room": self.room,
             "sender": self.username,
@@ -228,7 +294,10 @@ class CollabClient(QObject):
             "path": self.path,
             "proto": self.PROTO,
             "ot": self.want_ot,
-        })
+        }
+        if self.auth_token:
+            join_msg["token"] = self.auth_token
+        self._send_json(join_msg)
         self._hello_timer.start()
         self.status_changed.emit(f"Collab: Connected to '{self.room}' as {self.username}")
 
@@ -240,7 +309,15 @@ class CollabClient(QObject):
         except json.JSONDecodeError:
             return
         mtype = msg.get("type")
+        if mtype == "pong":
+            return
+        if mtype == "error":
+            err_msg = str(msg.get("message") or "").lower()
+            if "unauthorized" in err_msg or "auth" in err_msg:
+                self._closing = True
+                self._reconnect_timer.stop()
         if mtype == "hello":
+            self._reconnect_attempts = 0
             try:
                 self.server_proto = int(msg.get("proto", 0))
             except (TypeError, ValueError):
@@ -260,6 +337,7 @@ class CollabClient(QObject):
             self._on_ack(msg)
             return
         if mtype == "sync":
+            self._reconnect_attempts = 0
             try:
                 self.last_sync_ts = int(msg.get("ts") or 0)
             except (TypeError, ValueError):
@@ -310,6 +388,7 @@ class CollabClient(QObject):
         mine = self.ot.remote(ops, rev)
         if msg.get("h") and text_hash(self.ot.shadow) != msg["h"]:
             self.request_resync()  # our copy of the server text drifted; merge back in
+            return
         self.remote_ops.emit(mine, str(msg.get("sender") or "peer"), int(msg.get("line", 1)), int(msg.get("col", 1)))
 
     def _on_ack(self, msg: dict) -> None:
