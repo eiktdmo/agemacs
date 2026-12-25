@@ -53,13 +53,26 @@ class CompanionBridgeMixin:
             if action == "open":
                 files = msg.get("files") or ([msg["file"]] if msg.get("file") else [])
                 target_line = msg.get("line")
+                cite_key = str(msg.get("cite_key") or "").strip()
                 opened = []
                 for idx, f in enumerate(files):
                     p = Path(f)
                     if p.is_file():
                         self.open_file(str(p), line=target_line if idx == 0 else None)
                         opened.append(p.name)
-                if opened:
+                if cite_key and hasattr(self, "editor"):
+                    c = self.editor.textCursor()
+                    c.beginEditBlock()
+                    c.insertText(f"\\cite{{{cite_key}}}")
+                    c.endEditBlock()
+                    if self.isMinimized():
+                        self.showNormal()
+                    self.raise_()
+                    self.activateWindow()
+                    self.statusBar().showMessage(
+                        f"Inserted citation from AgyPDF: \\cite{{{cite_key}}}", 3500
+                    )
+                elif opened:
                     if self.isMinimized():
                         self.showNormal()
                     self.raise_()
@@ -88,6 +101,11 @@ class CompanionBridgeMixin:
                     self.raise_()
                     self.activateWindow()
                     self.statusBar().showMessage(f"Folder from AgyFiles: {d}", 3500)
+            elif action in ("focus", "show"):
+                if self.isMinimized():
+                    self.showNormal()
+                self.raise_()
+                self.activateWindow()
             elif action == "insert_figure":
                 fig_path = str(msg.get("file") or "").strip()
                 caption = str(msg.get("caption") or "").strip()
