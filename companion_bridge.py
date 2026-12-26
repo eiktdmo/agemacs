@@ -57,20 +57,28 @@ class CompanionBridgeMixin:
                 opened = []
                 for idx, f in enumerate(files):
                     p = Path(f)
-                    if p.is_file():
+                    if p.is_file() or (not p.exists() and p.parent.is_dir()):
                         self.open_file(str(p), line=target_line if idx == 0 else None)
                         opened.append(p.name)
                 if cite_key and hasattr(self, "editor"):
+                    cur = getattr(self, "current_file", None)
+                    ext = cur.suffix.lower() if cur else ".tex"
+                    if ext == ".typ":
+                        cite_txt = f"@{cite_key}"
+                    elif ext in (".md", ".qmd", ".rmd"):
+                        cite_txt = f"[@{cite_key}]"
+                    else:
+                        cite_txt = f"\\cite{{{cite_key}}}"
                     c = self.editor.textCursor()
                     c.beginEditBlock()
-                    c.insertText(f"\\cite{{{cite_key}}}")
+                    c.insertText(cite_txt)
                     c.endEditBlock()
                     if self.isMinimized():
                         self.showNormal()
                     self.raise_()
                     self.activateWindow()
                     self.statusBar().showMessage(
-                        f"Inserted citation from AgyPDF: \\cite{{{cite_key}}}", 3500
+                        f"Inserted citation from AgyPDF: {cite_txt}", 3500
                     )
                 elif opened:
                     if self.isMinimized():

@@ -432,11 +432,17 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
             return
         fp_str = str(fp)
         prev = self._git_gutter_worker
-        if prev is not None and prev.isRunning():
-            prev.requestInterruption()
-            prev.wait(100)
+        if prev is not None:
+            try:
+                if prev.isRunning():
+                    prev.requestInterruption()
+                    prev.wait(100)
+            except RuntimeError:
+                pass
+            self._git_gutter_worker = None
         worker = _GitGutterWorker(fp_str, self)
         worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda w=worker: setattr(self, "_git_gutter_worker", None) if self._git_gutter_worker is w else None)
         worker.finished_changes.connect(self._on_git_gutter_ready)
         self._git_gutter_worker = worker
         worker.start()
@@ -1460,35 +1466,45 @@ class CodeEditor(QPlainTextEdit, KeyModesMixin):
         if not self._tex_dir:
             return []
         import os as _os
+        import time as _time
         from bib_pandoc_tools import BibEntry, lookup_citations, parse_bib_file
 
         if not hasattr(self, "_tex_index_cache"):
             self._tex_index_cache: dict[tuple[str, str], tuple[float, list]] = {}
-        skip_dirs = {".git", ".venv", "venv", "__pycache__", "node_modules"}
+        now = _time.monotonic()
+        cached_walk = getattr(self, "_bib_files_cache", None)
+        dir_str = str(self._tex_dir)
+        if cached_walk is not None and cached_walk[0] == dir_str and (now - cached_walk[1]) < 5.0:
+            bib_paths = cached_walk[2]
+        else:
+            skip_dirs = {".git", ".venv", "venv", "__pycache__", "node_modules"}
+            bib_paths = []
+            for root, dirs, files in _os.walk(self._tex_dir):
+                dirs[:] = [d for d in dirs if d not in skip_dirs]
+                for fname in sorted(files):
+                    if fname.endswith(".bib"):
+                        bib_paths.append(Path(root) / fname)
+            self._bib_files_cache = (dir_str, now, bib_paths)
         entries: list[BibEntry] = []
-        for root, dirs, files in _os.walk(self._tex_dir):
-            dirs[:] = [d for d in dirs if d not in skip_dirs]
-            for fname in sorted(files):
-                if fname.endswith(".bib"):
-                    p = Path(root) / fname
-                    try:
-                        mtime = p.stat().st_mtime
-                        cache_k = (str(p), "bib")
-                        cached = self._tex_index_cache.get(cache_k)
-                        if cached and cached[0] == mtime:
-                            entries.extend(cached[1])
-                        else:
-                            parsed = parse_bib_file(p)
-                            if not parsed:
-                                raw_keys = re.findall(
-                                    r"@\w+\{([^,\s]+)",
-                                    p.read_text(encoding="utf-8", errors="ignore"),
-                                )
-                                parsed = [BibEntry(entry_type="misc", key=k) for k in raw_keys]
-                            self._tex_index_cache[cache_k] = (mtime, parsed)
-                            entries.extend(parsed)
-                    except (OSError, UnicodeDecodeError):
-                        pass
+        for p in bib_paths:
+            try:
+                mtime = p.stat().st_mtime
+                cache_k = (str(p), "bib")
+                cached = self._tex_index_cache.get(cache_k)
+                if cached and cached[0] == mtime:
+                    entries.extend(cached[1])
+                else:
+                    parsed = parse_bib_file(p)
+                    if not parsed:
+                        raw_keys = re.findall(
+                            r"@\w+\{([^,\s]+)",
+                            p.read_text(encoding="utf-8", errors="ignore"),
+                        )
+                        parsed = [BibEntry(entry_type="misc", key=k) for k in raw_keys]
+                    self._tex_index_cache[cache_k] = (mtime, parsed)
+                    entries.extend(parsed)
+            except (OSError, UnicodeDecodeError):
+                pass
         if not entries:
             return []
         matched = lookup_citations(entries, query, limit=100) if query else entries

@@ -41,11 +41,11 @@ SHARE_EXT = {
     # figures
     ".png", ".jpg", ".jpeg", ".pdf", ".eps", ".ps", ".svg", ".gif", ".tif", ".tiff", ".bmp", ".webp",
     # data and notes
-    ".csv", ".tsv", ".dat", ".txt", ".json", ".md", ".xyz", ".gp", ".py",
+    ".csv", ".tsv", ".dat", ".txt", ".json", ".md", ".qmd", ".typ", ".xyz", ".inp", ".gjf", ".gp", ".py",
 }
 SHARE_NAMES = {"latexmkrc", ".latexmkrc", "Makefile"}
 SKIP_DIRS = {".git", ".svn", ".hg", "__pycache__", "node_modules", ".venv", "venv", ".wrangler", "_minted", "auto", ".agemacs_snapshots", ".build", ".obsidian"}
-TEXT_EXT = {".tex", ".bib", ".bst", ".cls", ".sty", ".md", ".txt", ".csv", ".tsv", ".json", ".py", ".dat", ".xyz"}
+TEXT_EXT = {".tex", ".bib", ".bst", ".cls", ".sty", ".md", ".qmd", ".typ", ".inp", ".gjf", ".txt", ".csv", ".tsv", ".json", ".py", ".dat", ".xyz"}
 
 
 def remote_color(name: str) -> QColor:

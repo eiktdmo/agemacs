@@ -839,8 +839,9 @@ class TexProMixin:
             )
             return
         rect = self.editor.cursorRect(c)
+        html_preview = _render_math_tooltip_html(expr)
         QToolTip.showText(
-            self.editor.mapToGlobal(rect.bottomRight()), expr, self.editor
+            self.editor.mapToGlobal(rect.bottomRight()), html_preview, self.editor
         )
 
     def tex_track_insert(self) -> None:
@@ -889,3 +890,42 @@ class TexProMixin:
     def tex_reject_all_changes(self) -> None:
         self._apply_track_changes_undoable(accept=False)
         self.statusBar().showMessage("Rejected all \\added / \\deleted changes", 2500)
+
+
+_MATH_TOOLTIP_CACHE: dict[str, str] = {}
+
+
+def _render_math_tooltip_html(expr: str) -> str:
+    """Render LaTeX math expression to an inline base64 PNG <img> tooltip via matplotlib.mathtext."""
+    import base64
+    import html
+    import io
+
+    key = expr.strip()
+    if key in _MATH_TOOLTIP_CACHE:
+        return _MATH_TOOLTIP_CACHE[key]
+    clean = key.strip().strip("$").strip()
+    try:
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+
+        fig = Figure(figsize=(0.1, 0.1), dpi=130)
+        fig.patch.set_alpha(0.0)
+        canvas = FigureCanvasAgg(fig)
+        t = fig.text(0.0, 0.0, f"${clean}$", fontsize=13, color="#111827")
+        canvas.draw()
+        bbox = t.get_window_extent(renderer=canvas.get_renderer())
+        w_in = max(0.3, (bbox.width + 12) / 130.0)
+        h_in = max(0.25, (bbox.height + 10) / 130.0)
+        fig.set_size_inches(w_in, h_in)
+        t.set_position((6.0 / (w_in * 130.0), 5.0 / (h_in * 130.0)))
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=130, facecolor="white", edgecolor="none")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        res = f'<img src="data:image/png;base64,{b64}"/>'
+    except Exception:
+        res = f"<code>{html.escape(key)}</code>"
+    if len(_MATH_TOOLTIP_CACHE) > 64:
+        _MATH_TOOLTIP_CACHE.clear()
+    _MATH_TOOLTIP_CACHE[key] = res
+    return res

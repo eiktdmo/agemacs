@@ -204,9 +204,19 @@ class CollabServer:
                     path = _safe_path(msg.get("path"))
                     n, i = int(msg.get("n", 0)), int(msg.get("i", 0))
                     size, sha = int(msg.get("size", 0)), str(msg.get("sha", ""))
-                    if not path or not sha or n < 1 or not 0 <= i < n or size > MAX_FILE_BYTES:
+                    data_str = str(msg.get("data", ""))
+                    if (
+                        not path
+                        or not re.fullmatch(r"[0-9a-f]{40,64}", sha)
+                        or n < 1
+                        or n > 512
+                        or not 0 <= i < n
+                        or size < 0
+                        or size > MAX_FILE_BYTES
+                        or len(data_str) > 128 * 1024
+                    ):
                         continue
-                    room.chunks[f"{sha}:{i}"] = str(msg.get("data", ""))
+                    room.chunks[f"{sha}:{i}"] = data_str
                     now = time.time()
                     for uk in [k for k, (_, ts) in room.uploads.items() if now - ts > 600.0]:
                         del room.uploads[uk]

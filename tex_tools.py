@@ -550,7 +550,7 @@ class TexToolsMixin:
         from qm_runner import build_clean_subprocess_env
 
         magic = parse_tex_magic_comments(self.editor.toPlainText())
-        _, proj_cfg = load_project_config(target)
+        proj_cfg = load_project_config(self.current_file)[1] if self.current_file else {}
         shell_escape = (magic.get("shell-escape", "").lower() in ("1", "true", "yes")) or bool(
             proj_cfg.get("tex_shell_escape", False)
         )
@@ -574,8 +574,14 @@ class TexToolsMixin:
 
             def run(self_w) -> None:
                 try:
+                    cmd = [
+                        engine_bin,
+                        "-interaction=nonstopmode",
+                        *(["-shell-escape"] if shell_escape else []),
+                        "slide.tex",
+                    ]
                     res = subprocess.run(
-                        [engine_bin, "-interaction=nonstopmode", "slide.tex"],
+                        cmd,
                         cwd=tmpdir,
                         env=env,
                         capture_output=True,
@@ -633,7 +639,7 @@ class TexToolsMixin:
         from qm_runner import build_clean_subprocess_env
 
         magic = parse_tex_magic_comments(self.editor.toPlainText())
-        _, proj_cfg = load_project_config(target)
+        proj_cfg = load_project_config(self.current_file)[1] if self.current_file else {}
         shell_escape = (magic.get("shell-escape", "").lower() in ("1", "true", "yes")) or bool(
             proj_cfg.get("tex_shell_escape", False)
         )
@@ -819,12 +825,14 @@ class TexToolsMixin:
                         *out_args,
                         target.name,
                     ]
+                    used_latexmk = False
                     if use_latexmk:
                         lmk_cmd = build_latexmk_command(
                             engine, target, use_build_dir=use_bdir, shell_escape=shell_escape
                         )
                         if lmk_cmd:
                             tex_cmd = lmk_cmd
+                            used_latexmk = True
                     res = subprocess.run(
                         tex_cmd,
                         cwd=cwd,
@@ -860,7 +868,11 @@ class TexToolsMixin:
                             **_win_no_window_kwargs(),
                         )
                         out = res.stdout + "\n" + res.stderr
-                    bib_tool = detect_bib_tool(target, out, aux_dir=aux_check_dir) if (res.returncode == 0 and not _from_auto) else None
+                    bib_tool = (
+                        detect_bib_tool(target, out, aux_dir=aux_check_dir)
+                        if (res.returncode == 0 and not _from_auto and not used_latexmk)
+                        else None
+                    )
                     if bib_tool:
                         if bib_tool == "biber":
                             biber_bin = find_tex_executable("biber") or "biber"
@@ -886,7 +898,7 @@ class TexToolsMixin:
                             out = res.stdout + "\n" + res.stderr
                             if res.returncode != 0:
                                 break
-                    max_reruns = 1 if _from_auto else 2
+                    max_reruns = 0 if used_latexmk else (1 if _from_auto else 2)
                     for _ in range(max_reruns):
                         if res.returncode != 0 or not needs_latex_rerun(out):
                             break
